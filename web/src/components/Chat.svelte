@@ -15,6 +15,7 @@
   import PermissionGate from './PermissionGate.svelte'
   import Context from './Context.svelte'
   import Queued from './Queued.svelte'
+  import AgentStrip from './AgentStrip.svelte'
   import Previews from './Previews.svelte'
   import FileChips from './FileChips.svelte'
   import ProjectCard from './ProjectCard.svelte'
@@ -95,6 +96,9 @@
   let textarea = $state<HTMLTextAreaElement | null>(null)
   let fileInput = $state<HTMLInputElement | null>(null)
   let attachments = $state<Attachment[]>([])
+  // Whether the agent strip is showing, so the field squares its top corners
+  // under it the same way it does under the queue.
+  let agentsShown = $state(false)
   let uploading = $state(false)
 
   // Hold an auto-update reload while there's unsent work in the composer, so a
@@ -746,7 +750,9 @@
     <!-- What the agent is running, if anything: a dev server it started, and a
          way to reach it from whatever device you are holding. -->
     <Previews base={chat.apiBase} sessionId={chat.sessionId} />
-    <Queued {chat} />
+    <!-- What is working now, then what is waiting, then the field: one surface. -->
+    <AgentStrip {chat} bind:shown={agentsShown} />
+    <Queued {chat} under={agentsShown} />
     <!-- A session that no longer exists says so INSIDE the composer, because the
          composer is the thing that has stopped working. It was a bordered strip
          above it, which competed with the field, ran wider than it (the field is
@@ -757,7 +763,7 @@
       class="field"
       class:dead={chat.status === 'gone'}
       class:yolo
-      class:stacked={chat.queued.length > 0 && chat.status !== 'gone'}
+      class:stacked={(chat.queued.length > 0 || agentsShown) && chat.status !== 'gone'}
     >
       {#if chat.status === 'gone'}
         <div class="deadrow">

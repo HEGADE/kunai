@@ -1184,6 +1184,32 @@ The web client renders the conversation richly from data already on the client
 - `web/src/lib/{highlight,diff,toolMeta}.ts` hold the shared, pure helpers.
   `highlight.js` is the only new runtime dependency.
 
+**Subagents are shown while they work** (`internal/session/agents.go`,
+`web/src/lib/agents.ts`, `AgentStrip.svelte`). Nothing could say an agent was
+running: three agents reading for five minutes looked like a stalled turn, and a
+background agent still working after the reply looked like an idle session. The
+CLI reports every agent through system `task_started` / `task_progress` /
+`task_updated` / `task_notification` / `background_tasks_changed` frames, and the
+driver dropped all of them as unknown. The board is built from those frames and
+NOTHING else, which is load-bearing: a background agent's tool_result arrives the
+moment it is LAUNCHED, so "an Agent call with no result yet" calls it finished
+while it is still working (measured against CLI 2.1.325). The board lives on the
+SESSION, not the turn, because a background agent outlives its turn; a turn's end
+settles only foreground agents, which always report back before it finishes, and
+`background_tasks_changed` ends a background agent whose finish was never
+reported. Progress fires on every tool call of every agent, so the board is sent
+live with no sequence number and never enters the replay ring (the delta rule);
+`hello` carries it, which is all a late attach needs. Elapsed is measured on the
+server at send time and the client adds only time since receipt, so a phone with
+a wrong clock counts right; "just finished" is when THIS device saw it finish, so
+an agent already done in a hello is never flashed. It sits ON the composer like
+the queue (agents, then queue, then field, as one surface), unnumbered because
+agents run at once and a number would claim an order. The sidebar says
+`Working 1:12 · 3 agents`, or `1 agent in the background` once the turn is over,
+and `busy` counts a session with agents so that line keeps the fast poll. Proven
+live on a real CLI: three parallel agents with one backgrounded, and one
+background agent outliving its turn at phone width.
+
 While a turn RUNS, its activity is **one line naming the call happening now**
 (`LiveActivity.svelte`), not the list of everything so far. That distinction is
 the whole design and it was briefly lost: opening the disclosure by default

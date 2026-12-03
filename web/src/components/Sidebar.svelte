@@ -4,6 +4,7 @@
   import { enablePush, pushState } from '../lib/push'
   import type { TaggedHistoryEntry, TaggedMeta } from '../lib/types'
   import { groupSessions, groupStartTarget, visibleGroups } from '../lib/grouping'
+  import { agentsLabel } from '../lib/agents'
   import { shortAgo } from '../lib/reltime'
   import { hasWork, isAwaiting, isUnreadDone, isWorking, needsAttention, recedes, summarise, workedFor } from '../lib/sidebar'
   import { isSnoozed, isWoke, snoozeIn } from '../lib/snooze'
@@ -482,6 +483,7 @@
   {@const where = whereOf(m)}
   {@const working = isWorking(st)}
   {@const awaiting = isAwaiting(st)}
+  {@const agents = app.liveAgents(m)}
   {@const isCurrent = app.activeId === m.id && app.activeMachineId === m.machineId}
   <!-- The attention model, borrowed from t3code's sidebar: a working row RECEDES
        (there is nothing for you in it until it stops) and the prominence goes to
@@ -503,7 +505,7 @@
     <button class="hit card" onclick={() => app.open(m.machineId, m.id)}>
       <!-- Top line: where the work is, and what it is doing. Only appears when
            one of those is worth saying. -->
-      {#if proj || working || awaiting || woke || doneUnread}
+      {#if proj || working || awaiting || agents > 0 || woke || doneUnread}
         <span class="l1">
           {#if proj}
             <svg class="fold" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
@@ -522,6 +524,15 @@
             <span class="status working">
               <span class="spin" aria-hidden="true"></span>
               Working <span class="mono">{workedFor(app.liveTurnStart(m), now)}</span>
+              {#if agents > 0}<span class="agentsn">· {agentsLabel(agents)}</span>{/if}
+            </span>
+          {:else if agents > 0}
+            <!-- The turn is over and agents are still at it: they were sent to
+                 the background. Not Done, and not idle, whatever the session
+                 state says, because work is still happening. -->
+            <span class="status working">
+              <span class="spin" aria-hidden="true"></span>
+              {agentsLabel(agents)} in the background
             </span>
           {:else if woke}
             <span class="status wokep">Woke</span>
@@ -1588,6 +1599,10 @@
     font-size: 12px;
     font-weight: 550;
     font-variant-numeric: tabular-nums;
+  }
+  /* The count rides on the Working line, a step quieter than the clock. */
+  .agentsn {
+    color: var(--text-4);
   }
   .status.working {
     color: var(--live);

@@ -57,7 +57,50 @@ const (
 	SubSetPermMode     = "set_permission_mode"
 	SubInit            = "init"             // system/init
 	SubCompactBoundary = "compact_boundary" // system/compact_boundary
+
+	// A subagent's lifecycle. The CLI reports every agent it runs, foreground and
+	// background, through these four, and they are the only reliable source:
+	// a background agent's tool_result comes back the moment it is LAUNCHED, so
+	// "an Agent call with no result yet" calls it finished while it is still
+	// working. Verified against CLI 2.1.325 with three parallel agents, one
+	// backgrounded.
+	SubTaskStarted         = "task_started"            // an agent began
+	SubTaskProgress        = "task_progress"           // what it is doing now, and its running usage
+	SubTaskUpdated         = "task_updated"            // a status change (patch.status)
+	SubTaskNotification    = "task_notification"       // its result was handed back
+	SubBackgroundTasksList = "background_tasks_changed" // the background agents still running
 )
+
+// TaskFrame is one of the task_* system frames, or background_tasks_changed.
+// Fields absent from a given subtype are left zero.
+type TaskFrame struct {
+	Subtype   string `json:"subtype"`
+	TaskID    string `json:"task_id"`
+	ToolUseID string `json:"tool_use_id"`
+	// Description is what the agent was asked on task_started, and what it is
+	// doing right now on task_progress ("Running npm test", "Finding *.go").
+	Description    string `json:"description"`
+	SubagentType   string `json:"subagent_type"`
+	IsBackgrounded bool   `json:"is_backgrounded"`
+	// SpawnDepth is 1 for an agent the main agent started, 2 for one THAT agent
+	// started, and so on.
+	SpawnDepth   int    `json:"spawn_depth"`
+	LastToolName string `json:"last_tool_name"`
+	Status       string `json:"status"`
+	Usage        *struct {
+		TotalTokens int64 `json:"total_tokens"`
+		ToolUses    int   `json:"tool_uses"`
+		DurationMs  int64 `json:"duration_ms"`
+	} `json:"usage"`
+	Patch *struct {
+		Status  string `json:"status"`
+		EndTime int64  `json:"end_time"`
+	} `json:"patch"`
+	// Tasks is background_tasks_changed's list of what is still running.
+	Tasks []struct {
+		TaskID string `json:"task_id"`
+	} `json:"tasks"`
+}
 
 // CompactBoundary is the system/compact_boundary frame: the CLI has replaced the
 // conversation with a summary, either from /compact or on its own near the

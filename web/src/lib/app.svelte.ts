@@ -255,14 +255,27 @@ class AppStore {
     return conn?.turnStartedAt || m.turn_started_at || 0
   }
 
+  // liveAgents is how many subagents a session has working, preferring an open
+  // tab's socket (which hears each one start and finish as it happens) over the
+  // polled list, but only once that socket has heard from the session: before
+  // then its empty board is a seed, not an answer.
+  liveAgents(m: { machineId: string; id: string; running_agents?: number }): number {
+    void this.connsVersion
+    const conn = this.conns.get(tabKey(m.machineId, m.id))
+    if (conn?.heard) return conn.agents.filter((a) => a.running).length
+    return m.running_agents ?? 0
+  }
+
   // busy reports whether any session is mid-turn or waiting on an answer, by the
   // freshest reading available. It sets the polling cadence: a status board is
   // only worth having if it is roughly current, and the cost of asking more often
-  // is only paid while there is something happening.
+  // is only paid while there is something happening. A session with agents
+  // still working counts even when idle: a background agent outlives its turn,
+  // and its count on the row would otherwise go stale at the slow cadence.
   get busy(): boolean {
     return this.sessions.some((m) => {
       const st = this.liveState(m)
-      return st === 'running' || st === 'awaiting_permission'
+      return st === 'running' || st === 'awaiting_permission' || this.liveAgents(m) > 0
     })
   }
   showNew = $state(false)

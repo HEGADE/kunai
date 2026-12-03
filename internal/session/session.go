@@ -115,6 +115,9 @@ type Session struct {
 	limitWindow     string          // the window that was reported spent ("five_hour"/"seven_day")
 	limitResetsAt   int64           // when that window resets (unix secs), for failover to report
 
+	// agents is the subagent board (see agents.go). Guarded by mu.
+	agents agentBoard
+
 	pending         map[string]AppEvent // unresolved permission asks, keyed by request_id
 	suggestionByReq map[string]json.RawMessage
 	closed          bool
@@ -439,7 +442,13 @@ func (s *Session) pump() {
 				ContextTokens: newCtx,
 			})
 
+		case claude.EventTask:
+			s.updateAgents(func(b *agentBoard, now time.Time) bool { return b.apply(ev.Task, now) })
+
 		case claude.EventResult:
+			// Before the turn is announced as over, so the board never shows a
+			// foreground agent still running under a reply that has finished.
+			s.updateAgents(func(b *agentBoard, now time.Time) bool { return b.endTurn(now) })
 			s.setState(StateIdle)
 			res := s.turnResult(ev.Raw)
 			s.broadcast(res)
@@ -1036,6 +1045,9 @@ func (s *Session) Attach(afterSeq uint64) (hello AppEvent, backlog []AppEvent, s
 		Pending:       pending,
 		Queued:        queued,
 		Projects:      append([]project.Info(nil), s.projects...),
+		// The board is never in the replay ring, so this is the only way a client
+		// attaching mid-run learns which agents are working.
+		Agents: s.agents.snapshot(time.Now()),
 	}
 	// A client asking for events after a seq this session never reached is holding
 	// a number from a previous incarnation of it: the respawn built a new Session
@@ -1177,6 +1189,10 @@ type Meta struct {
 	// unread. Only a turn that actually ran stamps it (see setState), so a
 	// refused prompt or a resumed session never claims finished work.
 	TurnEndedAt int64 `json:"turn_ended_at,omitempty"`
+	// RunningAgents counts the subagents still working, so the session list can
+	// say a session has fanned out without anybody opening it. Background agents
+	// count too, which is why a session can be idle and still report some.
+	RunningAgents int `json:"running_agents,omitempty"`
 	// Pinned is a user override the server merges in from its session-metadata
 	// store; the session itself never sets it (a live session doesn't know it is
 	// pinned). Kept here so the live list and the Recent list carry the same flag.
@@ -1234,6 +1250,7 @@ func (s *Session) Meta() Meta {
 		ID: s.ID, Cwd: s.Cwd, Model: s.model, Effort: s.effort, CLI: s.cliName,
 		Title: s.title, State: s.state, CreatedAt: s.CreatedAt,
 		Projects: len(s.projects), TurnStartedAt: s.turnStartedAt, TurnEndedAt: s.turnEndedAt,
+		RunningAgents: s.agents.running(),
 	}
 }
 

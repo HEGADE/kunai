@@ -129,6 +129,11 @@ type AppEvent struct {
 	// like before this was carried.
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
 
+	// "agents" (and "hello"): every subagent the session is running or has just
+	// finished. The whole board each time, not a delta, so a client can never
+	// drift from it. An empty board is sent as an "agents" event with no field.
+	Agents []AgentInfo `json:"agents,omitempty"`
+
 	// "error" / generic message
 	Message string `json:"message,omitempty"`
 
@@ -173,6 +178,9 @@ const (
 	EvError              = "error"
 	EvRateLimit          = "rate_limit"
 	EvFailover           = "failover"
+	// EvAgents carries the whole subagent board (Agents). Sent live and never
+	// replayed, like delta: hello carries the current board instead.
+	EvAgents = "agents"
 )
 
 // Failover states carried on an EvFailover event's FailoverState.

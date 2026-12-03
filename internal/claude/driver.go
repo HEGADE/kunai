@@ -27,6 +27,7 @@ const (
 	EventResult     EventKind = "result"      // turn complete; Raw is the result frame
 	EventToolResult EventKind = "tool_result" // tool output; ToolResult populated
 	EventCompact    EventKind = "compact"     // conversation compacted; Compact populated
+	EventTask       EventKind = "task"        // a subagent started, progressed or ended; Task populated
 	EventSystem     EventKind = "system"      // other system frames; Raw populated
 	EventRateLimit  EventKind = "rate_limit"  // usage-window status; ResetsAt/Window set
 	EventError      EventKind = "error"       // driver/transport error; Err populated
@@ -55,6 +56,9 @@ type Event struct {
 
 	// EventCompact
 	Compact *Compact
+
+	// EventTask
+	Task *TaskFrame
 
 	// EventError
 	Err error
@@ -498,6 +502,13 @@ func (s *Session) route(env Envelope, raw json.RawMessage) {
 					PreTokens:  cb.Metadata.PreTokens,
 					PostTokens: cb.Metadata.PostTokens,
 				}})
+			}
+		case SubTaskStarted, SubTaskProgress, SubTaskUpdated, SubTaskNotification, SubBackgroundTasksList:
+			// Dropped as unknown system frames until now, which is why no surface
+			// in kunai could say a subagent was running.
+			var tf TaskFrame
+			if json.Unmarshal(raw, &tf) == nil {
+				s.emit(Event{Kind: EventTask, Raw: raw, Task: &tf})
 			}
 		default:
 			s.emit(Event{Kind: EventSystem, Raw: raw})

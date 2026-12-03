@@ -1,5 +1,6 @@
 import { fetchOlderTurns, listCheckpoints, listSessions, revertPreview, revertTurn, undoRevert } from './api'
 import { DEFAULT_MODEL, DEFAULT_EFFORT } from './models'
+import { mergeBoard, type LiveAgent } from './agents'
 import type {
   AppEvent,
   Attachment,
@@ -81,6 +82,10 @@ export class ChatConnection {
   // tagged with its parent call, so this is real activity, not a reconstruction.
   agentBlocks = $state<Record<string, Block[]>>({})
   agentStreaming = $state<Record<string, string>>({})
+  // The subagent board: every agent running, or just finished, as the CLI
+  // reports it (see lib/agents.ts). Session-wide rather than per turn, because a
+  // background agent outlives the turn that started it.
+  agents = $state<LiveAgent[]>([])
   status = $state<ConnStatus>('connecting')
   // Flips true once the initial backlog has fully arrived (lastSeq caught up to
   // the hello's high_seq). The view waits for this before mounting history, so a
@@ -291,6 +296,7 @@ export class ChatConnection {
     this.toolResults = {}
     this.agentBlocks = {}
     this.agentStreaming = {}
+    this.agents = []
     this.pending = []
     this.queued = []
     this.checkpointSeqs = []
@@ -335,9 +341,15 @@ export class ChatConnection {
         for (const q of ev.queued ?? []) this.addQueued(q)
         if (ev.projects?.length) this.projects = ev.projects
         if (ev.loop) this.loop = ev.loop
+        // Assigned, not merged into: the board is never replayed, so hello is the
+        // whole truth about it at this moment.
+        this.agents = mergeBoard(this.agents, ev.agents ?? [], Date.now(), true)
         this.histBefore = ev.hist_before ?? 0
         this.highSeq = ev.high_seq ?? 0
         if (this.highSeq === 0) this.markReady() // nothing to replay
+        break
+      case 'agents':
+        this.agents = mergeBoard(this.agents, ev.agents ?? [], Date.now(), false)
         break
       case 'user':
         this.items = [

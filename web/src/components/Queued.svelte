@@ -3,11 +3,13 @@
 
   // Work stacked up behind the running turn. Numbered because the order is real:
   // these run one after another, in this order, as each turn finishes.
-  let { chat }: { chat: ChatConnection } = $props()
+  // under: the agent strip sits above, so this is the middle of the surface and
+  // gives the top arc up to it.
+  let { chat, under = false }: { chat: ChatConnection; under?: boolean } = $props()
 </script>
 
 {#if chat.queued.length}
-  <div class="queue">
+  <div class="queue" class:under>
     {#each chat.queued as q, i (q.queue_id)}
       <div class="row">
         <span class="n mono">{i + 1}</span>
@@ -48,6 +50,10 @@
     border-bottom: none;
     border-radius: 20px 20px 0 0;
     overflow: hidden;
+  }
+  .queue.under {
+    border-radius: 0;
+    border-top-color: var(--border);
   }
   .row {
     display: flex;

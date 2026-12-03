@@ -146,6 +146,9 @@ export interface Meta {
   // other half of the attention story: compared against this device's
   // last-visited stamp to mark a session Done and unread.
   turn_ended_at?: number
+  // Subagents still working. Background agents count, so an idle session can
+  // report some.
+  running_agents?: number
   // Parked on the snoozed shelf until this time (unix ms), with when the snooze
   // was set. Merged from the server's session-metadata store like `pinned`; the
   // client wakes the row early when the session needs its person.
@@ -200,10 +203,31 @@ export interface OlderTurns {
   older: number
 }
 
+// One subagent on the board. Mirrors session.AgentInfo.
+export interface AgentInfo {
+  id: string
+  tool_use_id?: string
+  // What it was asked to do.
+  title: string
+  // What it is doing now, in the CLI's own words.
+  activity?: string
+  kind?: string
+  background?: boolean
+  // 1 for an agent the main agent started, 2 for one that agent started.
+  depth?: number
+  tools?: number
+  tokens?: number
+  // Measured on the server when sent; the client adds only time since receipt.
+  elapsed_ms: number
+  running: boolean
+  status?: string
+}
+
 export interface AppEvent {
   seq: number
   t:
     | 'hello'
+    | 'agents'
     | 'user'
     | 'delta'
     | 'thinking'
@@ -304,6 +328,10 @@ export interface AppEvent {
   // of the Agent tool call that spawned it, so its work renders under that card
   // instead of looking like the main agent's own.
   parent_tool_use_id?: string
+  // agents (and hello): the whole subagent board. Absent on an "agents" event
+  // means the board is empty. Never replayed, so hello is the only way a client
+  // attaching mid-run learns it.
+  agents?: AgentInfo[]
   // rate_limit
   window?: string
   resets_at?: number

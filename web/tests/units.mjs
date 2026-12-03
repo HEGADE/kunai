@@ -32,6 +32,7 @@ import {
   byAgent, byModel, compact, dailyCost, money, percent, pricedShare, totals,
   totalTokens, window_,
 } from '../src/lib/usage.ts'
+import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
 
 let pass = 0
 const fails = []
@@ -450,6 +451,39 @@ eq('nothing found says so', emptyHeadline(0), 'Nothing worth reporting')
 eq('one refuted is not nothing', emptyHeadline(1), 'One thing was considered, and it did not hold up')
 eq('three refuted is not nothing', emptyHeadline(3), 'Three things were considered, and none held up')
 eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), true)
+
+// --- agents -------------------------------------------------------------------
+// The subagent strip. "Just finished" is when THIS device saw it finish, so a
+// tick never flashes on a row that ended before anybody looked.
+{
+  const T = 1_000_000
+  const run = (id, ms = 1000) => ({ id, title: id, elapsed_ms: ms, running: true })
+  const done = (id, ms = 1000) => ({ id, title: id, elapsed_ms: ms, running: false, status: 'completed' })
+
+  const live = mergeBoard([], [run('a'), run('b')], T, false)
+  eq('agents: running rows are shown', visibleAgents(live, T).map((a) => a.id), ['a', 'b'])
+
+  const finished = mergeBoard(live, [done('a'), run('b')], T + 500, false)
+  eq('agents: one finishing stays a moment with its tick',
+    visibleAgents(finished, T + 500 + DONE_LINGER_MS - 1).map((a) => a.id), ['a', 'b'])
+  eq('agents: and then goes',
+    visibleAgents(finished, T + 500 + DONE_LINGER_MS + 1).map((a) => a.id), ['b'])
+  eq('agents: a later board does not restart its linger',
+    mergeBoard(finished, [done('a'), run('b')], T + 3000, false)[0].doneAt, T + 500)
+
+  const opened = mergeBoard([], [done('old'), run('b')], T, true)
+  eq('agents: a hello never flashes something that finished before we looked',
+    visibleAgents(opened, T).map((a) => a.id), ['b'])
+
+  // Elapsed is the server's measurement plus only the time since receipt, so a
+  // phone with a wrong clock still counts right; a finished one stops.
+  eq('agents: elapsed counts on from receipt', elapsedMs(mergeBoard([], [run('a', 5000)], T, false)[0], T + 2000), 7000)
+  eq('agents: a finished one is frozen', elapsedMs(finished[0], T + 60_000), 1000)
+  eq('agents: clock under an hour', clock(72_000), '1:12')
+  eq('agents: clock past an hour', clock(3_723_000), '1:02:03')
+  eq('agents: label singular', agentsLabel(1), '1 agent')
+  eq('agents: label plural', agentsLabel(3), '3 agents')
+}
 
 console.log(`${pass}/${pass + fails.length} passed`)
 for (const f of fails) console.log(`FAIL ${f}`)
