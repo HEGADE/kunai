@@ -49,6 +49,10 @@ type previewForwarder struct {
 	// loopback-only install (there, localhost already works).
 	host string
 	ctx  context.Context
+	// listen opens the public side of a forward. Nil is net.Listen on host; a
+	// node install supplies the node's own listener, because its address lives
+	// in kunai's userspace network stack and the kernel cannot bind it.
+	listen func(port int) (net.Listener, error)
 
 	mu     sync.Mutex
 	active map[int]*forward // by port
@@ -102,7 +106,13 @@ func (p *previewForwarder) open(sessionID string, port int) error {
 	}
 	p.mu.Unlock()
 
-	ln, err := net.Listen("tcp", net.JoinHostPort(p.host, strconv.Itoa(port)))
+	var ln net.Listener
+	var err error
+	if p.listen != nil {
+		ln, err = p.listen(port)
+	} else {
+		ln, err = net.Listen("tcp", net.JoinHostPort(p.host, strconv.Itoa(port)))
+	}
 	if err != nil {
 		return errPortBusy
 	}

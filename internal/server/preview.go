@@ -158,9 +158,11 @@ func (s *Server) decorate(id string, servers []preview.Server) []previewView {
 		case s.previews != nil && s.previews.forwarding(id, srv.Port):
 			v.Forwarding = true
 			v.URL = s.previewURL(srv.Port)
-		case !srv.Local:
+		case !srv.Local && s.node == nil:
 			// Already bound to a routable address, so there is nothing to forward:
-			// the machine's own name and that port is the answer.
+			// the machine's own name and that port is the answer. Not on a node
+			// install, where the address the phone uses is the node's, and no
+			// socket the dev server opened can be on it.
 			v.URL = s.previewURL(srv.Port)
 		}
 		out = append(out, v)
@@ -195,7 +197,7 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "this session is not serving that port")
 		return
 	}
-	if !found.Local {
+	if !found.Local && s.node == nil {
 		// Nothing to do: it is already reachable.
 		writeJSON(w, http.StatusOK, previewView{Server: *found, URL: s.previewURL(port)})
 		return
@@ -277,7 +279,16 @@ func (s *Server) handleHidePreview(w http.ResponseWriter, r *http.Request) {
 // by probing the port would trade a wrong link for a slow one.
 func (s *Server) previewURL(port int) string {
 	host := "localhost"
-	if origin := normalizeOrigin(s.cfg.PublicURL); origin != "" {
+	origin := normalizeOrigin(s.cfg.PublicURL)
+	// On a node install the forward is on the node, so the link names the node,
+	// even when it was signed in after kunai started and is not yet the address
+	// kunai adopted for everything else.
+	if s.node != nil {
+		if u := s.node.Status().URL; u != "" {
+			origin = u
+		}
+	}
+	if origin != "" {
 		u, err := url.Parse(origin)
 		if err != nil {
 			return ""

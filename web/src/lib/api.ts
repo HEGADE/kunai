@@ -301,6 +301,27 @@ export interface LanDevice {
   seen: number
 }
 
+// kunai as its own device on the tailnet (-tsnet). Mirrors tailnode.Status.
+export interface TailnetNodeStatus {
+  enabled: boolean
+  hostname?: string
+  state?: 'starting' | 'needs_login' | 'running' | 'error'
+  // The sign-in link, only while the node needs one. Whoever opens it chooses
+  // which tailnet the node joins.
+  auth_url?: string
+  url?: string
+  serving?: boolean
+  // Whether url is the address push, previews and the handoff link use. False
+  // after signing in on a running kunai, until it restarts.
+  adopted?: boolean
+  key_expiry?: string
+  error?: string
+}
+
+export function getTailnetNode(base: string): Promise<TailnetNodeStatus> {
+  return fetch(at(base, '/api/tailnet-node')).then((r) => json<TailnetNodeStatus>(r))
+}
+
 export function getLanPin(base: string): Promise<LanPinState> {
   return fetch(at(base, '/api/lan/pin')).then((r) => json<LanPinState>(r))
 }

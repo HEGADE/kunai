@@ -36,6 +36,11 @@ const updateTimeout = 90 * time.Second
 // newest tagged release — the two coexist on one machine without crossing over.
 var buildChannel = "stable"
 
+// Channel is the release channel this binary was built for ("stable" or
+// "nightly"). Exported for cmd/kunai, which names the tailnet node after it so a
+// stable and a nightly install on one machine are two devices.
+func Channel() string { return buildChannel }
+
 // Assets are resolved through the release API (see updatesource.go), not through
 // the name-based /releases/download/... URLs this used to use. Those are served
 // via a CDN that caches by URL, so a nightly whose assets CI had just replaced

@@ -97,6 +97,13 @@ type tailscaleServeStatus struct {
 // funnelStatus reports what Funnel is currently doing, given the gate's port.
 func (s *Server) funnelStatus(gatePort int) funnelState {
 	out := funnelState{Free: nil, InUse: map[int]string{}}
+	// On its own tailnet device, the machine's Funnel would publish the share gate
+	// under the MACHINE's name while every link kunai builds names the node. See
+	// tailnetnode.go: unavailable, and said so, rather than a link to nowhere.
+	if s.node != nil {
+		out.Error = nodeFunnelRefusal
+		return out
+	}
 	// Resolved, not assumed. A macOS service started by launchd gets a minimal
 	// PATH with no /usr/local/bin in it, and the GUI client keeps its CLI inside
 	// the app bundle, so a bare "tailscale" is not found on exactly the machine
@@ -336,6 +343,12 @@ func (s *Server) handleFunnelOn(w http.ResponseWriter, r *http.Request) {
 		Port int `json:"port"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body)
+	// Before the port check and before the gate starts: nothing about a node
+	// install's Funnel request can succeed, so it must not leave a listener behind.
+	if s.node != nil {
+		writeErr(w, http.StatusConflict, nodeFunnelRefusal)
+		return
+	}
 	if !allowedFunnelPort(body.Port) {
 		writeErr(w, http.StatusBadRequest, "Funnel only serves 443, 8443 or 10000")
 		return

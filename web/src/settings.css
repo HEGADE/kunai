@@ -50,6 +50,10 @@
   text-transform: uppercase;
   color: var(--text-4);
 }
+/* Directly under the section header, which already supplies the space. */
+.st-sub.first {
+  margin-top: 0;
+}
 
 /* --- rows ---------------------------------------------------------------- */
 

@@ -29,6 +29,7 @@ import (
 	"github.com/hegade/kunai/internal/push"
 	"github.com/hegade/kunai/internal/schedule"
 	"github.com/hegade/kunai/internal/session"
+	"github.com/hegade/kunai/internal/tailnode"
 	"github.com/hegade/kunai/internal/share"
 	"github.com/hegade/kunai/internal/telegram"
 	"github.com/hegade/kunai/internal/usagestats"
@@ -149,7 +150,10 @@ type Server struct {
 	lanNet  *lanServer
 	// previews forwards a dev server the agent started onto this machine's
 	// network address, so you can look at it from the phone. See preview.go.
-	previews   *previewForwarder
+	previews *previewForwarder
+	// node is kunai's own device on the tailnet (-tsnet), nil in the ordinary
+	// install that borrows the machine's Tailscale. See tailnetnode.go.
+	node       *tailnode.Node
 	gate       *shareGate
 	funnelOurs *funnelOurs // the public ports this machine funnelled; see funnelours.go
 	funnelMu   sync.Mutex
@@ -298,6 +302,12 @@ func (s *Server) Handler() http.Handler {
 	return s.wrap(s.routes(), loopbackBind(s.cfg.Addr))
 }
 
+// tailnetHandler is the app as served on kunai's own tailnet device. The
+// tailnet's perimeter, whatever the main address is: a node install usually
+// binds loopback, and handing the node that listener's guard would refuse every
+// request for not arriving on a loopback name.
+func (s *Server) tailnetHandler() http.Handler { return s.wrap(s.routes(), false) }
+
 // localHandler is the same app served to this machine only, over the loopback
 // listener that runs alongside a tailnet one. Always guarded, and never handed
 // the cross-machine CORS wildcard, whatever the main address is.
@@ -425,6 +435,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/shares/{token}/approve/{code}", s.handleApproveShare)
 	mux.HandleFunc("POST /api/shares/{token}/deny", s.handleDenyShare)
 	mux.HandleFunc("DELETE /api/shares/{token}", s.handleRevokeShare)
+	mux.HandleFunc("GET /api/tailnet-node", s.handleTailnetNode)
 	mux.HandleFunc("GET /api/funnel", s.handleFunnelStatus)
 	mux.HandleFunc("POST /api/funnel", s.handleFunnelOn)
 	mux.HandleFunc("DELETE /api/funnel", s.handleFunnelOff)
@@ -469,6 +480,13 @@ func (s *Server) Run(ctx context.Context) error {
 	// tailnet one. Empty on a loopback-only install, where nothing needs
 	// forwarding because localhost already reaches the dev server.
 	s.previews = newPreviewForwarder(ctx, hostOf(s.cfg.Addr))
+	// On its own tailnet device, kunai serves the app there and forwards previews
+	// there too: the phone reaches this machine by the node's address, which the
+	// kernel knows nothing about, so a port opened anywhere else is unreachable.
+	if s.node != nil {
+		s.previews = newNodePreviewForwarder(ctx, s.node)
+		go s.node.Serve(ctx, s.tailnetHandler())
+	}
 	// Bring the share listener back up when links survived the restart. Without
 	// this a share persists in shares.json, looks live in the app, and answers 404
 	// to the person holding it, because nothing is listening on the port Funnel

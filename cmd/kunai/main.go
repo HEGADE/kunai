@@ -17,6 +17,7 @@ import (
 	"github.com/hegade/kunai/internal/push"
 	"github.com/hegade/kunai/internal/server"
 	"github.com/hegade/kunai/internal/session"
+	"github.com/hegade/kunai/internal/tailnode"
 )
 
 func main() {
@@ -45,6 +46,8 @@ func main() {
 	flag.BoolVar(&cfg.TelegramDetail, "telegram-detail", envBool("KUNAI_TELEGRAM_DETAIL", false), "send tool inputs and outputs to Telegram (file contents and command output leave the machine)")
 	flag.BoolVar(&cfg.NativeCodex, "native-codex", envBool("KUNAI_NATIVE_CODEX", true), "route a Codex provider through kunai's own in-process proxy instead of the CLIProxyAPI sidecar (default on; falls back to the sidecar if the Codex login is missing)")
 	flag.BoolVar(&cfg.NativeGrok, "native-grok", envBool("KUNAI_NATIVE_GROK", true), "route a Grok provider through kunai's own in-process proxy, reading the grok CLI login (default on; falls back to the sidecar if the login is missing)")
+	useNode := flag.Bool("tsnet", envBool("KUNAI_TSNET", false), "join your tailnet as a device of its own and serve the app there on 443, with no Tailscale app needed on this machine")
+	nodeName := flag.String("tsnet-hostname", os.Getenv("KUNAI_TSNET_HOSTNAME"), "device name for -tsnet (default kunai-<this machine>)")
 	flag.Parse()
 	cfg.DataDir = *dataDir
 	cfg.TelegramToken = *tgToken
@@ -53,10 +56,23 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	// Before server.New, because the node's address becomes this machine's public
+	// URL, and push, previews and the handoff link are all built from that.
+	var node *tailnode.Node
+	if *useNode {
+		node = startNode(ctx, &cfg, *nodeName)
+		if node != nil {
+			defer node.Close()
+		}
+	}
+
 	mgr := session.NewManager()
 	defer mgr.CloseAll()
 
 	srv := server.New(cfg, mgr)
+	if node != nil {
+		srv.SetTailnetNode(node)
+	}
 
 	// The VAPID "subscriber" is the contact in the signed push token. Apple's Web
 	// Push rejects a mailto: subscriber with 403 (so iPhones never got a single
@@ -78,6 +94,36 @@ func main() {
 	if err := srv.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatalf("server: %v", err)
 	}
+}
+
+// startNode brings up kunai's own tailnet device and, unless -public-url says
+// otherwise, makes its address this machine's address.
+//
+// Boot never waits on the network. The address is the one the node had last
+// time it ran (written only once it was actually running), so every start after
+// the first sign-in adopts it from the first second. The first start has none:
+// it is waiting for somebody to open a link, so kunai starts without it, the app
+// shows the link, and the address is adopted on the next restart. Waiting for
+// the node instead looked equivalent and was not: tsnet writes its state file
+// the moment it starts, so "has it signed in before" read true on a brand new
+// node and every boot stalled for the whole timeout on a login nobody had done.
+// A node that cannot start at all is logged and skipped: the loopback listener
+// still serves this machine, which is where you would go to find out why.
+func startNode(ctx context.Context, cfg *server.Config, name string) *tailnode.Node {
+	if name == "" {
+		host, _ := os.Hostname()
+		name = tailnode.Hostname(host, server.Channel())
+	}
+	node := tailnode.New(filepath.Join(cfg.DataDir, "tsnet"), name)
+	if err := node.Start(ctx); err != nil {
+		log.Printf("%v; continuing without it", err)
+		return nil
+	}
+	if cfg.PublicURL == "" {
+		cfg.PublicURL = node.KnownURL()
+	}
+	node.Adopt(cfg.PublicURL)
+	return node
 }
 
 func defaultDataDir() string {

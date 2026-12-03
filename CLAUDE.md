@@ -1442,6 +1442,38 @@ Behavioral invariants that were bugs before (do not regress):
   bar wraps so the owner's-approval caveat keeps its own line rather than being
   squeezed out, and the join box stops taking a sixth of the screen from somebody
   who may only ever want to watch.
+- **kunai can be its own tailnet device** (`-tsnet`/`KUNAI_TSNET=1`, off by
+  default; `internal/tailnode`, `internal/server/tailnetnode.go`). It embeds
+  `tailscale.com/tsnet`, joins your tailnet as `kunai-<machine>` (or
+  `kunai-nightly-<machine>`) with its own address and certificate, and serves
+  the app there on 443, so the machine's Tailscale app can be absent, off, or on
+  a company tailnet. It still needs YOUR tailnet and your phone still needs the
+  app; the node shows in the device list beside the machine's own entry. Cost:
+  the stripped binary goes 12.0 -> 26.1 MB, and the module floor to Go 1.27.4.
+  Load-bearing facts, each found the hard way or read from tsnet's source:
+  `ListenTLS` blocks until signed in, so serving is started in a goroutine and
+  retried, since MagicDNS or HTTPS being off in the admin panel is fixable
+  without a restart. **Boot never waits on the network**: tsnet writes
+  `tailscaled.state` the moment it starts, so that file is NOT evidence of a
+  previous sign-in (treating it as one stalled every unsigned boot for the full
+  timeout); the address the node had last time, written only once it was
+  Running (`kunai-url`), is adopted as `PublicURL` instead, so the first start
+  after sign-in needs one restart and every later one is right from the first
+  second. The node gets the TAILNET perimeter (`tailnetHandler`), not the main
+  listener's, because a node install binds loopback and the loopback guard
+  refuses the node's name. Previews forward THROUGH the node
+  (`newNodePreviewForwarder`), since its address lives in the userspace stack:
+  `net.Listen` cannot bind it and a dev server on 0.0.0.0 is reachable on every
+  address except the node's, so in this mode every preview needs forwarding.
+  Public share links are refused (`nodeFunnelRefusal`) until the node funnels
+  for itself with `ListenFunnel`: the machine's own Funnel publishes under the
+  machine's name while every link names the node. Two residues: multi-machine
+  discovery still probes host names on the old port, so node peers are added by
+  hand for now; and a device TAGGED in the ACL (this box is `tag:linux`) may be
+  unable to reach a user-owned node at all, so test from a phone, not from
+  another server. Settings > Network shows the sign-in link, the address, the
+  key expiry (a lapsed key kills the phone's link silently), and whether a
+  restart is needed to adopt the address.
 - **The network listener is locked** (`internal/lanauth` for the rules,
   `internal/server/lanauth.go` for the wire, `lanauthadmin.go` for managing it).
   kunai is open source, so the whole scheme is public to an attacker; nothing here

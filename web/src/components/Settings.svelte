@@ -7,6 +7,7 @@
   import { SETTINGS_SECTIONS, type SettingsSection } from '../lib/app.svelte'
   import GitHubApp from './GitHubApp.svelte'
   import LanAccess from './LanAccess.svelte'
+  import TailnetNode from './TailnetNode.svelte'
   import Accounts from './Accounts.svelte'
   import Providers from './Providers.svelte'
   import Channels from './Channels.svelte'
@@ -533,6 +534,9 @@
         <Channels machineId={selM.id} />
 
       {:else if section === 'network'}
+        <p class="st-sub first">Own tailnet device</p>
+        <TailnetNode base={selM.url} />
+        <p class="st-sub">Wifi, with a PIN</p>
         <LanAccess base={selM.url} label={selM.label} />
 
       {:else if section === 'unattended'}

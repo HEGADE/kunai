@@ -12,7 +12,7 @@ Claude account you have, directly over your own Tailscale network.
 
 <p>
 <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-52525b?style=flat-square" />
-<img alt="Go 1.26+" src="https://img.shields.io/badge/Go-1.26%2B-52525b?style=flat-square&logo=go&logoColor=white" />
+<img alt="Go 1.27+" src="https://img.shields.io/badge/Go-1.27%2B-52525b?style=flat-square&logo=go&logoColor=white" />
 <img alt="Svelte 5" src="https://img.shields.io/badge/Svelte-5-52525b?style=flat-square&logo=svelte&logoColor=white" />
 <img alt="Tailscale" src="https://img.shields.io/badge/network-Tailscale-52525b?style=flat-square&logo=tailscale&logoColor=white" />
 <img alt="Platform" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-52525b?style=flat-square" />
