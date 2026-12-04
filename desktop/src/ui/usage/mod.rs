@@ -114,6 +114,7 @@ pub struct UsageView {
     menu: bool,
     /// Bumped by every load, so an answer to an older question is dropped.
     generation: u64,
+    quota_generation: u64,
     _load: Option<Task<()>>,
     _quota: Option<Task<()>>,
     _poll: Option<Task<()>>,
@@ -176,6 +177,7 @@ impl UsageView {
             hover: None,
             menu: false,
             generation: 0,
+            quota_generation: 0,
             _load: None,
             _quota: None,
             _poll: None,
@@ -228,11 +230,22 @@ impl UsageView {
             .collect()
     }
 
+    /// Reads the reports and the quota. `force` skips the cache (the Refresh
+    /// button).
     fn load(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.load_reports(force, false, cx);
+        self.load_quota(cx);
+    }
+
+    /// Reads the reports. A scan poll (`poll`) re-reads quietly: the screen
+    /// keeps what it shows and the button does not flash "Reading" every two
+    /// seconds, and the quota (a `claude /usage` shell per account on the
+    /// server) is not asked again for a scan that has nothing to do with it.
+    fn load_reports(&mut self, force: bool, poll: bool, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         let targets = self.targets();
-        if self.sources.is_empty() || force {
+        if self.sources.is_empty() || (force && !poll) {
             self.loading = true;
         }
         cx.notify();
@@ -271,7 +284,6 @@ impl UsageView {
                 cx.notify();
             });
         }));
-        self.load_quota(cx);
     }
 
     /// The one thing followed, and only while it is true: a first scan grows
@@ -285,13 +297,14 @@ impl UsageView {
         }
         self._poll = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
-            let _ = this.update(cx, |this, cx| this.load(true, cx));
+            let _ = this.update(cx, |this, cx| this.load_reports(true, true, cx));
         }));
     }
 
     fn load_quota(&mut self, cx: &mut Context<Self>) {
         let targets = self.targets();
-        let generation = self.generation;
+        self.quota_generation += 1;
+        let generation = self.quota_generation;
         self._quota = Some(cx.spawn(async move |this, cx| {
             let jobs = targets.into_iter().map(|(_, label, client)| {
                 cx.background_spawn(async move {
@@ -314,7 +327,7 @@ impl UsageView {
             });
             let got: Vec<Quota> = futures::future::join_all(jobs).await.into_iter().flatten().collect();
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
+                if this.quota_generation == generation {
                     this.quotas = got;
                     cx.notify();
                 }
@@ -792,7 +805,7 @@ impl UsageView {
                         div()
                             .font_family(theme::MONO)
                             .text_size(px(18.))
-                            .child(if a.priced { money(a.cost) } else { "not priced".into() }),
+                            .child(report::cost_label(a)),
                     )
                     .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(format!(
                         "{} tokens{}",
@@ -1019,7 +1032,7 @@ impl UsageView {
                 for m in report::by_model(&v.days) {
                     let f = if m.priced { share(m.cost) } else { 0. };
                     let pct = if m.priced && total_cost > 0. { percent(f) } else { "\u{2014}".into() };
-                    let cost = if m.priced { money(m.cost) } else { "not priced".into() };
+                    let cost = report::cost_label(&m);
                     rows.push((m.model.clone(), Some(agent_color(&m.agent)), cost, f, pct, compact(total_tokens(&m))));
                 }
             }
@@ -1034,7 +1047,7 @@ impl UsageView {
                 per.sort_by(|a, b| b.1.cost.partial_cmp(&a.1.cost).unwrap_or(std::cmp::Ordering::Equal));
                 for (label, tt) in per {
                     let pct = if total_cost > 0. { percent(share(tt.cost)) } else { "\u{2014}".into() };
-                    let cost = if tt.priced { money(tt.cost) } else { format!("{} +", money(tt.cost)) };
+                    let cost = report::cost_label(&tt);
                     rows.push((label, None, cost, share(tt.cost), pct, compact(total_tokens(&tt))));
                 }
             }

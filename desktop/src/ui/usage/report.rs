@@ -301,6 +301,22 @@ pub fn money(n: f64) -> String {
     if abs >= 0.01 { format!("${n:.2}") } else { format!("${n:.4}") }
 }
 
+/// A bucket's cost as it may honestly be printed. A bucket holding an
+/// unpriced model has a cost that is a FLOOR, so it carries a "+"; one with
+/// nothing priced at all is "not priced", never "$0" (which would read as
+/// free). The web printed "not priced" for the whole Claude family the moment
+/// one Claude model lacked a rate, hiding thousands of priced dollars behind
+/// a single unpriced haiku.
+pub fn cost_label(m: &ModelStat) -> String {
+    if m.priced {
+        money(m.cost)
+    } else if m.cost > 0.0 {
+        format!("{}+", money(m.cost))
+    } else {
+        "not priced".into()
+    }
+}
+
 /// The chart's ruler: round marks in one notation.
 pub fn tick(v: f64, metric: Metric) -> String {
     match metric {
@@ -452,5 +468,16 @@ mod tests {
         assert_eq!(nice_max(1.13e9), 1.5e9);
         assert_eq!(tick(1000.0, Metric::Cost), "$1,000");
         assert_eq!(day_label("2026-07-14"), "Jul 14");
+    }
+
+    #[test]
+    fn an_unpriced_bucket_is_a_floor_or_not_priced_never_free() {
+        assert_eq!(cost_label(&m("opus", "Claude", true, 12.5, 1.0)), "$12.50");
+        assert_eq!(cost_label(&m("opus", "Claude", true, 0.0, 1.0)), "$0");
+        assert_eq!(cost_label(&m("haiku", "Claude", false, 0.0, 1.0)), "not priced");
+        let mut family = m("opus", "Claude", true, 8518.0, 1.0);
+        add(&mut family, &m("haiku", "Claude", false, 0.0, 1.0));
+        assert!(!family.priced);
+        assert_eq!(cost_label(&family), "$8,518+");
     }
 }

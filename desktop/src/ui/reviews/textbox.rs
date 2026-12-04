@@ -30,7 +30,7 @@ pub fn bind_keys(cx: &mut App) {
         return;
     }
     let c = Some(CONTEXT);
-    let m = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    let mac = cfg!(target_os = "macos");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("delete", Delete, c),
@@ -45,10 +45,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("shift-enter", Newline, c),
         KeyBinding::new("escape", Cancel, c),
-        KeyBinding::new(&format!("{m}-a"), SelectAll, c),
-        KeyBinding::new(&format!("{m}-c"), Copy, c),
-        KeyBinding::new(&format!("{m}-x"), Cut, c),
-        KeyBinding::new(&format!("{m}-v"), Paste, c),
+        KeyBinding::new(if mac { "cmd-a" } else { "ctrl-a" }, SelectAll, c),
+        KeyBinding::new(if mac { "cmd-c" } else { "ctrl-c" }, Copy, c),
+        KeyBinding::new(if mac { "cmd-x" } else { "ctrl-x" }, Cut, c),
+        KeyBinding::new(if mac { "cmd-v" } else { "ctrl-v" }, Paste, c),
     ]);
 }
 
@@ -503,13 +503,6 @@ impl Render for TextBox {
 
 struct TextElement {
     input: Entity<TextBox>,
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 fn shape_lines(text: &str, f: &Font, color: Hsla, size: Pixels, width: Option<Pixels>, window: &Window) -> (Vec<(WrappedLine, usize)>, Vec<usize>, usize) {

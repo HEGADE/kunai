@@ -8,6 +8,7 @@
 //   click:X,Y      a left click at that window position (logical pixels)
 //   dbl:X,Y        a double click
 //   move:X,Y       the pointer moves there (hover)
+//   scroll:X,Y,DY  a wheel scroll at that position, DY pixels (negative is down)
 //   wait:MS        pause
 //   t:word         type each character of the word ("t:hi" types h, i)
 //   anything else  a keystroke as GPUI spells it: "enter", "cmd-k", "escape"
@@ -16,7 +17,7 @@
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, point, px,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, point, px,
 };
 use std::time::Duration;
 
@@ -48,6 +49,23 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
             w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, ..Default::default() }), cx);
         });
         cx.background_executor().timer(Duration::from_millis(80)).await;
+        return;
+    }
+    if let Some(rest) = step.strip_prefix("scroll:") {
+        let v: Vec<f32> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
+        if let [x, y, dy] = v[..] {
+            let _ = cx.update_window(window, |_, w, cx| {
+                let position = point(px(x), px(y));
+                w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                let ev = ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    ..Default::default()
+                };
+                w.dispatch_event(PlatformInput::Scroll(ev), cx);
+            });
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+        }
         return;
     }
     let click = step.strip_prefix("click:").map(|s| (s, 1)).or_else(|| step.strip_prefix("dbl:").map(|s| (s, 2)));

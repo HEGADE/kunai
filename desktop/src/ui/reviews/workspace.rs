@@ -27,7 +27,7 @@ use crate::theme::{self, Theme};
 use crate::ui::conversation::markdown;
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Entity, FontWeight, IntoElement, KeyDownEvent, Rgba, ScrollHandle,
-    ScrollWheelEvent, SharedString, Task, Window, div, prelude::*, px,
+    ScrollEvent, SharedString, Task, Window, div, prelude::*, px,
 };
 use std::collections::HashSet;
 use std::time::Duration;
@@ -839,7 +839,7 @@ impl ReviewsView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&ws.scroll)
-            .on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, cx| this.with_ws(cx, |w| w.spy = true)));
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.with_ws(cx, |w| w.spy = true)));
         pane = pane.child(
             div()
                 .px(px(34.))
