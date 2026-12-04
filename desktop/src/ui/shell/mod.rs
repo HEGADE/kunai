@@ -70,6 +70,13 @@ struct HomeState {
     menu: Option<home::Menu>,
 }
 
+/// "subrahmanyas-MacBook-Pro.local" -> "subrahmanyas-MacBook-Pro": the first
+/// label of a host name, which is what the web's machine id is made from.
+fn short_host(host: &str) -> String {
+    let first = host.split('.').next().unwrap_or("").trim();
+    if first.is_empty() { "This machine".into() } else { first.to_string() }
+}
+
 /// Room the Mac's window buttons take at the top left of the sidebar header.
 /// None in full screen, where macOS hides them, and none on other systems.
 pub(super) fn lights_inset(window: &Window) -> f32 {
@@ -597,8 +604,9 @@ impl Shell {
         (working, recent)
     }
 
+    /// The machine as a person names it: the host name without its domain.
     fn machine_name(&self) -> String {
-        if self.stats.hostname.is_empty() { "local".into() } else { self.stats.hostname.clone() }
+        short_host(&self.stats.hostname)
     }
 
     fn needs_you(&self) -> Vec<SessionSummary> {

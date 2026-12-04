@@ -219,7 +219,16 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).line_height(px(17.)).child(self.machine_name()))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(px(17.))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(self.machine_name()),
+                    )
                     .child(
                         div()
                             .text_size(px(12.))

@@ -58,8 +58,7 @@ impl Shell {
                     .mb(px(22.))
                     .child("What should kunai work on?"),
             )
-            .child(div().w_full().max_w(px(680.)).child(self.home_composer.clone()).child(pills))
-            .child(self.starts(cx))
+            .child(div().w_full().max_w(px(680.)).child(self.home_composer.clone()).child(pills).child(self.starts(cx)))
             .into_any_element()
     }
 
@@ -188,7 +187,9 @@ impl Shell {
                 None => cards.push((project_name(path).unwrap_or_default(), path.to_string(), working, branch.to_string())),
             }
         }
-        let mut row = div().flex().flex_wrap().justify_center().gap(px(10.)).mt(px(18.));
+        // Three equal columns under the box, so the cards line up with it
+        // whatever their names; a long path is cut, never allowed to widen one.
+        let mut row = div().w_full().flex().gap(px(10.)).mt(px(18.)).px(px(12.));
         for (i, (name, path, n, branch)) in cards.into_iter().take(3).enumerate() {
             let mut parts = Vec::new();
             if n > 0 {
@@ -205,6 +206,9 @@ impl Shell {
             row = row.child(
                 div()
                     .id(SharedString::from(format!("start-{i}")))
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(210.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -220,10 +224,29 @@ impl Shell {
                     .child(ico("folder-simple", 16., t.text3))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).line_height(px(18.)).child(name))
-                            .child(div().text_size(px(12.5)).text_color(t.text3).child(sub)),
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_height(px(18.))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text3)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(sub),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.home.project = Some(path.clone());
