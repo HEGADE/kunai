@@ -129,6 +129,11 @@ impl ChatState {
         self.ready = false;
     }
 
+    /// The text of a queued prompt, so it can be taken back for editing.
+    pub fn queued_text(&self, queue_id: &str) -> Option<String> {
+        self.queued.iter().find(|(id, _)| id == queue_id).map(|(_, text)| text.clone())
+    }
+
     /// Optimistically drop a queued prompt, as the web does on cancel.
     pub fn remove_queued(&mut self, queue_id: &str) {
         self.queued.retain(|(id, _)| id != queue_id);

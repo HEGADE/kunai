@@ -28,3 +28,6 @@ web/playwright-report/
 
 # Rust build output for the desktop app
 /desktop/target/
+
+# Worktrees made for parallel agent work
+/.claude/worktrees/

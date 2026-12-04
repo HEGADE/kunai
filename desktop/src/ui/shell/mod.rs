@@ -342,14 +342,29 @@ impl Shell {
     }
 
     fn on_conversation(&mut self, ev: &ConversationEvent, cx: &mut Context<Self>) {
-        if let ConversationEvent::RemoveQueued(qid) = ev {
-            // What the web's cancelQueued does: drop it at once, tell the server.
-            self.send(Command::cancel_queued(qid.as_ref()));
-            if let Some(open) = self.open.as_mut() {
-                open.chat.remove_queued(qid);
+        match ev {
+            ConversationEvent::RemoveQueued(qid) => self.unqueue(qid, cx),
+            // Editing takes the prompt back out of the queue and into the box,
+            // so what is sent next is the edited text, never both.
+            ConversationEvent::EditQueued(qid) => {
+                let text = self.open.as_ref().and_then(|o| o.chat.queued_text(qid));
+                self.unqueue(qid, cx);
+                if let Some(text) = text {
+                    self.composer.update(cx, |c, cx| c.set_text(&text, cx));
+                }
             }
-            self.push_conversation(cx);
+            // No file viewer yet: say what was asked for rather than nothing.
+            ConversationEvent::OpenFile(path) => eprintln!("kunai: open file not built yet: {path}"),
         }
+    }
+
+    /// What the web's cancelQueued does: drop it at once, tell the server.
+    fn unqueue(&mut self, qid: &str, cx: &mut Context<Self>) {
+        self.send(Command::cancel_queued(qid));
+        if let Some(open) = self.open.as_mut() {
+            open.chat.remove_queued(qid);
+        }
+        self.push_conversation(cx);
     }
 
     // --- starting and resuming ---

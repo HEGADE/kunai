@@ -1,0 +1,241 @@
+// The conversation and composer on their own, fed from the fixture, so they
+// can be developed and screenshot without a server.
+//
+//   cargo run --example conversation [-- flags]
+//
+//   --long         a 200-turn conversation instead of the reference screen
+//   --markdown     add a turn exercising headings, lists, quotes, code, links
+//   --open         open every step group (the reference shows them open)
+//   --idle         no turn running (the button becomes Send)
+//   --text "..."   pre-fill the composer ("\n" for a new line)
+//   --scroll N     scroll up N pixels after the first frame
+//   --stream       stream a new reply in through set_conversation
+//   --keys "..."   then press keys through the window's real key dispatch:
+//                  space-separated keystrokes ("shift-enter", "ctrl-a"), and
+//                  "t:word" types each character of the word, and
+//                  "click:X,Y" clicks at that window position
+
+use gpui::{
+    App, Bounds, Context, Entity, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
+};
+use kunai_desktop::assets::Assets;
+use kunai_desktop::model::{self, Block, Conversation, DiffKind, DiffLine, FileDiff, Step, StepKind, Turn, UserMessage};
+use kunai_desktop::theme;
+use kunai_desktop::ui::composer::{Composer, ComposerEvent};
+use kunai_desktop::ui::conversation::{ConversationEvent, ConversationView};
+use std::borrow::Cow;
+use std::time::Duration;
+
+struct Root {
+    conversation: Entity<ConversationView>,
+    composer: Entity<Composer>,
+}
+
+impl Render for Root {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::calm();
+        div()
+            .size_full()
+            .flex()
+            .bg(t.canvas)
+            .text_color(t.text)
+            .font_family(theme::SANS)
+            .child(div().w(px(268.)).h_full().p_3().child(div().font_family(theme::SERIF).text_xl().child("kunai")))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.conversation.clone()).child(self.composer.clone()))
+    }
+}
+
+const MARKDOWN: &str = "## What changed\n\nThe ring is now **circular**: `add` writes at `head` and wraps, and *nothing* is copied. See [the issue](https://example.com/issue/12).\n\n- Preallocation is gone; the slice grows as events arrive.\n- A full ring overwrites its oldest slot.\n  1. `since(seq)` walks from the tail.\n  2. The gap is replayed in order.\n\n> A reconnecting phone asks for everything after the last sequence it saw.\n\n```go\nfunc (r *ring) add(ev AppEvent) {\n\tif len(r.buf) < cap(r.buf) {\n\t\tr.buf = append(r.buf, ev)\n\t\treturn\n\t}\n\tr.buf[r.head] = ev\n\tr.head = (r.head + 1) % len(r.buf)\n}\n```\n\n| Case | Before | After |\n|---|---|---|\n| add, full | 0.49 ms | 78 ns |\n| idle session | 5.7 MB | 48 KB |\n\n---\n\nThat is all; ~~nothing~~ else moved.";
+
+fn step(kind: StepKind, verb: &str, target: &str, note: &str, ok: Option<bool>) -> Step {
+    Step { kind, verb: verb.into(), target: target.into(), note: Some(note.into()), ok }
+}
+
+fn long_fixture() -> Conversation {
+    let base = model::fixture();
+    let mut turns = Vec::new();
+    for i in 0..200 {
+        let mut blocks = Vec::new();
+        if i % 3 == 0 {
+            blocks.push(Block::Steps {
+                summary: format!("Worked for {}m {:02}s", i % 4, (i * 7) % 60),
+                steps: vec![
+                    step(StepKind::Read, "Read", &format!("internal/session/file{i}.go"), "120 lines", None),
+                    step(StepKind::Run, "Ran", "go test ./...", "passed", Some(true)),
+                ],
+            });
+        }
+        let text = match i % 4 {
+            0 => format!("Turn {i}. The change is small: `ring.add` no longer shifts, so a full ring costs **78 ns** per event."),
+            1 => format!("Turn {i}. Three things to check:\n\n- the replay gap after `since`\n- the wrap at capacity\n- an idle session's memory\n\nAll three hold."),
+            2 => format!("Turn {i}. Here is the core of it:\n\n```go\nr.buf[r.head] = ev\nr.head = (r.head + 1) % len(r.buf)\n```\n\nNothing else in the file moved, and the benchmark agrees with the reasoning above, which is the part that matters most for a long session on a small machine."),
+            _ => format!("Turn {i}. A longer paragraph, to give the list rows of different heights. The session ring preallocated eight thousand slots and shifted the whole slice on every add once it was full, which is why a long session got slower the longer it ran."),
+        };
+        blocks.push(Block::Text(text));
+        if i % 5 == 4 {
+            blocks.push(Block::Diff(FileDiff {
+                path: format!("internal/session/ring{i}.go"),
+                added: 2,
+                removed: 1,
+                lines: vec![
+                    DiffLine { kind: DiffKind::Removed, number: Some(40), text: "\t\tcopy(r.buf, r.buf[1:])".into() },
+                    DiffLine { kind: DiffKind::Added, number: Some(40), text: "\t\tr.buf[r.head] = ev".into() },
+                    DiffLine { kind: DiffKind::Added, number: Some(41), text: "\t\tr.head = (r.head + 1) % len(r.buf)".into() },
+                ],
+            }));
+        }
+        turns.push(Turn {
+            user: Some(UserMessage { text: format!("Question number {i}: what does this part of the ring do?"), attachments: vec![] }),
+            blocks,
+            duration_ms: Some(12_000),
+        });
+    }
+    turns.extend(base.turns.clone());
+    Conversation { turns, ..base }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let value = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
+
+    let mut conv = if has("--long") { long_fixture() } else { model::fixture() };
+    if has("--markdown") {
+        conv.turns.push(Turn {
+            user: Some(UserMessage { text: "Summarise it with every kind of formatting.".into(), attachments: vec!["ring.go".into()] }),
+            blocks: vec![Block::Text(MARKDOWN.into())],
+            duration_ms: None,
+        });
+    }
+    if has("--idle") {
+        conv.running = false;
+        conv.live = None;
+        conv.agents.clear();
+        conv.queued.clear();
+    }
+    let open = has("--open");
+    let text = value("--text").map(|s| s.replace("\\n", "\n"));
+    let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
+    let keys = value("--keys").unwrap_or_default();
+    let stream = has("--stream");
+    if stream {
+        conv.turns.push(Turn {
+            user: Some(UserMessage { text: "Now explain the replay path.".into(), attachments: vec![] }),
+            blocks: vec![Block::Text(String::new())],
+            duration_ms: None,
+        });
+    }
+
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+        let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            eprintln!("fonts: {e:#}");
+        }
+        kunai_desktop::ui::composer::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let window = cx
+            .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |window, cx| {
+                let running = conv.running;
+                let model_label = conv.model_label.clone();
+                let effort = conv.effort_label.clone();
+                let conversation = cx.new(|cx| {
+                    let mut v = ConversationView::new(conv.clone());
+                    if open {
+                        v.set_all_steps_open(true, cx);
+                    }
+                    v
+                });
+                let composer = cx.new(|cx| {
+                    let mut c = Composer::new();
+                    c.set_state(running, model_label, effort, cx);
+                    if let Some(text) = &text {
+                        c.set_text(text, cx);
+                    }
+                    c
+                });
+                composer.update(cx, |c, cx| c.focus(window, cx));
+                cx.subscribe(&composer, |_, ev: &ComposerEvent, _| match ev {
+                    ComposerEvent::Send(s) => println!("send: {s:?}"),
+                    ComposerEvent::Stop => println!("stop"),
+                    ComposerEvent::Attach => println!("attach"),
+                    ComposerEvent::OpenSettings => println!("settings"),
+                    ComposerEvent::PickModel => println!("model"),
+                })
+                .detach();
+                cx.subscribe(&conversation, |_, ev: &ConversationEvent, _| match ev {
+                    ConversationEvent::EditQueued(id) => println!("edit queued {id}"),
+                    ConversationEvent::RemoveQueued(id) => println!("remove queued {id}"),
+                    ConversationEvent::OpenFile(p) => println!("open {p}"),
+                })
+                .detach();
+                cx.new(|_| Root { conversation, composer })
+            })
+            .expect("open window");
+        // A reply streaming in through set_conversation, the way the data side
+        // will drive it: the log should follow it unless scrolled up.
+        if stream {
+            let mut conv = conv.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(3000)).await;
+                for i in 0..60 {
+                    if let Some(Block::Text(s)) = conv.turns.last_mut().and_then(|t| t.blocks.last_mut()) {
+                        s.push_str(if i % 12 == 11 { "The gap is replayed in order.\n\n" } else { "A reconnecting client sends the last sequence it saw, " });
+                    }
+                    let next = conv.clone();
+                    window.update(cx, |root, _, cx| root.conversation.update(cx, |v, cx| v.set_conversation(next, cx))).ok();
+                    cx.background_executor().timer(Duration::from_millis(60)).await;
+                }
+            })
+            .detach();
+        }
+        // Driven after the first frames: scrolling in steps lets the list
+        // measure rows as it goes (it only knows the heights it has seen),
+        // and keystrokes go through the same dispatch as a real keyboard.
+        let keys = keys.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            let mut left = scroll.unwrap_or(0.);
+            while left > 0. {
+                let step = left.min(600.);
+                left -= step;
+                window.update(cx, |root, _, cx| root.conversation.update(cx, |v, cx| v.scroll_by(px(-step), cx))).ok();
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+            }
+            for token in keys.split_whitespace() {
+                if let Some(at) = token.strip_prefix("click:") {
+                    let mut xy = at.split(',').filter_map(|v| v.parse::<f32>().ok());
+                    let (Some(x), Some(y)) = (xy.next(), xy.next()) else { continue };
+                    let position = gpui::point(px(x), px(y));
+                    cx.update_window(window.into(), |_, window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                        let down = MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() };
+                        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                        let up = MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() };
+                        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                    })
+                    .ok();
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    continue;
+                }
+                let strokes: Vec<String> = match token.strip_prefix("t:") {
+                    Some(text) => text.chars().map(|c| c.to_string()).collect(),
+                    None => vec![token.to_string()],
+                };
+                for s in strokes {
+                    // update_window, not window.update: the latter holds the
+                    // root view, which the dispatched key needs to reach.
+                    cx.update_window(window.into(), |_, window, cx| {
+                        if let Ok(ks) = Keystroke::parse_with_os(&s, cx.platform_info().os) {
+                            window.dispatch_keystroke(ks, cx);
+                        }
+                    })
+                    .ok();
+                    cx.background_executor().timer(Duration::from_millis(15)).await;
+                }
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
