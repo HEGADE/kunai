@@ -11,6 +11,7 @@
 pub mod api;
 pub mod app;
 pub mod assets;
+pub mod drive;
 pub mod model;
 pub mod theme;
 pub mod ui;

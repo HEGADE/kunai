@@ -22,7 +22,13 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --cwd PATH        the folder a new session starts in
   --send TEXT       after 2s, send TEXT (to --session, else as a new session);
                     repeat to send more, a second apart
-  --stop-after N    then press Stop N seconds later";
+  --stop-after N    then press Stop N seconds later
+  --drive SCRIPT    after 3s, click and type through the window's own input
+                    dispatch (see src/drive.rs): \"click:40,115 wait:500 t:hello enter\"";
+
+/// The --drive script, if any (kept out of Options: it is about the window,
+/// not the shell).
+static DRIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn parse_args() -> Options {
     let mut opts = Options {
@@ -48,6 +54,9 @@ fn parse_args() -> Options {
         };
         match flag.as_str() {
             "--server" => opts.server = value("--server"),
+            "--drive" => {
+                let _ = DRIVE.set(value("--drive"));
+            }
             "--session" => opts.session = Some(value("--session")),
             "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
             "--fixture" => opts.fixture = true,
@@ -102,7 +111,7 @@ pub fn run() {
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // The app draws its own top edge: on a Mac the system bar is
@@ -117,6 +126,9 @@ pub fn run() {
             |window, cx| cx.new(|cx| Shell::new(opts, window, cx)),
         )
         .expect("open the main window");
+        if let Some(script) = DRIVE.get() {
+            crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);
+        }
         cx.activate(true);
     });
 }
