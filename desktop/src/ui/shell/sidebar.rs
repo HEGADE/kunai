@@ -194,7 +194,7 @@ impl Shell {
                 .map(|u| u.cli.clone())
                 .filter(|c| !c.is_empty())
                 .or_else(|| self.stats.clis.first().cloned())
-                .unwrap_or_else(|| "claude".into());
+                .unwrap_or_else(|| "Claude".into());
             match usage.and_then(|u| u.session.as_ref()) {
                 Some(w) => format!("{account} \u{b7} {}% of 5h", w.percent.round() as i64),
                 None => account,
