@@ -25,6 +25,11 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rust-embed = { version = "8", features = ["include-exclude"] }
+# The server client (src/api): blocking HTTP and WebSocket on background
+# threads, async channels into the UI. TLS for a tailnet (https) server.
+ureq = { version = "3", features = ["json"] }
+tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+futures = "0.3"
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at

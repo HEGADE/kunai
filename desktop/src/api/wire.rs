@@ -1,0 +1,249 @@
+// Wire types: the JSON the server speaks. They mirror
+// internal/session/protocol.go (AppEvent, Command), internal/session Meta,
+// internal/server HistoryEntry/Stats/Usage and web/src/lib/types.ts. Only the
+// fields this client reads are declared; serde ignores the rest, so a server
+// that grows a field never breaks the app.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One server->client frame. AppEvent is one flat struct shared by every tag
+/// (`t`), so every field is optional here too.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppEvent {
+    pub seq: u64,
+    pub t: String,
+
+    // hello
+    pub id: String,
+    pub epoch: String,
+    pub cwd: String,
+    pub model: String,
+    pub title: String,
+    pub state: String,
+    pub mode: String,
+    pub effort: String,
+    pub cli: String,
+    pub high_seq: u64,
+    pub pending: Vec<AppEvent>,
+    pub queued: Vec<AppEvent>,
+
+    // queued / unqueued
+    pub queue_id: String,
+
+    // delta / thinking / user
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+
+    // assistant
+    pub blocks: Vec<AppBlock>,
+
+    // permission
+    pub request_id: String,
+    pub tool_name: String,
+    pub tool_use_id: String,
+    pub input: Option<Value>,
+
+    pub context_tokens: i64,
+
+    // result
+    pub is_error: bool,
+    pub duration_ms: i64,
+
+    // tool_result
+    pub content: String,
+
+    pub parent_tool_use_id: String,
+
+    // agents / hello
+    pub agents: Vec<AgentInfo>,
+
+    // hello / loop (`loop` is a Rust keyword)
+    #[serde(rename = "loop")]
+    pub loop_: Option<LoopStatus>,
+
+    // error
+    pub message: String,
+}
+
+impl AppEvent {
+    pub fn parse(s: &str) -> serde_json::Result<AppEvent> {
+        serde_json::from_str(s)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppBlock {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: String,
+    pub id: String,
+    pub name: String,
+    pub input: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub media_type: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AgentInfo {
+    pub id: String,
+    pub tool_use_id: String,
+    pub title: String,
+    pub activity: String,
+    pub background: bool,
+    pub elapsed_ms: i64,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct LoopStatus {
+    pub state: String,
+    pub iteration: i64,
+    pub max_iters: i64,
+}
+
+/// A client->server frame (session.Command).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Command {
+    pub t: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub queue_id: String,
+}
+
+impl Command {
+    pub fn prompt(text: impl Into<String>) -> Self {
+        Command { t: "prompt".into(), text: text.into(), ..Default::default() }
+    }
+    pub fn interrupt() -> Self {
+        Command { t: "interrupt".into(), ..Default::default() }
+    }
+    /// What the web's ChatConnection.cancelQueued sends.
+    pub fn cancel_queued(queue_id: impl Into<String>) -> Self {
+        Command { t: "cancel_queued".into(), queue_id: queue_id.into(), ..Default::default() }
+    }
+}
+
+/// GET /api/sessions: a live session.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub id: String,
+    pub cwd: String,
+    pub model: String,
+    pub effort: String,
+    pub cli: String,
+    pub title: String,
+    pub state: String,
+    pub turn_started_at: i64,
+    pub turn_ended_at: i64,
+    pub running_agents: i64,
+    pub pinned: bool,
+    pub workspace: String,
+    pub repo: String,
+    pub project: String,
+    pub branch: String,
+    pub review: bool,
+}
+
+/// GET /api/history: a past session (a transcript on disk).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub cwd: String,
+    pub title: String,
+    pub cli: String,
+    pub mtime: String,
+    pub pinned: bool,
+    pub workspace: String,
+    pub repo: String,
+    pub project: String,
+    pub branch: String,
+    pub review: bool,
+}
+
+/// GET /api/stats, the few fields the shell shows.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Stats {
+    pub hostname: String,
+    pub clis: Vec<String>,
+    pub model_versions: std::collections::HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct UsageWindow {
+    pub percent: f64,
+    pub resets_at: i64,
+}
+
+/// GET /api/usage: the account's quota windows.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Usage {
+    pub session: Option<UsageWindow>,
+    pub weekly: Option<UsageWindow>,
+    pub unavailable: String,
+    pub cli: String,
+}
+
+/// POST /api/sessions body. `resume` continues a transcript (what the web's
+/// resumeById does for a Recent row).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CreateSession {
+    pub cwd: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resume: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cli: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hello_with_loop_and_agents() {
+        let ev = AppEvent::parse(
+            r#"{"seq":0,"t":"hello","id":"abc","state":"running","high_seq":12,
+               "queued":[{"seq":0,"t":"queued","queue_id":"q1","text":"next"}],
+               "agents":[{"id":"a","title":"look","elapsed_ms":40,"running":true}],
+               "loop":{"state":"running","prompt":"p","iteration":4,"max_iters":20,"spent_usd":0,"max_usd":5},
+               "unknown_field":true}"#,
+        )
+        .unwrap();
+        assert_eq!(ev.t, "hello");
+        assert_eq!(ev.high_seq, 12);
+        assert_eq!(ev.queued[0].queue_id, "q1");
+        assert_eq!(ev.agents[0].title, "look");
+        assert_eq!(ev.loop_.unwrap().iteration, 4);
+    }
+
+    #[test]
+    fn commands_serialize_like_the_web() {
+        assert_eq!(serde_json::to_string(&Command::interrupt()).unwrap(), r#"{"t":"interrupt"}"#);
+        assert_eq!(
+            serde_json::to_string(&Command::cancel_queued("q1")).unwrap(),
+            r#"{"t":"cancel_queued","queue_id":"q1"}"#
+        );
+    }
+}

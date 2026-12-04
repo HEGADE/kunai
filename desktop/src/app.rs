@@ -1,30 +1,75 @@
-// Starts the app: fonts, assets, the main window.
+// Starts the app: arguments, fonts, assets, key bindings, the main window.
 
 use crate::assets::Assets;
-use crate::model;
 use crate::theme;
-use crate::ui::composer::Composer;
-use crate::ui::conversation::ConversationView;
-use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size};
+use crate::ui::shell::{Options, Shell};
+use gpui::{App, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelude::*, px, size};
 use std::borrow::Cow;
 
-struct Root {
-    conversation: Entity<ConversationView>,
-    composer: Entity<Composer>,
-}
+actions!(kunai, [ToggleSidebar, NewSession, Search, Quit]);
 
-impl Render for Root {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        div()
-            .size_full()
-            .flex()
-            .bg(t.canvas)
-            .text_color(t.text)
-            .font_family(theme::SANS)
-            .child(div().w(px(268.)).h_full().p_3().child(div().font_family(theme::SERIF).text_xl().child("kunai")))
-            .child(div().flex_1().h_full().flex().flex_col().child(self.conversation.clone()).child(self.composer.clone()))
+/// The server's plain-HTTP loopback listener: every install serves one.
+const DEFAULT_SERVER: &str = "http://127.0.0.1:8443";
+
+const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sidebar closed] [--fixture]
+
+  --server URL      the kunai server (default $KUNAI_SERVER, else http://127.0.0.1:8443)
+  --session ID      open this live session at start
+  --sidebar closed  start with the sidebar closed
+  --fixture         show the reference screen without a server
+
+  For checking the app without a keyboard:
+  --cwd PATH        the folder a new session starts in
+  --send TEXT       after 2s, send TEXT (to --session, else as a new session);
+                    repeat to send more, a second apart
+  --stop-after N    then press Stop N seconds later";
+
+fn parse_args() -> Options {
+    let mut opts = Options {
+        server: std::env::var("KUNAI_SERVER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SERVER.into()),
+        fixture: false,
+        collapsed: false,
+        session: None,
+        cwd: None,
+        send: Vec::new(),
+        stop_after: None,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) => (f.to_string(), Some(v.to_string())),
+            None => (a.clone(), None),
+        };
+        let mut value = |name: &str| {
+            inline.clone().or_else(|| args.next()).unwrap_or_else(|| {
+                eprintln!("kunai: {name} needs a value\n\n{USAGE}");
+                std::process::exit(2)
+            })
+        };
+        match flag.as_str() {
+            "--server" => opts.server = value("--server"),
+            "--session" => opts.session = Some(value("--session")),
+            "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
+            "--fixture" => opts.fixture = true,
+            "--cwd" => opts.cwd = Some(value("--cwd")),
+            "--send" => opts.send.push(value("--send")),
+            "--stop-after" => {
+                opts.stop_after = Some(value("--stop-after").parse().unwrap_or_else(|_| {
+                    eprintln!("kunai: --stop-after takes whole seconds");
+                    std::process::exit(2)
+                }))
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0)
+            }
+            other => {
+                eprintln!("kunai: unknown argument {other}\n\n{USAGE}");
+                std::process::exit(2)
+            }
+        }
     }
+    opts
 }
 
 fn load_fonts(cx: &App) -> anyhow::Result<()> {
@@ -33,18 +78,29 @@ fn load_fonts(cx: &App) -> anyhow::Result<()> {
 }
 
 pub fn run() {
-    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
+    let opts = parse_args();
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         if let Err(e) = load_fonts(cx) {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
+        // Cmd on macOS, Ctrl elsewhere. (KeyBinding::new cannot resolve
+        // "secondary" without an OS, so it is spelled out.)
+        let keys: [&'static str; 4] = if cfg!(target_os = "macos") {
+            ["cmd-\\", "cmd-n", "cmd-k", "cmd-q"]
+        } else {
+            ["ctrl-\\", "ctrl-n", "ctrl-k", "ctrl-q"]
+        };
+        cx.bind_keys([
+            KeyBinding::new(keys[0], ToggleSidebar, None),
+            KeyBinding::new(keys[1], NewSession, None),
+            KeyBinding::new(keys[2], Search, None),
+            KeyBinding::new(keys[3], Quit, None),
+        ]);
+        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
-            |_, cx| {
-                let conversation = cx.new(|_| ConversationView::new(model::fixture()));
-                let composer = cx.new(|_| Composer::new());
-                cx.new(|_| Root { conversation, composer })
-            },
+            |window, cx| cx.new(|cx| Shell::new(opts, window, cx)),
         )
         .expect("open the main window");
         cx.activate(true);
