@@ -64,6 +64,32 @@ hard prerequisite left. The finish screen always prints **both** ways in, "On th
 machine" and "From your phone", so the second one is either a link or the steps to
 get one, rather than silently absent.
 
+The third mode, **device**, is a QUESTION, never a flag a person has to know:
+when the machine has no usable Tailscale, `install.sh` asks "Reach kunai from
+your phone too? It can join your tailnet by itself" with Enter meaning yes
+(`ask_yes`; with no terminal it declines, since nobody is there to sign in).
+It used to need `KUNAI_TSNET=1 ./install.sh`, which nobody would ever type; that
+variable survives only as the unattended yes. A machine WITH Tailscale installs
+as before and is not asked, because the device is one click away in Settings
+anyway, and an existing install never needs re-running for it. The local-mode
+finish screen no longer says "install Tailscale and re-run": it points at
+Settings > Network > Turn on. Device mode needs nothing from Tailscale on the
+machine: kunai binds loopback only and joins your tailnet as its own device (see
+the tailnet device note below). It is switched on through the same saved switch
+Settings uses (`<dataDir>/tsnet.json`), not the `-tsnet` flag, because the flag
+wins over the switch and "Turn off" on the card would undo itself at the next
+restart. No `-public-url` is written, since the device supplies the address. The
+finish screen prints the sign-in link and waits for it (up to ten minutes), then
+restarts the service once so the device's address is adopted, waits for the
+HTTPS certificate so the phone's first visit cannot time out, and only then
+prints the phone link; somebody who walks away is told to finish from
+Settings > Network. One trap for the Mac: `install.sh` runs under bash 3.2 with
+`set -u`, where expanding an EMPTY array is an unbound-variable error, and device
+mode is exactly what leaves the extra-args array empty, hence
+`${a[@]+"${a[@]}"}`. That form could not be proved on the Linux box (bash 5.2's
+compat mode does not reproduce the 3.2 bug), so the first real Mac install in
+this mode is its test.
+
 `install.sh` **always builds fresh in a source checkout**. It must never reuse a
 stale `dist/` or `./kunai` artifact (that was a real bug). `internal/webui/dist`
 (including the fingerprinted `assets/*.js|css`) is committed and embedded, so
@@ -1522,6 +1548,32 @@ Behavioral invariants that were bugs before (do not regress):
   real browser under a stand-in restart loop: on, off, on again, boot from the
   saved switch, off, Restart, and the page reconnecting by itself, all without
   signing a device in.
+  Three more, each found on a real machine the day the switch shipped. The
+  **first visit timed out**: a new device has no certificate until asked, the
+  first browser asked inside its own TLS handshake, and Let's Encrypt took
+  longer than Go's handshake allows (which is ReadHeaderTimeout); both of
+  Chrome's connections from a Mac died at exactly ten seconds, in the same
+  second the certificate was written to disk. `prefetchCert` now fetches it the
+  moment the device has a name (only for a STARTED node: tsnet's LocalClient
+  starts a server that is not running, which a test would turn into joining a
+  real tailnet), the device's handshake gets a minute, and the card says the
+  certificate is on its way. The **restart never finished**: `install.sh`
+  writes `-public-url` on every tailnet install, and the device's address was
+  only adopted when none was given, so the card's Restart changed nothing and
+  asked again, closing sessions each time. The device's address now wins, and
+  the flag's is kept as `Config.HostURL` because `certKeeper` must go on renewing
+  the HOST's certificate or the host listener would expire silently. And
+  **kunai crash-looped without the host's Tailscale**: a tailnet install binds
+  the machine's Tailscale IP, which exists only while the app is up, so
+  stopping or uninstalling Tailscale made kunai exit on `bind: cannot assign
+  requested address` and restart into the same failure, taking its own device
+  down with it. `keepServing` now treats a missing address (`EADDRNOTAVAIL`, the
+  same on Linux and macOS) as something to wait out: it says so once, keeps
+  serving on localhost and the device, and retries every `mainRetry` so the
+  address is taken back when Tailscale returns. Every other bind failure (a
+  port somebody else holds) is still fatal and still explained. Measured side
+  by side on a missing address: the released binary exited and answered
+  nothing; the fixed one answered on localhost.
 - **The network listener is locked** (`internal/lanauth` for the rules,
   `internal/server/lanauth.go` for the wire, `lanauthadmin.go` for managing it).
   kunai is open source, so the whole scheme is public to an attacker; nothing here

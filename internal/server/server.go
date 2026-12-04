@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -575,7 +577,7 @@ func (s *Server) Run(ctx context.Context) error {
 		go keeper.renewLoop(ctx) // auto-renew via `tailscale cert` before expiry
 		log.Printf("kunai listening on https://%s", s.cfg.Addr)
 		// Certs are served from TLSConfig.GetCertificate, so the file args are empty.
-		return s.explainBind(srv.ListenAndServeTLS("", ""))
+		return s.keepServing(ctx, func() error { return srv.ListenAndServeTLS("", "") })
 	}
 	// A loopback origin is a secure context by specification, so the PWA, its
 	// service worker and Web Push all work over plain HTTP here. Saying otherwise
@@ -586,7 +588,49 @@ func (s *Server) Run(ctx context.Context) error {
 	} else {
 		log.Printf("kunai listening on http://%s (no TLS: a browser will refuse to install the app from a non-loopback address)", s.cfg.Addr)
 	}
-	return s.explainBind(srv.ListenAndServe())
+	return s.keepServing(ctx, srv.ListenAndServe)
+}
+
+// mainRetry is how often a missing main address is tried again. A variable so
+// a test does not wait for it.
+var mainRetry = 15 * time.Second
+
+// keepServing runs the main listener and outlives its address going missing.
+//
+// The main address of a tailnet install is the machine's own Tailscale IP, and
+// that address exists only while the Tailscale app is up. Bound to it, kunai
+// used to exit when it was not there -- Tailscale switched off, uninstalled, or
+// simply not up yet at boot -- and the service manager restarted it straight
+// into the same failure, for ever. That took kunai's OWN tailnet device down
+// with it, since the device runs in this process: the one way in that did not
+// need the machine's Tailscale was lost because the machine's Tailscale was
+// gone. So an address that does not exist (EADDRNOTAVAIL, on Linux and macOS
+// alike) is not fatal any more. kunai goes on serving on localhost and on its
+// own device, says so once, and tries the address again, so it is picked back
+// up the moment Tailscale returns. Every other bind failure -- a port somebody
+// else holds above all -- is still fatal and still explained, because retrying
+// cannot fix it and a quiet degraded kunai would hide it.
+func (s *Server) keepServing(ctx context.Context, serve func() error) error {
+	said := false
+	for {
+		err := serve()
+		if ctx.Err() != nil || !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return s.explainBind(err)
+		}
+		if !said {
+			said = true
+			also := ""
+			if s.node != nil {
+				also = " and on its own tailnet device"
+			}
+			log.Printf("this machine's address %s is not available (is Tailscale off?); kunai is still serving on localhost%s, and will take the address back when it returns", s.cfg.Addr, also)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(mainRetry):
+		}
+	}
 }
 
 // explainBind turns "address already in use" into the sentence that says who has

@@ -10,12 +10,71 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/hegade/kunai/internal/preview"
 	"github.com/hegade/kunai/internal/tailnode"
 )
+
+// The machine's Tailscale address can vanish (Tailscale off, uninstalled, not
+// up yet at boot). kunai used to exit and crash-loop, taking its own tailnet
+// device down with it. Now a missing address is waited out and picked back up,
+// while any other bind failure still stops kunai, because retrying cannot fix
+// a port somebody else holds.
+func TestAMissingAddressIsWaitedOutAndOtherBindErrorsAreNot(t *testing.T) {
+	was := mainRetry
+	mainRetry = time.Millisecond
+	defer func() { mainRetry = was }()
+	s := &Server{cfg: Config{Addr: "100.64.0.9:8443"}}
+
+	// Missing twice, then the address is back and the server runs until shutdown.
+	tries := 0
+	err := s.keepServing(context.Background(), func() error {
+		tries++
+		if tries <= 2 {
+			return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRNOTAVAIL}
+		}
+		return http.ErrServerClosed
+	})
+	if tries != 3 {
+		t.Errorf("tried %d times, want it to keep trying until the address came back", tries)
+	}
+	if err != http.ErrServerClosed {
+		t.Errorf("err = %v, want the ordinary shutdown once it was serving", err)
+	}
+
+	// A port in use is not something waiting fixes.
+	calls := 0
+	err = s.keepServing(context.Background(), func() error {
+		calls++
+		return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRINUSE}
+	})
+	if calls != 1 || err == nil {
+		t.Errorf("port in use: %d tries, err %v, want one try and the error returned", calls, err)
+	}
+
+	// Shutting down while waiting is a clean exit, not a crash.
+	ctx, cancel := context.WithCancel(context.Background())
+	mainRetry = time.Hour
+	done := make(chan error, 1)
+	go func() {
+		done <- s.keepServing(ctx, func() error {
+			return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRNOTAVAIL}
+		})
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("shutdown while waiting returned %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("shutdown did not end the wait")
+	}
+}
 
 // fakeNode stands in for a real one, so turning the switch on in a test does
 // not join a real tailnet.

@@ -96,6 +96,17 @@ ask() {
   case "$a" in y | Y | yes | YES | Yes) return 0 ;; *) return 1 ;; esac
 }
 
+# ask_yes is ask for a question whose answer is usually yes: Enter accepts.
+# With no terminal to ask on it still declines, because nobody is there to do
+# what a yes leads to.
+ask_yes() {
+  { exec 3<>/dev/tty; } 2>/dev/null || return 1
+  printf '%s%s%s [Y/n] ' "$C_B" "$1" "$C_RST" >&3
+  local a; IFS= read -r a <&3 || { exec 3<&- 3>&-; return 1; }
+  exec 3<&- 3>&-
+  case "$a" in n | N | no | NO | No) return 1 ;; *) return 0 ;; esac
+}
+
 # Channel: stable is the normal install; nightly is a parallel install with its
 # own name, port, and data dir so both run at once and never share state.
 CHANNEL="${KUNAI_CHANNEL:-stable}"
@@ -235,7 +246,7 @@ if [ -n "$TS_BIN" ]; then
 
   [ -n "$TS_IP" ] && [ -n "$FQDN" ] && MODE="tailnet"
 else
-  chk_opt "Tailscale" "not found — installing for this machine only"
+  chk_opt "Tailscale" "not found — not needed on this machine"
 fi
 
 # Build toolchain is informational — the installer handles it automatically.
@@ -271,7 +282,21 @@ if [ "$MISSING" -ne 0 ]; then
   fail "install the above, then re-run ./install.sh"
 fi
 
-# Say which of the two installs this is BEFORE doing it, so nothing about the
+# With no usable Tailscale here, the phone is still one question away: kunai can
+# join the tailnet as a device of its own, and then this machine needs no
+# Tailscale at all. Asked, not hidden behind an environment variable nobody would
+# know to set -- a person installing this wants their phone, and the honest
+# moment to offer it is the moment we found out the usual way is not available.
+# Enter means yes. KUNAI_TSNET=1 answers yes for an unattended install.
+if [ "$MODE" = "local" ]; then
+  if [ "${KUNAI_TSNET:-}" = "1" ] \
+     || ask_yes "Reach kunai from your phone too? It can join your tailnet by itself; this machine needs no Tailscale."; then
+    MODE="device"
+  fi
+  say ""
+fi
+
+# Say which of the installs this is BEFORE doing it, so nothing about the
 # outcome is a surprise. Local mode is a real choice, not a failure to configure
 # something, and the wording has to carry that or it reads as a warning.
 if [ "$MODE" = "local" ]; then
@@ -280,9 +305,15 @@ if [ "$MODE" = "local" ]; then
   # happen" on the one path where nothing went wrong.
   PHASE_TOTAL=4
   say "  ${C_B}Installing for this machine only.${C_RST}"
-  say "  ${C_DIM}kunai will run at localhost. To reach it from your phone as well,${C_RST}"
-  say "  ${C_DIM}set up Tailscale and re-run this installer — nothing is lost by${C_RST}"
-  say "  ${C_DIM}starting here.${C_RST}"
+  say "  ${C_DIM}kunai will run at localhost. To reach it from your phone later, open${C_RST}"
+  say "  ${C_DIM}Settings > Network and press Turn on. Nothing needs reinstalling.${C_RST}"
+  say ""
+elif [ "$MODE" = "device" ]; then
+  # No certificate to mint here either: the device gets its own.
+  PHASE_TOTAL=4
+  say "  ${C_B}Installing as its own device on your tailnet.${C_RST}"
+  say "  ${C_DIM}kunai runs at localhost on this machine and joins your tailnet by itself.${C_RST}"
+  say "  ${C_DIM}You will get a link to sign it in at the end.${C_RST}"
   say ""
 fi
 phase "prerequisites"
@@ -424,6 +455,8 @@ if [ "$MODE" = "tailnet" ]; then
   URL="https://$FQDN:$PORT"
   TLS_ARGS="-tls-cert $CRT -tls-key $KEY"
 else
+  # Local and device modes both bind loopback only. The device's own address
+  # lives inside kunai, not on any interface of this machine.
   BIND="127.0.0.1:$PORT"
   URL="http://localhost:$PORT"
   TLS_ARGS=""
@@ -432,6 +465,21 @@ fi
 # This machine's own origin, so it can identify itself in the machine registry
 # the multi-machine client reads.
 IDENT_ARGS="-public-url $URL"
+PUBLIC_ARGS=(-public-url "$URL")
+if [ "$MODE" = "device" ]; then
+  # No -public-url: the device supplies this machine's address once it is
+  # signed in, and a flag here would only be one more thing to disagree with it.
+  IDENT_ARGS=""
+  PUBLIC_ARGS=()
+  if [ -n "${KUNAI_TSNET_HOSTNAME:-}" ]; then
+    IDENT_ARGS="-tsnet-hostname ${KUNAI_TSNET_HOSTNAME}"
+    PUBLIC_ARGS=(-tsnet-hostname "$KUNAI_TSNET_HOSTNAME")
+  fi
+  # Turned on through the same saved switch Settings > Network uses, NOT the
+  # -tsnet flag: the flag would override the card, so "Turn off" there would
+  # quietly undo itself at the next restart.
+  printf '{"enabled":true}' > "$DATA_DIR/tsnet.json"
+fi
 # On a peer machine, point -hub-url at the machine you installed the PWA from so
 # its Web Push wake-ups reach your phone via that hub.
 [ -n "${KUNAI_HUB_URL:-}" ] && IDENT_ARGS="$IDENT_ARGS -hub-url ${KUNAI_HUB_URL}"
@@ -476,7 +524,10 @@ elif [ "$OS" = "darwin" ]; then
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   mkdir -p "$HOME/Library/LaunchAgents"
   CLAUDE_DIR="$(dirname "$CLAUDE_BIN")"
-  ARGS=(-addr "$BIND" -data "$DATA_DIR" -public-url "$URL")
+  # ${a[@]+"${a[@]}"}, not "${a[@]}": macOS ships bash 3.2, where expanding an
+  # EMPTY array under set -u is an unbound-variable error, and device mode is
+  # exactly the case that leaves it empty.
+  ARGS=(-addr "$BIND" -data "$DATA_DIR" ${PUBLIC_ARGS[@]+"${PUBLIC_ARGS[@]}"})
   [ -n "$CRT" ] && ARGS+=(-tls-cert "$CRT" -tls-key "$KEY")
   [ -n "${KUNAI_HUB_URL:-}" ]    && ARGS+=(-hub-url "$KUNAI_HUB_URL")
   [ -n "${KUNAI_PUSH_EMAIL:-}" ] && ARGS+=(-push-email "$KUNAI_PUSH_EMAIL")
@@ -577,6 +628,64 @@ HEALTH="$URL"
 # against the running server before it is printed, and we fall back to plain
 # localhost rather than hand out a link that might not open.
 LOCAL_URL="http://localhost:$PORT"
+
+# --- device mode: sign it in, then hand over the phone link --------------------
+#
+# The device needs one sign-in from a person, and the link for it otherwise
+# exists only in a log file, so the installer prints it and waits. Then it does
+# the two things the Settings card would otherwise ask for: one restart, so
+# kunai takes the device's address as this machine's, and a wait for the HTTPS
+# certificate, so the first visit from the phone does not time out on a device
+# that is up. A person who walks away is told where to finish rather than kept
+# waiting for ever.
+node_field() { # node_field <json> <field>: one value from /api/tailnet-node, without jq
+  printf '%s' "$1" | sed -n "s/.*\"$2\":\"\{0,1\}\([^\",}]*\).*/\1/p" | head -1
+}
+restart_service() {
+  if [ "$OS" = "darwin" ]; then
+    launchctl unload "$PLIST" 2>/dev/null || true
+    sleep 1
+    launchctl load "$PLIST" 2>/dev/null || true
+  else
+    systemctl --user restart "$NAME" 2>/dev/null || true
+  fi
+}
+device_finish() {
+  local st state said="" restarted="" waited=0
+  while [ "$waited" -lt 600 ]; do
+    st="$(curl -s -m 3 "http://127.0.0.1:$PORT/api/tailnet-node" 2>/dev/null || true)"
+    state="$(node_field "$st" state)"
+    if [ "$state" = "needs_login" ]; then
+      local auth; auth="$(node_field "$st" auth_url)"
+      if [ -n "$auth" ] && [ "$auth" != "$said" ]; then
+        say "  ${C_B}Sign it in${C_RST}        ${C_B}$auth${C_RST}"
+        say "                    ${C_DIM}open it in any browser and sign in to your tailnet; this waits for you${C_RST}"
+        said="$auth"
+      fi
+    elif [ "$state" = "running" ]; then
+      if [ "$(node_field "$st" adopted)" != "true" ] && [ -z "$restarted" ]; then
+        # Signed in after kunai started, so it is not yet this machine's address.
+        restarted=1
+        say "  ${C_DIM}signed in; restarting kunai once so it uses its new address...${C_RST}"
+        restart_service
+        sleep 3
+      elif [ "$(node_field "$st" cert_ready)" = "true" ]; then
+        say "  ${C_B}From your phone${C_RST}   ${C_B}$(node_field "$st" url)${C_RST}"
+        say "                    ${C_DIM}any device signed into your tailnet; this machine needs no Tailscale app${C_RST}"
+        say ""
+        say "  iPhone: open the phone link in Safari, then Share > Add to Home Screen."
+        return 0
+      elif [ -z "$said" ] || [ "$said" != "cert" ]; then
+        say "  ${C_DIM}getting its HTTPS certificate (first time only, up to a minute)...${C_RST}"
+        said="cert"
+      fi
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  say "  ${C_B}From your phone${C_RST}   ${C_DIM}not signed in yet. Finish it from Settings > Network at $LOCAL_URL${C_RST}"
+}
+
 pretty_local() {
   command -v curl >/dev/null 2>&1 || return 1
   curl -s -m 3 -o /dev/null "http://$NAME.localhost:$PORT/api/stats" || return 1
@@ -600,23 +709,18 @@ if command -v curl >/dev/null 2>&1; then
       # when tailscaled is down or you are signed out.
       pretty_local || true
       say "  ${C_B}On this machine${C_RST}   ${C_B}$LOCAL_URL${C_RST}"
-      if [ "$MODE" = "tailnet" ]; then
+      if [ "$MODE" = "device" ]; then
+        device_finish
+      elif [ "$MODE" = "tailnet" ]; then
         say "  ${C_B}From your phone${C_RST}   ${C_B}$URL${C_RST}"
         say "                    ${C_DIM}any device signed into your tailnet${C_RST}"
         say ""
         say "  iPhone: open the phone link in Safari, then Share > Add to Home Screen."
       else
-        say "  ${C_B}From your phone${C_RST}   ${C_DIM}not yet — this install is local to this machine${C_RST}"
+        say "  ${C_B}From your phone${C_RST}   ${C_DIM}off for now${C_RST}"
         say ""
-        say "  ${C_DIM}To add it, set up Tailscale here and on the phone, then re-run${C_RST}"
-        say "  ${C_DIM}this installer. Your sessions and settings are kept.${C_RST}"
-        if [ "$OS" = "linux" ]; then
-          say "    ${C_B}curl -fsSL https://tailscale.com/install.sh | sh${C_RST}"
-          say "    ${C_B}sudo tailscale up${C_RST}"
-        else
-          say "    ${C_B}https://tailscale.com/download${C_RST}  ${C_DIM}then sign in${C_RST}"
-        fi
-        say "    ${C_B}./install.sh${C_RST}"
+        say "  ${C_DIM}Turn it on any time: open the link above, Settings > Network > Turn on.${C_RST}"
+        say "  ${C_DIM}This machine needs no Tailscale for it; your phone does.${C_RST}"
       fi
       say ""
       say "  ${C_DIM}Update later: re-run this installer (it swaps the binary and restarts the service).${C_RST}"
