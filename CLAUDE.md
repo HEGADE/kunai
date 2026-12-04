@@ -2333,6 +2333,45 @@ as portable as the font behind it, and the fonts here are chosen for text.
   rule was "differentiation comes from brightness, not hue"; that read as
   uniform at a glance, which is the one thing code cannot afford.
 
+## Desktop app
+
+`desktop/` is a native client in Rust on GPUI (Zed's UI framework), in the new
+"Calm" design (cream canvas, borderless sidebar, Inter UI, Newsreader replies,
+clay accent). It is one more client beside the phone and the browser: the Go
+server stays the source of truth and the app speaks the same REST and
+`/ws/app/{id}?since=<seq>` protocol the PWA does. It has its own Cargo
+workspace and is not part of the Go build or the release workflow yet.
+
+- **GPUI is pinned to one Zed commit** (`Cargo.toml`), because the standalone
+  `gpui` repository is still a placeholder and the crates.io release is old.
+  A git dependency does not inherit Zed's `[patch.crates-io]`, so the patches
+  GPUI needs are repeated in ours at the same revisions; bumping the commit
+  means re-reading Zed's patch section. The Rust version is Zed's
+  (`rust-toolchain.toml`).
+- **`model.rs` is the contract** between the data side (`api/`, `app.rs`,
+  `ui/shell/`: wire types mirroring `protocol.go`, a socket thread per open
+  session with `since` replay, a poller for lists, `ChatState` mirroring the
+  web's `ChatConnection.apply`) and the UI side (`ui/conversation/`,
+  `ui/composer/`). The UI never sees a wire event. `model::fixture()` is the
+  approved reference screen, so the UI can be built and screenshot without a
+  server (`cargo run --example conversation`).
+- **The composer** is the "C1 Quiet" box (only the text; one Stop/Send button)
+  with C4's in-chat pieces: running agents as a card in the conversation and
+  queued prompts as dashed bubbles. Editing a queued prompt takes it back out
+  of the queue into the box, so only the edited text is sent.
+- **The log is a GPUI `list`** aligned to the bottom, with a per-row height key
+  so a streaming reply remeasures one row; it follows new text unless the
+  reader scrolled up. Markdown is parsed once per text (`pulldown-cmark`) into
+  styled runs; the text field is GPUI's `EntityInputHandler` (IME-capable)
+  extended to multi-line.
+- **Headless development:** `scripts/shot.sh out.png [wait] [args]` runs the
+  app on an Xvfb display sized to the window with Vulkan on the NVIDIA GPU and
+  screenshots it. No input simulator exists on the Linux box, so clicks and
+  keys are exercised through test flags (`--fixture`, `--session`, `--send`,
+  the example's `--keys`), not by hand.
+- Not yet: a Mac build (GPUI's Metal shaders need Apple's tools, so it is built
+  on a Mac), permission prompts, search, usage, reviews, a file viewer.
+
 ## Commit conventions
 
 No `Co-Authored-By` trailers, no emojis, and no em dashes in commit messages or
