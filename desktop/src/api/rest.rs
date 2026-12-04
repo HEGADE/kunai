@@ -79,6 +79,57 @@ impl Client {
         let mut res = self.agent.post(&url).send_json(body).with_context(|| format!("POST {url}"))?;
         res.body_mut().read_json().context("decode created session")
     }
+
+    /// GET a JSON answer. A refusal comes back as the server's own sentence
+    /// (`{"error": "..."}`), which is what a screen should show rather than
+    /// "HTTP 400".
+    pub fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.call("GET", path, None)
+    }
+
+    /// POST `body` (or nothing) and read a JSON answer, failing with the
+    /// server's own sentence.
+    pub fn post_json<T: DeserializeOwned>(&self, path: &str, body: Option<&serde_json::Value>) -> Result<T> {
+        self.call("POST", path, body)
+    }
+
+    /// DELETE, failing with the server's own sentence.
+    pub fn delete(&self, path: &str) -> Result<()> {
+        self.call::<serde_json::Value>("DELETE", path, None).map(|_| ())
+    }
+
+    fn call<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<T> {
+        let url = format!("{}{}", self.base, path);
+        let sent = match method {
+            "POST" => {
+                let req = self.agent.post(&url).config().http_status_as_error(false).build();
+                match body {
+                    Some(b) => req.send_json(b),
+                    None => req.send_empty(),
+                }
+            }
+            "DELETE" => self.agent.delete(&url).config().http_status_as_error(false).build().call(),
+            _ => self.agent.get(&url).config().http_status_as_error(false).build().call(),
+        };
+        let mut res = sent.with_context(|| format!("{method} {url}"))?;
+        let status = res.status();
+        let text = res.body_mut().with_config().limit(64 << 20).read_to_string().with_context(|| format!("read {url}"))?;
+        if !status.is_success() {
+            anyhow::bail!("{}", refusal(status.as_u16(), &text));
+        }
+        let text = if text.trim().is_empty() { "null" } else { text.as_str() };
+        serde_json::from_str(text).with_context(|| format!("decode {url}"))
+    }
+}
+
+/// The sentence a failed request reports: the server's `error` field when it
+/// sent one, else the status.
+pub fn refusal(status: u16, body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("HTTP {status}"))
 }
 
 #[cfg(test)]
@@ -89,5 +140,11 @@ mod tests {
     fn socket_url_follows_the_scheme() {
         assert_eq!(Client::new("http://127.0.0.1:8443/").socket_url("x", 3), "ws://127.0.0.1:8443/ws/app/x?since=3");
         assert_eq!(Client::new("https://h.ts.net:8443").socket_url("x", 0), "wss://h.ts.net:8443/ws/app/x?since=0");
+    }
+
+    #[test]
+    fn a_refusal_reads_the_servers_sentence() {
+        assert_eq!(refusal(409, r#"{"error":"this review has already been posted"}"#), "this review has already been posted");
+        assert_eq!(refusal(502, "<html>"), "HTTP 502");
     }
 }

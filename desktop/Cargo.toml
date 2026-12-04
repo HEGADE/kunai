@@ -33,6 +33,9 @@ futures = "0.3"
 # The conversation: markdown parsing and grapheme-aware text editing.
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1.10"
+# Calendar days in the local time zone, for the Usage screen (already in the
+# tree through GPUI).
+jiff = "0.2"
 
 # On a Mac the Metal shaders are compiled when the app starts rather than at
 # build time, so building needs only the Command Line Tools, not the whole of
