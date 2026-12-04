@@ -31,8 +31,8 @@ import (
 	"github.com/hegade/kunai/internal/push"
 	"github.com/hegade/kunai/internal/schedule"
 	"github.com/hegade/kunai/internal/session"
-	"github.com/hegade/kunai/internal/tailnode"
 	"github.com/hegade/kunai/internal/share"
+	"github.com/hegade/kunai/internal/tailnode"
 	"github.com/hegade/kunai/internal/telegram"
 	"github.com/hegade/kunai/internal/usagestats"
 	"github.com/hegade/kunai/internal/webui"
@@ -62,7 +62,7 @@ type Config struct {
 	// certKeeper must keep renewing for the host regardless, or the host
 	// listener's certificate would quietly expire 90 days later.
 	HostURL string
-	HubURL        string // if set, this is a peer that forwards push wake-ups to the hub at this URL
+	HubURL  string // if set, this is a peer that forwards push wake-ups to the hub at this URL
 	// LAN is accepted and ignored. Serving the network is decided by whether a PIN
 	// is set; the flag existed first and is kept only so a service file written
 	// when it mattered still starts. See lanserver.go.

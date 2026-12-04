@@ -390,7 +390,7 @@ func (s *Server) handleReviewDraft(w http.ResponseWriter, r *http.Request) {
 		// a review: "I checked the index contract and it is fine" is information,
 		// and a reviewer that only ever lists problems is one you cannot tell from
 		// a reviewer that stopped looking.
-		"clean": cleanAreas(rec),
+		"clean":   cleanAreas(rec),
 		"dropped": droppedRows(rec.Dropped),
 	}
 	// Placement is recomputed here rather than stored, because it depends on the
@@ -483,7 +483,7 @@ func placements(plan review.Plan, files []review.FileDiff) []map[string]any {
 			// evidence. A claim with a file and a number attached is not something
 			// anybody can judge without going to look it up, and sending them
 			// elsewhere to look is how a review becomes a chore.
-			"hunk":       hunk,
+			"hunk":     hunk,
 			"file":     pl.Finding.File,
 			"line":     pl.Finding.Line,
 			"end_line": pl.Finding.EndLine,

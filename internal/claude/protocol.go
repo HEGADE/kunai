@@ -64,10 +64,10 @@ const (
 	// "an Agent call with no result yet" calls it finished while it is still
 	// working. Verified against CLI 2.1.325 with three parallel agents, one
 	// backgrounded.
-	SubTaskStarted         = "task_started"            // an agent began
-	SubTaskProgress        = "task_progress"           // what it is doing now, and its running usage
-	SubTaskUpdated         = "task_updated"            // a status change (patch.status)
-	SubTaskNotification    = "task_notification"       // its result was handed back
+	SubTaskStarted         = "task_started"             // an agent began
+	SubTaskProgress        = "task_progress"            // what it is doing now, and its running usage
+	SubTaskUpdated         = "task_updated"             // a status change (patch.status)
+	SubTaskNotification    = "task_notification"        // its result was handed back
 	SubBackgroundTasksList = "background_tasks_changed" // the background agents still running
 )
 
