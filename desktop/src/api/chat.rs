@@ -959,11 +959,11 @@ fn strip_line_numbers(text: &str) -> String {
     if lines.len() < 2 {
         return text.to_string();
     }
-    let num = |l: &str| {
+    fn num(l: &str) -> Option<&str> {
         let t = l.trim_start();
         let digits = t.chars().take_while(char::is_ascii_digit).count();
         (digits > 0 && t[digits..].starts_with('\u{2192}')).then(|| &t[digits + '\u{2192}'.len_utf8()..])
-    };
+    }
     let marked = lines.iter().filter(|l| num(l).is_some()).count();
     if (marked as f64) < lines.len() as f64 * 0.8 {
         return text.to_string();
