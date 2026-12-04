@@ -17,15 +17,6 @@ use gpui::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
     Project,
-    Model,
-}
-
-const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
-
-/// "opus" -> "Opus", the label a family alias shows before a version is known.
-pub(super) fn model_name(alias: &str) -> String {
-    let mut c = alias.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// "/home/me/coding/kunai" -> "~/coding/kunai".
@@ -39,7 +30,6 @@ fn compact_path(path: &str) -> String {
 impl Shell {
     pub(super) fn render_home(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let project = self.home.project.as_deref().and_then(project_name).unwrap_or_else(|| "Pick a folder".into());
-        let model = crate::api::chat::model_label(&self.home.model, &self.stats.model_versions);
         let menu = self.home.menu;
 
         let pills = div()
@@ -49,8 +39,7 @@ impl Shell {
             .mt(px(10.))
             .px(px(12.))
             .child(self.pill("pill-project", "folder-simple", project, Some(Menu::Project), menu == Some(Menu::Project), cx))
-            .child(self.pill("pill-machine", "hard-drives", self.machine_name(), None, false, cx))
-            .child(self.pill("pill-model", "sparkle", model, Some(Menu::Model), menu == Some(Menu::Model), cx));
+            .child(self.pill("pill-machine", "hard-drives", self.machine_name(), None, false, cx));
 
         div()
             .id("home")
@@ -129,12 +118,6 @@ impl Shell {
                     (project_name(&p).unwrap_or_else(|| p.clone()), p, on)
                 })
                 .collect(),
-            Menu::Model => MODELS
-                .iter()
-                .map(|m| {
-                    (crate::api::chat::model_label(m, &self.stats.model_versions), m.to_string(), self.home.model == *m)
-                })
-                .collect(),
         };
         let mut list = div()
             .w(px(240.))
@@ -175,14 +158,7 @@ impl Shell {
                             .child(d)
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        match which {
-                            Menu::Project => this.home.project = Some(value.clone()),
-                            Menu::Model => {
-                                this.home.model = value.clone();
-                                let label = crate::api::chat::model_label(&value, &this.stats.model_versions);
-                                this.home_composer.update(cx, |c, cx| c.set_state(false, label, None, cx));
-                            }
-                        }
+                        this.home.project = Some(value.clone());
                         this.home.menu = None;
                         cx.notify();
                     })),

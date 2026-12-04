@@ -18,7 +18,7 @@ use crate::api::wire::{Command, CreateSession, HistoryEntry, Meta, Stats, Usage}
 use crate::app::{NewSession, Search, ToggleSidebar};
 use crate::model::{self, Conversation, SessionState, SessionSummary};
 use crate::theme;
-use crate::ui::composer::{Composer, ComposerEvent};
+use crate::ui::composer::{Choices, Composer, ComposerEvent};
 use crate::ui::conversation::{ConversationEvent, ConversationView};
 use futures::StreamExt;
 use gpui::{
@@ -64,6 +64,9 @@ struct HomeState {
     /// Full path of the chosen project folder.
     project: Option<String>,
     model: String,
+    /// "" takes the server's default effort and mode.
+    effort: String,
+    mode: String,
     menu: Option<home::Menu>,
 }
 
@@ -144,7 +147,7 @@ impl Shell {
             open: None,
             selected: None,
             notice: None,
-            home: HomeState { project: None, model: "opus".into(), menu: None },
+            home: HomeState { project: None, model: "opus".into(), effort: String::new(), mode: String::new(), menu: None },
             _subscriptions: subscriptions,
             _tasks: Vec::new(),
         };
@@ -195,7 +198,7 @@ impl Shell {
                 }));
             }
         }
-        shell.home_composer.update(cx, |c, cx| c.set_state(false, home::model_name(&shell.home.model), None, cx));
+        shell.refresh_home_composer(cx);
 
         // Clocks: the turn timers in the sidebar and the top bar, and the
         // elapsed times inside the conversation.
@@ -245,9 +248,8 @@ impl Shell {
                 ListUpdate::History(h) => self.history = h,
                 ListUpdate::Stats(s) => {
                     // The server knows which version an alias resolves to.
-                    let label = crate::api::chat::model_label(&self.home.model, &s.model_versions);
-                    self.home_composer.update(cx, |c, cx| c.set_state(false, label, None, cx));
                     self.stats = s;
+                    self.refresh_home_composer(cx);
                 }
                 ListUpdate::Usage(u) => self.usage = Some(u),
                 ListUpdate::Offline(why) => self.offline = Some(why),
@@ -333,8 +335,61 @@ impl Shell {
             debug_dump(&conv, open.status);
         }
         let (running, model_label, effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
+        let choices = Choices {
+            models: self.model_choices(),
+            model: crate::api::chat::model_family(&open.chat.model),
+            effort: open.chat.effort.clone(),
+            mode: open.chat.mode.clone(),
+            placeholder: "",
+        };
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
-        self.composer.update(cx, |c, cx| c.set_state(running, model_label, effort, cx));
+        self.composer.update(cx, |c, cx| {
+            c.set_state(running, model_label, effort, cx);
+            c.set_choices(choices, cx);
+        });
+    }
+
+    /// The model menu's entries, labelled with the versions the server reports.
+    fn model_choices(&self) -> Vec<(String, String)> {
+        crate::api::chat::FAMILIES
+            .iter()
+            .map(|f| (f.to_string(), crate::api::chat::model_label(f, &self.stats.model_versions)))
+            .collect()
+    }
+
+    /// The new-session box shows what the session will start with.
+    fn refresh_home_composer(&mut self, cx: &mut Context<Self>) {
+        let label = crate::api::chat::model_label(&self.home.model, &self.stats.model_versions);
+        let effort = crate::ui::composer::effort_label(&self.home.effort);
+        let choices = Choices {
+            models: self.model_choices(),
+            model: self.home.model.clone(),
+            effort: self.home.effort.clone(),
+            mode: self.home.mode.clone(),
+            placeholder: "Describe a task\u{2026}",
+        };
+        self.home_composer.update(cx, |c, cx| {
+            c.set_state(false, label, effort, cx);
+            c.set_choices(choices, cx);
+        });
+    }
+
+    /// Effort is a restart on the server (same id); the socket follows it.
+    fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
+        let (Some(client), Some(open)) = (self.client.clone(), self.open.as_mut()) else { return };
+        let id = open.id.clone();
+        open.chat.effort = effort.clone();
+        self.push_conversation(cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async move { client.set_effort(&id, &effort) }).await;
+            if let Err(e) = res {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(format!("Could not change the effort: {e:#}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn send(&mut self, cmd: Command) {
@@ -352,7 +407,16 @@ impl Shell {
                 }
             }
             ComposerEvent::Stop => self.send(Command::interrupt()),
-            _ => {}
+            ComposerEvent::SetModel(m) => {
+                self.send(Command::set_model(m.clone()));
+                if let Some(open) = self.open.as_mut() {
+                    open.chat.model = m.clone();
+                }
+                self.push_conversation(cx);
+            }
+            ComposerEvent::SetMode(m) => self.send(Command::set_mode(m.clone())),
+            ComposerEvent::SetEffort(e) => self.set_effort(e.clone(), cx),
+            ComposerEvent::Attach => self.notice = Some("Attaching files is not built yet.".into()),
         }
         cx.notify();
     }
@@ -440,7 +504,17 @@ impl Shell {
     }
 
     fn on_home_composer(&mut self, ev: &ComposerEvent, cx: &mut Context<Self>) {
-        let ComposerEvent::Send(text) = ev else { return };
+        let text = match ev {
+            ComposerEvent::Send(text) => text,
+            ComposerEvent::SetModel(m) => return self.home_pick(|h| h.model = m.clone(), cx),
+            ComposerEvent::SetEffort(e) => return self.home_pick(|h| h.effort = e.clone(), cx),
+            ComposerEvent::SetMode(m) => return self.home_pick(|h| h.mode = m.clone(), cx),
+            ComposerEvent::Attach => {
+                self.notice = Some("Attaching files is not built yet.".into());
+                return cx.notify();
+            }
+            ComposerEvent::Stop => return,
+        };
         let text = text.trim().to_string();
         if text.is_empty() {
             return;
@@ -450,8 +524,20 @@ impl Shell {
             cx.notify();
             return;
         };
-        let model = self.home.model.clone();
-        self.create(CreateSession { cwd, model, ..Default::default() }, Some(text), cx);
+        let body = CreateSession {
+            cwd,
+            model: self.home.model.clone(),
+            effort: self.home.effort.clone(),
+            mode: self.home.mode.clone(),
+            ..Default::default()
+        };
+        self.create(body, Some(text), cx);
+    }
+
+    fn home_pick(&mut self, set: impl FnOnce(&mut HomeState), cx: &mut Context<Self>) {
+        set(&mut self.home);
+        self.refresh_home_composer(cx);
+        cx.notify();
     }
 
     fn go_home(&mut self, cx: &mut Context<Self>) {

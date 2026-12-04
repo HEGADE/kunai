@@ -13,19 +13,69 @@ use field::{Field, FieldElement};
 use gpui::{
     App, BoxShadow, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollEvent, SharedString, UTF16Selection, Window, actions, div, font, hsla, point, prelude::*, px,
-    rgb, rgba, svg,
+    Render, ScrollEvent, SharedString, UTF16Selection, Window, actions, anchored, deferred, div, font, hsla, point,
+    prelude::*, px, rgb, rgba, svg, Anchor,
 };
 use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Once;
 
+#[derive(Clone, Debug)]
 pub enum ComposerEvent {
     Send(String),
     Stop,
     Attach,
-    OpenSettings,
-    PickModel,
+    /// A model family from the model menu ("opus").
+    SetModel(String),
+    /// A reasoning effort from the model menu ("high").
+    SetEffort(String),
+    /// A permission mode from the settings menu ("acceptEdits").
+    SetMode(String),
+}
+
+/// What the two menus offer and which entries are current. The app fills it
+/// in, because the model labels carry versions only the server knows.
+#[derive(Clone, Debug, Default)]
+pub struct Choices {
+    /// (family, label): ("opus", "Opus 5.5").
+    pub models: Vec<(String, String)>,
+    pub model: String,
+    pub effort: String,
+    /// Empty hides the settings menu's current mode (nothing known yet).
+    pub mode: String,
+    /// The placeholder: "Reply to kunai..." in a conversation, an invitation on a new one.
+    pub placeholder: &'static str,
+}
+
+/// "xhigh" -> "X-High"; None for "" (the server's default, shown as nothing).
+pub fn effort_label(id: &str) -> Option<String> {
+    EFFORTS.iter().find(|e| e.0 == id).map(|e| e.1.to_string())
+}
+
+/// The web's EFFORTS (web/src/lib/models.ts).
+const EFFORTS: [(&str, &str, &str); 5] = [
+    ("low", "Low", ""),
+    ("medium", "Medium", ""),
+    ("high", "High", ""),
+    ("xhigh", "X-High", ""),
+    ("max", "Max", "Deepest reasoning"),
+];
+
+/// The web's PERMISSION_MODES (web/src/lib/permissions.ts), same words.
+const MODES: [(&str, &str, &str); 5] = [
+    ("default", "Ask", "Stops for every tool call"),
+    ("auto", "Auto", "Runs safe actions, asks about the rest"),
+    ("acceptEdits", "Accept edits", "Writes files without asking"),
+    ("plan", "Plan", "Reads and plans, changes nothing"),
+    ("bypassPermissions", "Yolo mode", "Never asks, not even about risky commands"),
+];
+
+const YOLO: &str = "bypassPermissions";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Menu {
+    Model,
+    Mode,
 }
 
 actions!(
@@ -126,6 +176,11 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub struct Composer {
+    choices: Choices,
+    menu: Option<Menu>,
+    /// The menu a click outside just closed, and when: a click on its own
+    /// button closes it first, and must not then open it again.
+    closed: Option<(Menu, std::time::Instant)>,
     running: bool,
     model_label: String,
     effort_label: Option<String>,
@@ -137,7 +192,110 @@ impl EventEmitter<ComposerEvent> for Composer {}
 
 impl Composer {
     pub fn new() -> Self {
-        Self { running: false, model_label: String::new(), effort_label: None, field: Field::default(), focus: OnceCell::new() }
+        Self {
+            choices: Choices::default(),
+            menu: None,
+            closed: None,
+            running: false,
+            model_label: String::new(),
+            effort_label: None,
+            field: Field::default(),
+            focus: OnceCell::new(),
+        }
+    }
+
+    pub fn set_choices(&mut self, choices: Choices, cx: &mut Context<Self>) {
+        self.choices = choices;
+        cx.notify();
+    }
+
+    fn toggle(&mut self, which: Menu, cx: &mut Context<Self>) {
+        let just_closed = matches!(self.closed, Some((m, at)) if m == which && at.elapsed().as_millis() < 300);
+        self.menu = if self.menu == Some(which) || just_closed { None } else { Some(which) };
+        self.closed = None;
+        cx.notify();
+    }
+
+    /// A menu that opens upward from its button, as the box sits at the bottom.
+    fn render_menu(&self, which: Menu, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::calm();
+        let heading = |label: &'static str| {
+            div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(label)
+        };
+        let row = |id: String, label: String, hint: &str, on: bool, ev: ComposerEvent, warn: bool| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::calm().sunk))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if warn { t.ask } else { t.text })
+                                .child(label),
+                        )
+                        .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(t.text3).child(hint.to_string()))),
+                )
+                .child(div().w(px(16.)).when(on, |d| d.child(svg().path(icon("check")).size(px(15.)).text_color(t.text))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.emit(ev.clone());
+                    cx.notify();
+                }))
+        };
+        let mut list = div()
+            .w(px(296.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .bg(t.box_bg)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.closed = Some((which, std::time::Instant::now()));
+                cx.notify();
+            }));
+        match which {
+            Menu::Model => {
+                list = list.child(heading("Model"));
+                for (id, label) in &self.choices.models {
+                    let on = self.choices.model == *id;
+                    list = list.child(row(format!("m-{id}"), label.clone(), "", on, ComposerEvent::SetModel(id.clone()), false));
+                }
+                list = list.child(div().my(px(4.)).mx(px(6.)).h(px(1.)).bg(t.line)).child(heading("Effort"));
+                for (id, label, hint) in EFFORTS {
+                    let on = self.choices.effort == id;
+                    list = list.child(row(format!("e-{id}"), label.into(), hint, on, ComposerEvent::SetEffort(id.into()), false));
+                }
+            }
+            Menu::Mode => {
+                list = list.child(heading("Permissions"));
+                for (id, label, hint) in MODES {
+                    let on = self.choices.mode == id;
+                    list = list.child(row(format!("p-{id}"), label.into(), hint, on, ComposerEvent::SetMode(id.into()), id == YOLO));
+                }
+            }
+        }
+        let anchor = if which == Menu::Model { Anchor::BottomRight } else { Anchor::BottomLeft };
+        let corner = div().absolute().top_0();
+        let corner = if which == Menu::Model { corner.right_0() } else { corner.left_0() };
+        corner.child(
+            deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(div().mb(px(6.)).child(list)))
+                .priority(2),
+        )
     }
 
     pub fn set_state(&mut self, running: bool, model_label: String, effort_label: Option<String>, cx: &mut Context<Self>) {
@@ -510,7 +668,11 @@ impl Render for Composer {
             font_size: px(FIELD_SIZE),
             line_height: px(FIELD_LINE),
             color: t.text.into(),
-            placeholder: SharedString::new_static("Reply to kunai\u{2026}"),
+            placeholder: SharedString::new_static(if self.choices.placeholder.is_empty() {
+                "Reply to kunai\u{2026}"
+            } else {
+                self.choices.placeholder
+            }),
             placeholder_color: rgb(PLACEHOLDER).into(),
             cursor_color: t.text.into(),
             selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
@@ -518,6 +680,7 @@ impl Render for Composer {
 
         let model = div()
             .id("model")
+            .relative()
             .flex()
             .items_center()
             .gap(px(6.))
@@ -534,7 +697,33 @@ impl Render for Composer {
                 d.child(div().font_weight(FontWeight::NORMAL).text_color(t.text3).child(SharedString::from(e)))
             })
             .child(svg().path(icon("caret-down")).size(px(14.)).text_color(t.text3))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::PickModel)));
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(Menu::Model, cx)))
+            .when(self.menu == Some(Menu::Model), |d| d.child(self.render_menu(Menu::Model, cx)));
+
+        // The settings button names the mode when it is not the usual one, and
+        // Yolo is said in the warning colour: nothing stops it to ask.
+        let mode = self.choices.mode.as_str();
+        let yolo = mode == YOLO;
+        let mode_label = MODES.iter().find(|m| m.0 == mode && mode != "auto").map(|m| m.1);
+        let settings = div()
+            .id("settings")
+            .relative()
+            .h(px(34.))
+            .min_w(px(34.))
+            .px(px(8.))
+            .rounded(px(10.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::calm().sunk))
+            .child(svg().path(icon("sliders-horizontal")).size(px(18.)).text_color(if yolo { t.ask } else { t.text2 }))
+            .when_some(mode_label, |d, l| {
+                d.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if yolo { t.ask } else { t.text2 }).child(l))
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(Menu::Mode, cx)))
+            .when(self.menu == Some(Menu::Mode), |d| d.child(self.render_menu(Menu::Mode, cx)));
 
         let action = div()
             .id("send")
@@ -591,7 +780,7 @@ impl Render for Composer {
                 .max_w(px(760.))
                 .bg(t.box_bg)
                 .border_1()
-                .border_color(rgb(BOX_LINE))
+                .border_color(if yolo { t.ask } else { rgb(BOX_LINE) })
                 .rounded(px(22.))
                 .shadow(shadow)
                 .child(
@@ -647,10 +836,7 @@ impl Render for Composer {
                         .px(px(10.))
                         .pb(px(10.))
                         .child(icon_button("attach", "plus", 18.).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Attach))))
-                        .child(
-                            icon_button("settings", "sliders-horizontal", 18.)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::OpenSettings))),
-                        )
+                        .child(settings)
                         .child(div().ml_auto().flex().items_center().gap(px(6.)).when(has_model, |d| d.child(model)).child(action)),
                 ),
         )

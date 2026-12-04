@@ -9,6 +9,7 @@
 //   --idle         no turn running (the button becomes Send)
 //   --ask          two permission asks waiting (the card shows the first)
 //   --question     an AskUserQuestion waiting instead
+//   --mode M       the permission mode the composer shows (default auto)
 //   --text "..."   pre-fill the composer ("\n" for a new line)
 //   --scroll N     scroll up N pixels after the first frame
 //   --stream       stream a new reply in through set_conversation
@@ -141,6 +142,7 @@ fn main() {
     let text = value("--text").map(|s| s.replace("\\n", "\n"));
     let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
     let keys = value("--keys").unwrap_or_default();
+    let mode = value("--mode").unwrap_or_else(|| "auto".into());
     let stream = has("--stream");
     if stream {
         conv.turns.push(Turn {
@@ -172,6 +174,19 @@ fn main() {
                 let composer = cx.new(|cx| {
                     let mut c = Composer::new();
                     c.set_state(running, model_label, effort, cx);
+                    c.set_choices(
+                        kunai_desktop::ui::composer::Choices {
+                            models: [("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5"), ("fable", "Fable 5.2")]
+                                .iter()
+                                .map(|(a, b)| (a.to_string(), b.to_string()))
+                                .collect(),
+                            model: "opus".into(),
+                            effort: "high".into(),
+                            mode: mode.clone(),
+                            placeholder: "",
+                        },
+                        cx,
+                    );
                     if let Some(text) = &text {
                         c.set_text(text, cx);
                     }
@@ -182,8 +197,9 @@ fn main() {
                     ComposerEvent::Send(s) => println!("send: {s:?}"),
                     ComposerEvent::Stop => println!("stop"),
                     ComposerEvent::Attach => println!("attach"),
-                    ComposerEvent::OpenSettings => println!("settings"),
-                    ComposerEvent::PickModel => println!("model"),
+                    ComposerEvent::SetModel(m) => println!("model {m}"),
+                    ComposerEvent::SetEffort(e) => println!("effort {e}"),
+                    ComposerEvent::SetMode(m) => println!("mode {m}"),
                 })
                 .detach();
                 cx.subscribe(&conversation, |_, ev: &ConversationEvent, _| match ev {

@@ -82,6 +82,8 @@ pub struct ChatState {
     pub cwd: String,
     pub model: String,
     pub effort: String,
+    /// The permission mode, as the server last reported it.
+    pub mode: String,
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
@@ -111,6 +113,7 @@ impl ChatState {
             cwd: String::new(),
             model: String::new(),
             effort: String::new(),
+            mode: String::new(),
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
@@ -223,6 +226,9 @@ impl ChatState {
                 if !ev.effort.is_empty() {
                     self.effort = ev.effort;
                 }
+                if !ev.mode.is_empty() {
+                    self.mode = ev.mode;
+                }
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
@@ -267,6 +273,8 @@ impl ChatState {
             }
             "permission" => self.add_pending(ev),
             "permission_resolved" => self.resolve_pending(&ev.request_id),
+            // A mode set anywhere (another device, a loop borrowing one) is broadcast.
+            "mode" if !ev.mode.is_empty() => self.mode = ev.mode,
             "queued" => self.add_queued(&ev.queue_id, ev.text),
             "unqueued" => self.remove_queued(&ev.queue_id),
             "tool_result" => {
@@ -732,7 +740,13 @@ pub fn project_name(path: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+pub const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+/// "claude-opus-4-8" or "opus" -> "opus"; "" when it is no Claude family.
+pub fn model_family(model: &str) -> String {
+    let m = model.to_lowercase();
+    FAMILIES.iter().find(|f| m.contains(**f)).map(|f| f.to_string()).unwrap_or_default()
+}
 
 /// "claude-opus-4-8" -> "Opus 4.8"; a bare alias takes the version the server
 /// reports for its family (Stats.model_versions). Mirrors web modelLabel.

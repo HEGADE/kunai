@@ -64,6 +64,14 @@ impl Client {
         self.get("/api/usage")
     }
 
+    /// POST /api/sessions/{id}/effort: the server restarts the session at the
+    /// new effort under the same id, so the open socket reconnects to it.
+    pub fn set_effort(&self, id: &str, effort: &str) -> Result<()> {
+        let url = format!("{}/api/sessions/{id}/effort", self.base);
+        self.agent.post(&url).send_json(serde_json::json!({ "effort": effort })).with_context(|| format!("POST {url}"))?;
+        Ok(())
+    }
+
     /// POST /api/sessions. Returns at once with the session `starting`; the
     /// CLI boots on the server in the background.
     pub fn create_session(&self, body: &CreateSession) -> Result<Meta> {

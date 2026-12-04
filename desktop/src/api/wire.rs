@@ -131,6 +131,11 @@ pub struct Command {
     pub behavior: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub always: bool,
+    // set_model / set_mode
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mode: String,
 }
 
 impl Command {
@@ -150,6 +155,15 @@ impl Command {
             always,
             ..Default::default()
         }
+    }
+    /// Switches the model for the next turns; the CLI applies it live.
+    pub fn set_model(model: impl Into<String>) -> Self {
+        Command { t: "set_model".into(), model: model.into(), ..Default::default() }
+    }
+    /// Asks for a permission mode. Not applied locally: the server can refuse
+    /// (a shared session cannot go Yolo) and echoes a `mode` event when it does not.
+    pub fn set_mode(mode: impl Into<String>) -> Self {
+        Command { t: "set_mode".into(), mode: mode.into(), ..Default::default() }
     }
     /// What the web's ChatConnection.cancelQueued sends.
     pub fn cancel_queued(queue_id: impl Into<String>) -> Self {
@@ -231,6 +245,10 @@ pub struct CreateSession {
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub resume: String,
     #[serde(skip_serializing_if = "String::is_empty")]
