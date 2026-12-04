@@ -54,6 +54,12 @@ type Config struct {
 	DefaultEffort string // optional default reasoning effort for new sessions
 	DataDir       string // dir for uploads (and, via push, VAPID keys/subs)
 	PublicURL     string // this machine's own tailnet origin, e.g. https://host.tailnet.ts.net:8443
+	// HostURL is -public-url as configured: the HOST's address, which the host
+	// certificate is renewed for. It differs from PublicURL only when kunai's
+	// own tailnet device has taken over as this machine's address, and
+	// certKeeper must keep renewing for the host regardless, or the host
+	// listener's certificate would quietly expire 90 days later.
+	HostURL string
 	HubURL        string // if set, this is a peer that forwards push wake-ups to the hub at this URL
 	// LAN is accepted and ignored. Serving the network is decided by whether a PIN
 	// is set; the flag existed first and is kept only so a service file written
@@ -557,7 +563,11 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	if s.cfg.TLSCert != "" && s.cfg.TLSKey != "" {
-		keeper := newCertKeeper(s.cfg.TLSCert, s.cfg.TLSKey, s.cfg.PublicURL)
+		host := s.cfg.HostURL
+		if host == "" {
+			host = s.cfg.PublicURL
+		}
+		keeper := newCertKeeper(s.cfg.TLSCert, s.cfg.TLSKey, host)
 		if _, err := keeper.GetCertificate(nil); err != nil {
 			return fmt.Errorf("load TLS cert: %w", err)
 		}

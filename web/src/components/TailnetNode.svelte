@@ -38,7 +38,7 @@
     !restarting &&
       !!st &&
       !st.restart_needed &&
-      (!st.enabled || (st.state === 'running' && !!st.serving)),
+      (!st.enabled || (st.state === 'running' && !!st.serving && !!st.cert_ready)),
   )
 
   $effect(() => {
@@ -136,11 +136,18 @@
       <div class="st-row">
         <span class="st-k">
           <span class="st-name">
-            <span class="st-dot" class:on={st.serving} class:warn={!st.serving}></span>
+            <span class="st-dot" class:on={st.serving && st.cert_ready} class:warn={!st.serving || !st.cert_ready}></span>
             On your tailnet as {st.hostname}
           </span>
           {#if st.url}
             <span class="st-sub-text mono">{st.url}</span>
+          {/if}
+          {#if st.serving && !st.cert_ready}
+            <!-- Said, because the alternative is a browser tab that times out
+                 on a device that is up, which reads as broken. -->
+            <span class="st-sub-text warn">
+              Getting its HTTPS certificate. First time only; give it a minute before opening the address.
+            </span>
           {/if}
           {#if expiry}
             <span class="st-sub-text" class:warn={expiresSoon}>
@@ -148,7 +155,7 @@
             </span>
           {/if}
         </span>
-        {#if st.url && st.serving}
+        {#if st.url && st.serving && st.cert_ready}
           <button class="st-btn" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
         {/if}
       </div>

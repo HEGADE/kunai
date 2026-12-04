@@ -147,6 +147,23 @@ func TestRestartNeededOnlyWhenServingAnAddressNotInUse(t *testing.T) {
 	}
 }
 
+// A status update on a node that was never started must not try to fetch a
+// certificate: tsnet's LocalClient starts a server that is not running, so it
+// would join a real tailnet from inside a test.
+func TestAnUnstartedNodeNeverReachesForACertificate(t *testing.T) {
+	n := New(t.TempDir(), "kunai-test")
+	n.observe(&ipnstate.Status{BackendState: "Running", Self: &ipnstate.PeerStatus{DNSName: "kunai-test.t.ts.net."}})
+	n.mu.Lock()
+	asked := n.certAsked
+	n.mu.Unlock()
+	if asked {
+		t.Error("an unstarted node asked for a certificate")
+	}
+	if n.Status().CertReady {
+		t.Error("reports a certificate it never fetched")
+	}
+}
+
 // Off before it was ever started must be safe: tsnet's own Close is not.
 func TestClosingANodeThatNeverStartedIsSafe(t *testing.T) {
 	n := New(t.TempDir(), "kunai-test")

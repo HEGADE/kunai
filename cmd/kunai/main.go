@@ -50,6 +50,9 @@ func main() {
 	nodeName := flag.String("tsnet-hostname", os.Getenv("KUNAI_TSNET_HOSTNAME"), "device name for -tsnet (default kunai-<this machine>)")
 	flag.Parse()
 	cfg.DataDir = *dataDir
+	// The host's own address, as configured, before a tailnet device may take
+	// over PublicURL. The host certificate is renewed from this one.
+	cfg.HostURL = cfg.PublicURL
 	cfg.TelegramToken = *tgToken
 	cfg.TelegramAllowed = parseIDs(*tgAllowed)
 
@@ -99,8 +102,18 @@ func main() {
 	}
 }
 
-// startNode brings up kunai's own tailnet device and, unless -public-url says
-// otherwise, makes its address this machine's address.
+// startNode brings up kunai's own tailnet device and makes its address this
+// machine's address.
+//
+// The device's address wins over -public-url, and it used to be the other way
+// round, which made the Settings card ask for a restart for ever. install.sh
+// writes -public-url into the service on every tailnet install, so the "unless
+// -public-url says otherwise" case was the ORDINARY case: turn the device on,
+// press Restart as the card asked, and come back to the same card asking again,
+// closing your running sessions each time for nothing. The flag records the
+// host's address at install time; turning the device on is a later and
+// deliberate choice, so it is the one that holds. The flag's address is kept as
+// HostURL, because the host's own certificate is still renewed from it.
 //
 // Boot never waits on the network. The address is the one the node had last
 // time it ran (written only once it was actually running), so every start after
@@ -121,8 +134,8 @@ func startNode(ctx context.Context, cfg *server.Config, name string) *tailnode.N
 		log.Printf("%v; continuing without it", err)
 		return nil
 	}
-	if cfg.PublicURL == "" {
-		cfg.PublicURL = node.KnownURL()
+	if u := node.KnownURL(); u != "" {
+		cfg.PublicURL = u
 	}
 	node.Adopt(cfg.PublicURL)
 	return node

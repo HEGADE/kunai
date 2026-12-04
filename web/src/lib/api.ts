@@ -321,6 +321,9 @@ export interface TailnetNodeStatus {
   restart_needed?: boolean
   // How many sessions that restart would close, so the button can say so.
   running_sessions?: number
+  // The HTTPS certificate is in hand. False for about a minute after the first
+  // sign-in, while it comes from Let's Encrypt.
+  cert_ready?: boolean
 }
 
 export function getTailnetNode(base: string): Promise<TailnetNodeStatus> {

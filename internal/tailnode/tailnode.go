@@ -82,6 +82,9 @@ type Status struct {
 	// RunningSessions is how many sessions a restart would close, filled in by
 	// the server so the button can say what it costs before it is pressed.
 	RunningSessions int `json:"running_sessions,omitempty"`
+	// CertReady says the HTTPS certificate is in hand, so the first visit will
+	// not wait on Let's Encrypt. False for the minute after a first sign-in.
+	CertReady bool `json:"cert_ready"`
 }
 
 // Node is kunai's own device on the tailnet.
@@ -105,6 +108,10 @@ type Node struct {
 	expiry   *time.Time
 	err      string
 	saidAuth string // the login URL last written to the log, so it is said once
+	// certAsked and certReady track fetching the HTTPS certificate ahead of the
+	// first visit; see prefetchCert.
+	certAsked bool
+	certReady bool
 }
 
 // urlFile remembers the node's address between runs, so a restart can adopt it
@@ -150,6 +157,38 @@ func (n *Node) Start(ctx context.Context) error {
 	n.mu.Unlock()
 	go n.watch(n.bound(ctx))
 	return nil
+}
+
+// prefetchCert gets the device's HTTPS certificate the moment it has a name,
+// instead of on the first visit. Issuing one is a Let's Encrypt round trip that
+// takes tens of seconds, and done lazily it happens INSIDE somebody's TLS
+// handshake: measured on a real Mac, both of Chrome's first connections died
+// at the ten-second handshake deadline, in the same second the certificate was
+// written to disk, and the browser showed "took too long to respond" for a
+// device that was up. Fetched here, it goes into the same cache the handshake
+// reads from, so the first visitor gets it at once. A failure is reported on
+// the card and retried at the next status poll.
+func (n *Node) prefetchCert(domain string) {
+	ctx, cancel := context.WithTimeout(n.life, 3*time.Minute)
+	defer cancel()
+	lc, err := n.ts.LocalClient()
+	if err == nil {
+		_, _, err = lc.CertPair(ctx, domain)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err != nil {
+		n.certAsked = false // try again on the next poll
+		if n.life.Err() == nil {
+			n.err = "could not get an HTTPS certificate yet: " + err.Error()
+		}
+		return
+	}
+	n.certReady = true
+	if strings.HasPrefix(n.err, "could not get an HTTPS certificate") {
+		n.err = ""
+	}
+	log.Printf("tailnet node: HTTPS certificate ready for %s", domain)
 }
 
 // bound is ctx, ended early if the node is closed.
@@ -203,7 +242,14 @@ func (n *Node) Serve(ctx context.Context, h http.Handler) {
 			}
 			continue
 		}
-		srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		// The handshake gets a minute, not ten seconds. Go bounds a TLS handshake
+		// by ReadHeaderTimeout, and a handshake that arrives before the
+		// certificate exists waits for Let's Encrypt inside it: the first visit
+		// from a real Mac died at exactly ten seconds, at the same second the
+		// certificate landed on disk. prefetchCert means that should not happen,
+		// and this is what still holds if somebody gets there first. A slow
+		// client is only ever a member of the tailnet, which is the perimeter.
+		srv := &http.Server{Handler: h, ReadHeaderTimeout: time.Minute}
 		go func() {
 			<-ctx.Done()
 			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -252,6 +298,7 @@ func (n *Node) Status() Status {
 		// Serving at an address kunai is not using yet: push, previews and the
 		// handoff link still name the old one until a restart adopts this.
 		RestartNeeded: n.serving && n.url != "" && n.url != n.adopted,
+		CertReady:     n.certReady,
 	}
 }
 
@@ -373,6 +420,13 @@ func (n *Node) observe(st *ipnstate.Status) {
 		}
 		if st.Self != nil {
 			n.expiry = st.Self.KeyExpiry
+		}
+		// Only for a node that was actually started: tsnet's LocalClient STARTS
+		// a server that is not running, which from a status update on an
+		// unstarted node (a test) would join a real tailnet.
+		if n.url != "" && !n.certAsked && n.started {
+			n.certAsked = true
+			go n.prefetchCert(strings.TrimPrefix(n.url, "https://"))
 		}
 	case "NeedsLogin", "NeedsMachineAuth":
 		n.state = NeedsLogin
