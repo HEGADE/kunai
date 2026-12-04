@@ -1,3 +1,22 @@
 // The kunai server client: REST (/api/...) and the per-session WebSocket
 // (/ws/app/{id}?since=<seq>). Wire types mirror internal/session/protocol.go
 // and web/src/lib/types.ts; they are mapped into crate::model for the UI.
+//
+// All network I/O runs on background threads (blocking ureq and tungstenite);
+// results reach the UI on async channels the shell awaits from `cx.spawn`.
+//
+//   wire     the JSON shapes
+//   rest     blocking REST client
+//   socket   one session's socket thread: reconnect with since, dedupe, send
+//   poller   the list poll thread (sessions, history, stats, usage)
+//   chat     a session's event reducer and its mapping into model::Conversation
+//   sidebar  the lists mapped into sidebar rows
+
+pub mod chat;
+pub mod poller;
+pub mod rest;
+pub mod sidebar;
+pub mod socket;
+pub mod wire;
+
+pub use rest::Client;
