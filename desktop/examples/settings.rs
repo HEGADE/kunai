@@ -1,0 +1,83 @@
+// The Settings screen on its own, against a real server, so it can be
+// developed and screenshot without the shell routing to it.
+//
+//   cargo run --example settings -- --server http://127.0.0.1:8894 [flags]
+//
+//   --server URL      the kunai server (default http://127.0.0.1:8443)
+//   --section NAME    open this section (machines, accounts, providers,
+//                     channels, schedules, network, unattended, reviews)
+//   --drive SCRIPT    after 3s, click and type through the window's own input
+//                     dispatch (see src/drive.rs)
+
+use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size};
+use kunai_desktop::api::Client;
+use kunai_desktop::assets::Assets;
+use kunai_desktop::theme;
+use kunai_desktop::ui::settings::{Section, SettingsView};
+use std::borrow::Cow;
+use std::time::Duration;
+
+struct Root {
+    settings: Entity<SettingsView>,
+}
+
+impl Render for Root {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(theme::calm().canvas).child(self.settings.clone())
+    }
+}
+
+fn section(name: &str) -> Option<Section> {
+    Some(match name {
+        "machines" => Section::Machines,
+        "accounts" => Section::Accounts,
+        "providers" => Section::Providers,
+        "channels" => Section::Channels,
+        "schedules" => Section::Schedules,
+        "network" => Section::Network,
+        "unattended" => Section::Unattended,
+        "reviews" => Section::Reviews,
+        _ => return None,
+    })
+}
+
+fn main() {
+    let mut server = "http://127.0.0.1:8443".to_string();
+    let mut open = None;
+    let mut drive = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--server" => server = args.next().unwrap_or(server),
+            "--section" => open = args.next().as_deref().and_then(section),
+            "--drive" => drive = args.next(),
+            other => {
+                eprintln!("settings: unknown argument {other}");
+                std::process::exit(2)
+            }
+        }
+    }
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+        let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        cx.text_system().add_fonts(fonts).ok();
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let client = Client::new(&server);
+        let window = cx
+            .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
+                let settings = cx.new(|cx| {
+                    let mut v = SettingsView::new(client, cx);
+                    v.refresh(cx);
+                    if let Some(s) = open {
+                        v.show(s, cx);
+                    }
+                    v
+                });
+                cx.new(|_| Root { settings })
+            })
+            .expect("open the window");
+        if let Some(script) = drive {
+            kunai_desktop::drive::drive(window.into(), script, Duration::from_secs(3), cx);
+        }
+        cx.activate(true);
+    });
+}
