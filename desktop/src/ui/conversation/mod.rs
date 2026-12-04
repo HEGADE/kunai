@@ -277,7 +277,7 @@ impl ConversationView {
                 Some(q) => self.render_queued(qi, q.id.clone(), &q.text, &t, cx),
                 None => div().into_any_element(),
             },
-            RowKind::End => div().h(px(20.)).into_any_element(),
+            RowKind::End => div().h(px(2.)).into_any_element(),
         };
         div()
             .id(ElementId::NamedInteger("row".into(), ix as u64))

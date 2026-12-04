@@ -500,6 +500,7 @@ impl Render for Composer {
         let has_text = !self.field.content.trim().is_empty();
         let stop = self.running && !has_text;
         let send_enabled = stop || has_text;
+        let has_model = !self.model_label.is_empty();
 
         let mut text_font = font(theme::SANS);
         text_font.weight = FontWeight::NORMAL;
@@ -650,7 +651,7 @@ impl Render for Composer {
                             icon_button("settings", "sliders-horizontal", 18.)
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::OpenSettings))),
                         )
-                        .child(div().ml_auto().flex().items_center().gap(px(6.)).child(model).child(action)),
+                        .child(div().ml_auto().flex().items_center().gap(px(6.)).when(has_model, |d| d.child(model)).child(action)),
                 ),
         )
     }

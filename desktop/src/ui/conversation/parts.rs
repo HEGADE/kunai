@@ -307,7 +307,7 @@ pub fn agents_card(agents: &[AgentRun], extra_ms: u64, t: &Theme) -> AnyElement 
                                 .text_ellipsis()
                                 .font_family(theme::MONO)
                                 .text_size(px(12.))
-                                .line_height(px(19.))
+                                .line_height(px(24.))
                                 .text_color(t.text3)
                                 .child(SharedString::from(a.activity.clone())),
                         ),

@@ -14,6 +14,8 @@ use std::ops::Range;
 pub const PROSE_SIZE: f32 = 17.;
 pub const PROSE_LINE: f32 = 17. * 1.7;
 
+const THIN: &str = "\u{2009}";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MdBlock {
     Para(Inline),
@@ -41,6 +43,9 @@ pub struct Span {
     pub code: bool,
     pub strike: bool,
     pub link: bool,
+    /// A thin space either side of inline code, on the code's background:
+    /// the mockup's horizontal padding, which a text run cannot have.
+    pub pad: bool,
 }
 
 impl Inline {
@@ -118,6 +123,7 @@ impl Builder {
             italic: self.italic > 0,
             strike: self.strike > 0,
             code: false,
+            pad: false,
             link: !self.link_start.is_empty(),
         }
     }
@@ -293,7 +299,17 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
                 _ => {}
             },
             Event::Text(t) => b.text(&t, false),
-            Event::Code(t) => b.text(&t, true),
+            Event::Code(t) => {
+                if b.code.is_none() {
+                    let mut pad = b.current_style();
+                    pad.pad = true;
+                    b.inline_mut().push(THIN, pad);
+                    b.text(&t, true);
+                    b.inline_mut().push(THIN, pad);
+                } else {
+                    b.text(&t, true);
+                }
+            }
             Event::InlineHtml(t) | Event::Html(t) => b.text(&t, false),
             Event::SoftBreak => b.text(" ", false),
             Event::HardBreak => b.text("\n", false),
@@ -348,7 +364,7 @@ fn runs_for(inline: &Inline, family: &'static str, weight: FontWeight, t: &Theme
             f.weight = if s.bold { FontWeight::SEMIBOLD } else if s.code { FontWeight::NORMAL } else { weight };
             f.style = if s.italic && !s.code { FontStyle::Italic } else { FontStyle::Normal };
             let mut r = run(s.len, f, if s.link { t.run.into() } else { color });
-            if s.code {
+            if s.code || s.pad {
                 r.background_color = Some(t.sunk.into());
             }
             if s.link {
@@ -517,7 +533,7 @@ mod tests {
         let blocks = parse("Each `AppEvent` is big.\n\nTakes **78 ns**, done.");
         assert_eq!(blocks.len(), 2);
         let MdBlock::Para(p) = &blocks[0] else { panic!() };
-        assert_eq!(p.text, "Each AppEvent is big.");
+        assert_eq!(p.text, format!("Each {THIN}AppEvent{THIN} is big."));
         assert!(p.spans.iter().any(|s| s.code && s.len == "AppEvent".len()));
         let MdBlock::Para(p) = &blocks[1] else { panic!() };
         assert!(p.spans.iter().any(|s| s.bold && s.len == "78 ns".len()));
