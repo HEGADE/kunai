@@ -22,7 +22,8 @@ use crate::ui::composer::{Composer, ComposerEvent};
 use crate::ui::conversation::{ConversationEvent, ConversationView};
 use futures::StreamExt;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Subscription, Task, Window, div, prelude::*, px,
+    App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, Render, Stateful,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -66,11 +67,25 @@ struct HomeState {
     menu: Option<home::Menu>,
 }
 
+/// Room the Mac's window buttons take at the top left of the sidebar header.
+/// None in full screen, where macOS hides them, and none on other systems.
+pub(super) fn lights_inset(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() { 76. } else { 0. }
+}
+
+/// A control inside a drag area: pressing it must not start dragging the
+/// window, or a click with the slightest movement would be lost to a drag.
+pub(super) fn no_drag(el: Stateful<Div>) -> Stateful<Div> {
+    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 pub struct Shell {
     client: Option<Client>,
     kick: Option<std::sync::mpsc::Sender<()>>,
     focus: FocusHandle,
     collapsed: bool,
+    /// The pointer went down on a drag area: the next move drags the window.
+    moving: bool,
     screen: Screen,
     conversation: Entity<ConversationView>,
     composer: Entity<Composer>,
@@ -115,6 +130,7 @@ impl Shell {
             kick: None,
             focus,
             collapsed: opts.collapsed,
+            moving: false,
             screen: Screen::Home,
             conversation,
             composer,
@@ -561,6 +577,31 @@ impl Focusable for Shell {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+impl Shell {
+    /// Makes an empty stretch of chrome behave as a title bar: dragging it
+    /// moves the window, and a double click zooms it as macOS does.
+    pub(super) fn drag_area(&self, el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, window, _| {
+                if ev.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    this.moving = true;
+                }
+            }),
+        )
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.moving = false))
+        .on_mouse_move(cx.listener(|this, _, window, _| {
+            if this.moving {
+                this.moving = false;
+                window.start_window_move();
+            }
+        }))
+    }
+
 }
 
 impl Render for Shell {

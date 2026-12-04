@@ -2,7 +2,7 @@
 // (a 56px rail of icons centred vertically, the toggle on top, you at the
 // bottom). Sizes are the mockup's CSS (calm-base.html) in pixels.
 
-use super::{Shell, now_ms};
+use super::{Shell, lights_inset, no_drag, now_ms};
 use crate::api::chat::clock;
 use crate::app::{NewSession, Search, ToggleSidebar};
 use crate::assets::icon;
@@ -35,8 +35,7 @@ impl Shell {
 
     fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
-        div()
-            .id("toggle-sidebar")
+        no_drag(div().id("toggle-sidebar"))
             .size(px(32.))
             .rounded(px(8.))
             .flex()
@@ -48,15 +47,18 @@ impl Shell {
             .child(ico("sidebar-simple", 18., t.text2))
     }
 
-    fn render_open_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_open_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let (working, recent) = self.rows();
         let needs = working.iter().filter(|r| r.state == SessionState::AwaitingPermission).count();
         let selected = self.selected.clone();
 
-        let header = div()
+        // The header is the window's title bar on this side: it drags the
+        // window, and on a Mac the window buttons sit at its start.
+        let header = self
+            .drag_area(div().id("sidebar-header"), cx)
             .h(px(40.))
-            .pl(px(8.))
+            .pl(px(8. + lights_inset(window)))
             .pr(px(2.))
             .flex()
             .items_center()
@@ -231,7 +233,7 @@ impl Shell {
             .child(ico("caret-up-down", 16., t.text3))
     }
 
-    fn render_rail(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let needs = !self.needs_you().is_empty();
         let item = |id: &'static str, child: AnyElement| {
@@ -307,7 +309,17 @@ impl Shell {
             .items_center()
             .justify_between()
             .py(px(12.))
-            .child(div().h(px(40.)).flex().items_center().child(self.toggle_button(cx)))
+            // On a Mac the window buttons are wider than the rail, so they get
+            // a strip of their own above it, and the strip drags the window.
+            .child(
+                self.drag_area(div().id("rail-top"), cx)
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .when(lights_inset(window) > 0., |d| d.pt(px(30.)))
+                    .child(div().h(px(40.)).flex().items_center().child(self.toggle_button(cx))),
+            )
             .child(nav)
             .child(self.account(true))
             .into_any_element()

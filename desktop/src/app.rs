@@ -3,7 +3,7 @@
 use crate::assets::Assets;
 use crate::theme;
 use crate::ui::shell::{Options, Shell};
-use gpui::{App, Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelude::*, px, size};
+use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
 
 actions!(kunai, [ToggleSidebar, NewSession, Search, Quit]);
@@ -77,6 +77,10 @@ fn load_fonts(cx: &App) -> anyhow::Result<()> {
     cx.text_system().add_fonts(fonts)
 }
 
+/// Where the Mac's window buttons sit: centred on the sidebar header row.
+pub const TRAFFIC_X: f32 = 18.;
+pub const TRAFFIC_Y: f32 = 24.;
+
 pub fn run() {
     let opts = parse_args();
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
@@ -99,7 +103,17 @@ pub fn run() {
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // The app draws its own top edge: on a Mac the system bar is
+                // see-through and its three buttons sit in the sidebar header.
+                titlebar: Some(TitlebarOptions {
+                    title: Some("kunai".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(TRAFFIC_X), px(TRAFFIC_Y))),
+                }),
+                ..Default::default()
+            },
             |window, cx| cx.new(|cx| Shell::new(opts, window, cx)),
         )
         .expect("open the main window");

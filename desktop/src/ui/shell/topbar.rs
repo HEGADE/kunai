@@ -3,7 +3,7 @@
 // and more. On the home screen it names the new session instead.
 
 use super::sidebar::ico;
-use super::{Screen, Shell, now_ms};
+use super::{Screen, Shell, no_drag, now_ms};
 use crate::api::chat::{clock, project_name};
 use crate::api::socket::ConnStatus;
 use crate::model::SessionState;
@@ -52,13 +52,12 @@ impl Shell {
         (title, project, status)
     }
 
-    pub(super) fn render_topbar(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_topbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let home = self.screen == Screen::Home;
         let (title, project, status) = if home { ("New session".into(), None, None) } else { self.heading() };
 
-        let title_el = div()
-            .id("title")
+        let title_el = no_drag(div().id("title"))
             .h(px(34.))
             .px(px(10.))
             .rounded(px(10.))
@@ -101,8 +100,7 @@ impl Shell {
         }
         if !home {
             right = right.child(
-                div()
-                    .id("share")
+                no_drag(div().id("share"))
                     .h(px(32.))
                     .px(px(12.))
                     .rounded(px(9.))
@@ -121,8 +119,7 @@ impl Shell {
             );
         }
         right = right.child(
-            div()
-                .id("more")
+            no_drag(div().id("more"))
                 .size(px(32.))
                 .rounded(px(8.))
                 .flex()
@@ -133,7 +130,8 @@ impl Shell {
                 .child(ico("dots-three", 18., t.text2)),
         );
 
-        div()
+        // The empty part of the bar is the window's title bar: it drags.
+        self.drag_area(div().id("topbar"), cx)
             .h(px(54.))
             .flex_none()
             .flex()
