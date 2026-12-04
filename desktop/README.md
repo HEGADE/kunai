@@ -22,6 +22,13 @@ fails with `unable to find library -lxkbcommon-x11`, the runtime library is
 installed but not its development symlink; point `LIBRARY_PATH` at a directory
 holding `libxkbcommon-x11.so -> /usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0`.
 
+On a Mac, the Command Line Tools (`xcode-select --install`) and Rust
+(rustup.rs) are all it takes: the Metal shaders compile at startup, so Xcode
+itself is not needed. A binary you build yourself is ad-hoc signed by the
+linker and never quarantined, so it runs without a Developer ID. It connects to
+the kunai on the same machine (`http://127.0.0.1:8443`) unless given
+`--server`.
+
 ## Seeing it on a headless machine
 
 ```sh

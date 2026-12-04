@@ -34,6 +34,12 @@ futures = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1.10"
 
+# On a Mac the Metal shaders are compiled when the app starts rather than at
+# build time, so building needs only the Command Line Tools, not the whole of
+# Xcode (whose `metal` compiler is a separate download on recent versions).
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba", features = ["font-kit", "runtime_shaders"] }
+
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at
 # the same revisions as Zed's Cargo.toml at the pinned commit.
