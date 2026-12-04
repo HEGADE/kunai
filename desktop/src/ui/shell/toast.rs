@@ -99,7 +99,7 @@ pub fn expire(cx: &mut App) -> bool {
 }
 
 /// The toasts, stacked at the top centre, `top` pixels down the window.
-pub fn render(cx: &mut App, top: f32) -> Option<impl IntoElement> {
+pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
     let items = cx.try_global::<Toasts>().map(|q| q.items.clone()).unwrap_or_default();
     if items.is_empty() {
         return None;
@@ -167,7 +167,7 @@ pub fn render(cx: &mut App, top: f32) -> Option<impl IntoElement> {
         }
         col = col.child(card);
     }
-    Some(col)
+    Some(col.into_any_element())
 }
 
 #[cfg(test)]

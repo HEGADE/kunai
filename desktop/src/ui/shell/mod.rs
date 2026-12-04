@@ -842,7 +842,7 @@ impl Shell {
     fn set_pinned(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
         self.patch_lists(id, |_, p, _| *p = pinned);
         let sid = id.to_string();
-        self.call(cx, move |c| c.patch_session(&sid, serde_json::json!({ "pinned": pinned })), |this, res, cx| {
+        self.call(cx, move |c| c.patch_session(&sid, serde_json::json!({ "pinned": pinned })), move |this, res, cx| {
             if let Err(e) = res {
                 toast::error(cx, if pinned { "Could not pin it" } else { "Could not unpin it" }, Some(format!("{e:#}")));
             }

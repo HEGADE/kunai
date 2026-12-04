@@ -42,7 +42,8 @@ pub fn bind_keys(cx: &mut App) {
         return;
     }
     let c = Some(CONTEXT);
-    let m = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    let mac = cfg!(target_os = "macos");
+    let k = |mac_key: &'static str, other: &'static str| if mac { mac_key } else { other };
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("delete", Delete, c),
@@ -56,10 +57,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Cancel, c),
         KeyBinding::new("up", Up, c),
         KeyBinding::new("down", Down, c),
-        KeyBinding::new(&format!("{m}-a"), SelectAll, c),
-        KeyBinding::new(&format!("{m}-v"), Paste, c),
-        KeyBinding::new(&format!("{m}-c"), Copy, c),
-        KeyBinding::new(&format!("{m}-x"), Cut, c),
+        KeyBinding::new(k("cmd-a", "ctrl-a"), SelectAll, c),
+        KeyBinding::new(k("cmd-v", "ctrl-v"), Paste, c),
+        KeyBinding::new(k("cmd-c", "ctrl-c"), Copy, c),
+        KeyBinding::new(k("cmd-x", "ctrl-x"), Cut, c),
     ]);
 }
 
@@ -274,13 +275,6 @@ struct LinePrepaint {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
-}
-
-impl IntoElement for LineElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for LineElement {

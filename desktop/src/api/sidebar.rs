@@ -278,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn rows() {
+    fn live_rows_say_what_they_are() {
         let live = vec![Meta {
             id: "a".into(),
             cwd: "/home/x/coding".into(),

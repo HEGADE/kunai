@@ -291,6 +291,9 @@ impl Shell {
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| this.on_palette_input(ev, window, cx));
         input.update(cx, |i, cx| i.focus(window, cx));
         self.overlay = Some(Overlay::Palette(Palette { input, query: String::new(), sel: 0, all: None, all_mode, scroll: ScrollHandle::new(), _sub: sub }));
+        if self.fixture_rows.is_some() {
+            return cx.notify();
+        }
         self.call(cx, |c| c.all_history(), |this, res, cx| match res {
             Ok(h) => {
                 if let Some(Overlay::Palette(p)) = this.overlay.as_mut() {
