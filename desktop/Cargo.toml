@@ -25,6 +25,8 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rust-embed = { version = "8", features = ["include-exclude"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1.10"
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at
