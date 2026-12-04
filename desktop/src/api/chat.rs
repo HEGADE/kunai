@@ -31,7 +31,14 @@ struct ToolResult {
 struct BoardEntry {
     info: AgentInfo,
     received: Instant,
+    /// When this device saw it finish. An agent already finished when first
+    /// seen gets none and is never shown, so reopening a session cannot flash
+    /// work that ended long ago (the web's `doneAt = 0`).
+    done_at: Option<Instant>,
 }
+
+/// How long a finished agent stays in the card, as on the web (DONE_LINGER_MS).
+const DONE_LINGER: std::time::Duration = std::time::Duration::from_secs(4);
 
 #[derive(Debug)]
 pub struct ChatState {
@@ -114,7 +121,10 @@ impl ChatState {
 
     /// Something on screen counts time: a running turn or a working agent.
     pub fn ticking(&self) -> bool {
-        self.running() || self.agents.iter().any(|a| a.info.running)
+        // A just-finished agent counts: something has to repaint to take it
+        // out of the card once its linger is over, even with nothing running.
+        self.running()
+            || self.agents.iter().any(|a| a.info.running || a.done_at.is_some_and(|d| d.elapsed() < DONE_LINGER))
     }
 
     fn reset_for_new_process(&mut self) {
@@ -271,7 +281,20 @@ impl ChatState {
 
     fn set_board(&mut self, agents: Vec<AgentInfo>) {
         let now = Instant::now();
-        self.agents = agents.into_iter().map(|info| BoardEntry { info, received: now }).collect();
+        let before = std::mem::take(&mut self.agents);
+        self.agents = agents
+            .into_iter()
+            .map(|info| {
+                let was = before.iter().find(|b| b.info.id == info.id);
+                let done_at = match (info.running, was) {
+                    (true, _) => None,
+                    (false, Some(w)) if w.info.running => Some(now),
+                    (false, Some(w)) => w.done_at,
+                    (false, None) => None,
+                };
+                BoardEntry { info, received: now, done_at }
+            })
+            .collect();
     }
 
     fn add_queued(&mut self, id: &str, text: String) {
@@ -371,6 +394,7 @@ impl ChatState {
         let agents = self
             .agents
             .iter()
+            .filter(|e| e.info.running || e.done_at.is_some_and(|d| d.elapsed() < DONE_LINGER))
             .map(|e| AgentRun {
                 id: e.info.id.as_str().into(),
                 title: e.info.title.clone(),
@@ -716,6 +740,29 @@ mod tests {
 
     fn ev(json: &str) -> AppEvent {
         AppEvent::parse(json).unwrap()
+    }
+
+    // The card showed every finished agent forever, so its "1 agent working"
+    // header sat over two rows. A finished agent lingers only briefly after
+    // THIS device saw it finish, and one already done when the session was
+    // opened is never shown, as on the web.
+    #[test]
+    fn finished_agents_linger_briefly_and_old_ones_never_show() {
+        let shown = |c: &ChatState| c.conversation(0, &HashMap::new()).agents.iter().map(|a| a.id.to_string()).collect::<Vec<_>>();
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"running","high_seq":0,
+            "agents":[{"id":"old","title":"done before we looked","running":false},{"id":"a","title":"reading","running":true}]}"#), 0);
+        assert_eq!(shown(&c), vec!["a"], "an agent finished before the session was opened must not show");
+
+        c.apply(ev(r#"{"t":"agents","agents":[{"id":"old","running":false},{"id":"a","title":"reading","running":false}]}"#), 0);
+        assert_eq!(shown(&c), vec!["a"], "an agent that just finished lingers");
+
+        for e in c.agents.iter_mut() {
+            if let Some(d) = e.done_at.as_mut() {
+                *d -= DONE_LINGER + std::time::Duration::from_millis(1);
+            }
+        }
+        assert!(shown(&c).is_empty(), "and then leaves the card");
     }
 
     #[test]
