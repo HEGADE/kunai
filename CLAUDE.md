@@ -207,7 +207,11 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   flag is NOT usable: current CLIs reject non-Anthropic hosts, so do not attempt it.
 - `internal/session`: app-facing layer. Each `Session` stamps every event with a
   monotonic `Seq`, keeps a ring buffer (`ringCapacity`, 8000), and fans out to any
-  number of subscribers. Client reconnects send `?since=<seq>` and get the gap
+  number of subscribers. The ring grows as events arrive and overwrites its
+  oldest slot once full (`ring.go`); both halves were measured. An `AppEvent` is
+  744 bytes, so preallocating every slot reserved 5.7 MB per session the moment
+  it opened, and evicting by shifting the slice moved those 5.7 MB on every add
+  once a long session filled up (0.49 ms per event, now 78 ns). Client reconnects send `?since=<seq>` and get the gap
   replayed. This is how mobile backgrounding works; the claude process is never tied
   to a client socket. The `hello` frame is the whole attachable state: cwd, model,
   effort, permission mode, `high_seq`, context tokens, pending permission asks,
@@ -1502,6 +1506,18 @@ Behavioral invariants that were bugs before (do not regress):
   a company tailnet. It still needs YOUR tailnet and your phone still needs the
   app; the node shows in the device list beside the machine's own entry. Cost:
   the stripped binary goes 12.0 -> 26.1 MB, and the module floor to Go 1.27.4.
+  Every build that ships (the Makefile, so both CI workflows, and `install.sh`)
+  leaves out the Tailscale features the device does not use with the
+  `ts_omit_*` build tags in `tailscale.tags`, which takes it back to 22.8 MB,
+  about 3 MB less resident, and stops the device uploading its logs to
+  log.tailscale.com. The file lists only what is omitted, so a Tailscale
+  upgrade that adds a feature includes it by default; Funnel from the device
+  will need `ts_omit_serve` removed. A plain `go build` or `go test` still
+  builds everything, and the tests pass both ways.
+  kunai also runs with `GOGC=50` unless the environment sets one (`tuneGC` in
+  `main.go`): for a long-lived service on somebody's laptop, resident memory is
+  what gets noticed. Measured under the same load, 50 held 30 to 33 MB where the
+  default peaked at 51, for the same CPU.
   Load-bearing facts, each found the hard way or read from tsnet's source:
   `ListenTLS` blocks until signed in, so serving is started in a goroutine and
   retried, since MagicDNS or HTTPS being off in the admin panel is fixable

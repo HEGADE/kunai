@@ -337,7 +337,12 @@ if [ -n "$GO" ]; then
   fi
   say "building kunai..."
   VERSION="$(cd "$HERE" && git describe --tags --always 2>/dev/null || echo dev)"
-  (cd "$HERE" && CGO_ENABLED=0 "$GO" build \
+  # The same slimmed Tailscale the release binaries get (see tailscale.tags).
+  TAGS=""
+  if [ -f "$HERE/tailscale.tags" ]; then
+    TAGS="$(grep -v '^#' "$HERE/tailscale.tags" | grep -v '^$' | tr '\n' ',' | sed 's/,$//')"
+  fi
+  (cd "$HERE" && CGO_ENABLED=0 "$GO" build -tags "$TAGS" \
     -ldflags="-s -w -X 'github.com/hegade/kunai/internal/server.buildVersion=$VERSION' -X 'github.com/hegade/kunai/internal/server.buildChannel=$CHANNEL'" \
     -o "$HERE/kunai" ./cmd/kunai)
   BIN="$HERE/kunai"

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -21,6 +22,7 @@ import (
 )
 
 func main() {
+	tuneGC()
 	cfg := server.Config{}
 	flag.StringVar(&cfg.Addr, "addr", envOr("KUNAI_ADDR", "127.0.0.1:8443"), "bind address (use the tailnet IP in production)")
 	flag.StringVar(&cfg.TLSCert, "tls-cert", os.Getenv("KUNAI_TLS_CERT"), "TLS certificate (tailscale cert); empty = plain HTTP (dev only)")
@@ -190,4 +192,18 @@ func envFloat(key string, def float64) float64 {
 		}
 	}
 	return def
+}
+
+// gcPercent is how much the heap may grow past what is live before a
+// collection. Go's default, 100, lets a 30 MB live heap sit at 60 MB, and
+// kunai is a long-lived service on somebody's laptop where resident memory is
+// what gets noticed while a little extra GC work is not. Measured on the same
+// box under the same load: 50 held 30-33 MB where 100 peaked at 51, for the
+// same CPU (0.18 s vs 0.19 s). GOGC in the environment still wins.
+const gcPercent = 50
+
+func tuneGC() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(gcPercent)
+	}
 }
