@@ -6,25 +6,54 @@
 // same way. `conversation()` turns it into a crate::model::Conversation; that
 // is the only place wire shapes meet view shapes.
 
-use super::wire::{AgentInfo, AppBlock, AppEvent, LoopStatus};
+use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, LoopStatus, ProjectInfo};
 use crate::model::{
-    AgentRun, Block, Conversation, DiffKind, DiffLine, FileDiff, Id, LiveActivity, PermissionAsk, Queued, Step, StepKind, Turn,
-    UserMessage,
+    AgentRun, Block, Conversation, DiffKind, DiffLine, Divider, FileChip, FileDiff, Id, LiveActivity, LoopRun, PermissionAsk,
+    Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter, UserMessage,
 };
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Instant;
 
+/// What a finished turn reported on its `result` frame. The cost is already
+/// this turn's own (the server takes the difference of the running total).
+#[derive(Clone, Debug, Default)]
+struct TurnStats {
+    duration_ms: Option<u64>,
+    new_tokens: i64,
+    cached_tokens: i64,
+    output_tokens: i64,
+    cost_usd: f64,
+}
+
 #[derive(Clone, Debug)]
 enum Item {
-    User { text: String, attachments: Vec<String> },
-    Assistant { blocks: Vec<AppBlock>, duration_ms: Option<u64> },
+    User { key: u64, text: String, attachments: Vec<Attachment>, seq: u64 },
+    Assistant { key: u64, blocks: Vec<AppBlock>, stats: Option<TurnStats> },
+    /// The conversation above was summarised.
+    Compact { key: u64, pre: i64, post: i64, trigger: String },
+    /// A moment in a loop's life: started, another lap, or the end.
+    Loop { key: u64, status: LoopStatus },
+    Project { key: u64, info: ProjectInfo },
+}
+
+impl Item {
+    fn key(&self) -> u64 {
+        match self {
+            Item::User { key, .. }
+            | Item::Assistant { key, .. }
+            | Item::Compact { key, .. }
+            | Item::Loop { key, .. }
+            | Item::Project { key, .. } => *key,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 struct ToolResult {
     content: String,
     is_error: bool,
+    truncated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +72,7 @@ struct PendingAsk {
     tool: String,
     title: String,
     detail: Option<String>,
+    questions: Vec<Question>,
 }
 
 /// The short thing to show under an ask: the command for a shell call, the
@@ -60,15 +90,44 @@ fn ask_detail(input: Option<&Value>) -> Option<String> {
     Some(if line.chars().count() > 400 { format!("{}…", line.chars().take(400).collect::<String>()) } else { line.to_string() })
 }
 
+/// An AskUserQuestion's questions, as the web's QuestionForm reads them.
+fn questions_of(input: Option<&Value>) -> Vec<Question> {
+    let Some(qs) = input.and_then(|i| i.get("questions")).and_then(Value::as_array) else { return Vec::new() };
+    qs.iter()
+        .map(|q| Question {
+            question: s(q, "question"),
+            header: s(q, "header"),
+            multi: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+            options: q
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|o| QuestionOption { label: s(o, "label"), description: s(o, "description") })
+                .filter(|o| !o.label.is_empty())
+                .collect(),
+        })
+        .filter(|q| !q.question.is_empty())
+        .collect()
+}
+
 /// How long a finished agent stays in the card, as on the web (DONE_LINGER_MS).
 const DONE_LINGER: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Item keys: live items count up from here and paged-in older ones count
+/// down from just below it, so a key never changes and never repeats.
+const KEY_BASE: u64 = 1 << 40;
 
 #[derive(Debug)]
 pub struct ChatState {
     pub id: String,
     epoch: String,
     items: Vec<Item>,
+    next_key: u64,
+    older_key: u64,
     streaming: String,
+    /// The model's reasoning for the reply in flight (the web's `thinking`).
+    thinking: String,
     tool_results: HashMap<String, ToolResult>,
     agents: Vec<BoardEntry>,
     queued: Vec<(String, String)>,
@@ -90,6 +149,12 @@ pub struct ChatState {
     /// Tool calls waiting for an answer, oldest first.
     pending: Vec<PendingAsk>,
     pub error: Option<String>,
+    /// Counts errors, so a view can tell a new one from one it already showed.
+    error_seq: u64,
+    /// The transcript offset older-than-loaded history begins before (hello's
+    /// hist_before, then each page's `older`); 0 when the start is loaded.
+    pub hist_before: i64,
+    pub loading_older: bool,
     high_seq: u64,
     last_seq: u64,
     /// The backlog has fully arrived; until then the view is not repainted, so
@@ -103,7 +168,10 @@ impl ChatState {
             id: id.to_string(),
             epoch: String::new(),
             items: Vec::new(),
+            next_key: KEY_BASE,
+            older_key: KEY_BASE,
             streaming: String::new(),
+            thinking: String::new(),
             tool_results: HashMap::new(),
             agents: Vec::new(),
             queued: Vec::new(),
@@ -119,6 +187,9 @@ impl ChatState {
             loop_status: None,
             pending: Vec::new(),
             error: None,
+            error_seq: 0,
+            hist_before: 0,
+            loading_older: false,
             high_seq: 0,
             last_seq: 0,
             ready: false,
@@ -157,6 +228,7 @@ impl ChatState {
     fn reset_for_new_process(&mut self) {
         self.items.clear();
         self.streaming.clear();
+        self.thinking.clear();
         self.tool_results.clear();
         self.agents.clear();
         self.queued.clear();
@@ -164,6 +236,11 @@ impl ChatState {
         self.error = None;
         self.last_seq = 0;
         self.ready = false;
+    }
+
+    fn key(&mut self) -> u64 {
+        self.next_key += 1;
+        self.next_key
     }
 
     fn add_pending(&mut self, ev: AppEvent) {
@@ -178,6 +255,7 @@ impl ChatState {
         };
         self.pending.push(PendingAsk {
             tool: if ev.tool_name.is_empty() { "tool".into() } else { ev.tool_name },
+            questions: questions_of(ev.input.as_ref()),
             detail,
             title,
             request_id: ev.request_id,
@@ -197,6 +275,67 @@ impl ChatState {
     /// Optimistically drop a queued prompt, as the web does on cancel.
     pub fn remove_queued(&mut self, queue_id: &str) {
         self.queued.retain(|(id, _)| id != queue_id);
+    }
+
+    fn set_tool_result(&mut self, ev: &AppEvent) {
+        if !ev.tool_use_id.is_empty() {
+            self.tool_results.insert(
+                ev.tool_use_id.clone(),
+                ToolResult { content: ev.content.clone(), is_error: ev.is_error, truncated: ev.truncated },
+            );
+        }
+    }
+
+    /// Puts a page of older turns (GET .../history?before=N) in front of what
+    /// is loaded, the way the web's loadOlder does, and moves the cursor on.
+    /// Returns how many items it added.
+    pub fn prepend_older(&mut self, events: Vec<AppEvent>, older: i64) -> usize {
+        let mut page: Vec<Item> = Vec::new();
+        for ev in events {
+            if ev.t == "tool_result" {
+                self.set_tool_result(&ev);
+                continue;
+            }
+            if let Some(it) = self.item_from(ev, 0) {
+                page.push(it);
+            }
+        }
+        // Keys count down, oldest lowest, so the page reads in order.
+        let n = page.len() as u64;
+        for (i, it) in page.iter_mut().enumerate() {
+            let k = self.older_key - n + i as u64;
+            match it {
+                Item::User { key, .. }
+                | Item::Assistant { key, .. }
+                | Item::Compact { key, .. }
+                | Item::Loop { key, .. }
+                | Item::Project { key, .. } => *key = k,
+            }
+        }
+        self.older_key -= n;
+        let added = page.len();
+        page.append(&mut self.items);
+        self.items = page;
+        self.hist_before = older.max(0);
+        self.loading_older = false;
+        added
+    }
+
+    /// A seeded or paged history event as a log item; None for what is not one.
+    fn item_from(&mut self, ev: AppEvent, key: u64) -> Option<Item> {
+        Some(match ev.t.as_str() {
+            "user" => Item::User { key, text: ev.text, attachments: ev.attachments, seq: ev.seq },
+            "assistant" if ev.parent_tool_use_id.is_empty() => Item::Assistant { key, blocks: ev.blocks, stats: None },
+            "compact" => Item::Compact {
+                key,
+                pre: ev.pre_tokens,
+                post: if ev.post_tokens != 0 { ev.post_tokens } else { ev.context_tokens },
+                trigger: if ev.trigger.is_empty() { "manual".into() } else { ev.trigger },
+            },
+            "loop" => Item::Loop { key, status: ev.loop_? },
+            "project" => Item::Project { key, info: ev.project? },
+            _ => return None,
+        })
     }
 
     pub fn apply(&mut self, ev: AppEvent, now_ms: i64) {
@@ -243,6 +382,11 @@ impl ChatState {
                     self.loop_status = ev.loop_;
                 }
                 self.set_board(ev.agents);
+                // Only a fresh attach says where older history starts; a
+                // reconnect's hello must not undo pages already loaded.
+                if self.items.is_empty() || self.hist_before == 0 {
+                    self.hist_before = ev.hist_before;
+                }
                 self.high_seq = ev.high_seq;
                 if self.high_seq == 0 || self.last_seq >= self.high_seq {
                     self.ready = true;
@@ -250,10 +394,8 @@ impl ChatState {
             }
             "agents" => self.set_board(ev.agents),
             "user" => {
-                self.items.push(Item::User {
-                    text: ev.text,
-                    attachments: ev.attachments.into_iter().map(|a| if a.name.is_empty() { a.id } else { a.name }).collect(),
-                });
+                let key = self.key();
+                self.items.push(Item::User { key, text: ev.text, attachments: ev.attachments, seq: ev.seq });
             }
             "delta" => {
                 // A subagent's tokens belong to its card, not the main answer.
@@ -261,15 +403,22 @@ impl ChatState {
                     self.streaming.push_str(&ev.text);
                 }
             }
+            "thinking" => {
+                if ev.parent_tool_use_id.is_empty() {
+                    self.thinking.push_str(&ev.text);
+                }
+            }
             "assistant" => {
                 if !ev.parent_tool_use_id.is_empty() {
                     return self.check_ready();
                 }
-                self.items.push(Item::Assistant { blocks: ev.blocks, duration_ms: None });
+                let key = self.key();
+                self.items.push(Item::Assistant { key, blocks: ev.blocks, stats: None });
                 if self.ready && ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
                 self.streaming.clear();
+                self.thinking.clear();
             }
             "permission" => self.add_pending(ev),
             "permission_resolved" => self.resolve_pending(&ev.request_id),
@@ -277,32 +426,57 @@ impl ChatState {
             "mode" if !ev.mode.is_empty() => self.mode = ev.mode,
             "queued" => self.add_queued(&ev.queue_id, ev.text),
             "unqueued" => self.remove_queued(&ev.queue_id),
-            "tool_result" => {
-                if !ev.tool_use_id.is_empty() {
-                    self.tool_results
-                        .insert(ev.tool_use_id, ToolResult { content: ev.content, is_error: ev.is_error });
+            "tool_result" => self.set_tool_result(&ev),
+            "project" => {
+                if let Some(info) = ev.project {
+                    let key = self.key();
+                    self.items.push(Item::Project { key, info });
                 }
             }
             "loop" => {
-                if let Some(l) = ev.loop_
-                    && l.state != "seam"
-                {
-                    self.loop_status = Some(l);
+                if let Some(l) = ev.loop_ {
+                    let key = self.key();
+                    // A seam is a lap recovered from a transcript: it marks the
+                    // log but never drives the bar.
+                    if l.state != "seam" {
+                        self.loop_status = Some(l.clone());
+                    }
+                    self.items.push(Item::Loop { key, status: l });
                 }
             }
             "compact" => {
+                // A replayed compaction is history; only a live one may move the
+                // meter, since hello already carries the true current size.
                 if self.ready && ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
+                }
+                let key = self.key();
+                if let Some(it) = self.item_from(ev, key) {
+                    self.items.push(it);
                 }
             }
             "result" => {
                 self.streaming.clear();
-                // Stamp the turn's last assistant message; a turn that ended
-                // with no reply (its user message is last) has nothing to stamp.
-                if ev.duration_ms > 0
-                    && let Some(Item::Assistant { duration_ms, .. }) = self.items.last_mut()
-                {
-                    *duration_ms = Some(ev.duration_ms as u64);
+                self.thinking.clear();
+                // Stamp the turn's last assistant message with what the turn
+                // took; stop at the user message that opened it (a turn with
+                // no reply has nothing to stamp).
+                let stats = TurnStats {
+                    duration_ms: (ev.duration_ms > 0).then_some(ev.duration_ms as u64),
+                    new_tokens: ev.new_tokens,
+                    cached_tokens: ev.cached_tokens,
+                    output_tokens: ev.output_tokens,
+                    cost_usd: ev.cost_usd,
+                };
+                for it in self.items.iter_mut().rev() {
+                    match it {
+                        Item::User { .. } => break,
+                        Item::Assistant { stats: s, .. } => {
+                            *s = Some(stats);
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
             }
             "state" => {
@@ -310,7 +484,10 @@ impl ChatState {
                     self.set_state(ev.state, now_ms);
                 }
             }
-            "error" => self.error = Some(if ev.message.is_empty() { "error".into() } else { ev.message }),
+            "error" => {
+                self.error = Some(if ev.message.is_empty() { "error".into() } else { ev.message });
+                self.error_seq += 1;
+            }
             _ => {}
         }
         self.check_ready();
@@ -369,34 +546,60 @@ impl ChatState {
         (l.state == "running" && l.max_iters > 0).then(|| format!("{} of {}", l.iteration, l.max_iters))
     }
 
+    /// A non-Claude model behind a proxy: the CLI prices its tokens at
+    /// Claude's rates, so a cost would be fiction and is not shown.
+    fn is_provider(&self) -> bool {
+        !self.model.is_empty() && model_family(&self.model).is_empty()
+    }
+
     /// The view model for this session.
     pub fn conversation(&self, now_ms: i64, versions: &HashMap<String, String>) -> Conversation {
         let running = self.running();
         let mut turns: Vec<Turn> = Vec::new();
         let mut edits: Vec<Vec<(String, Value)>> = Vec::new();
+        let mut stats: Vec<Option<TurnStats>> = Vec::new();
+        // Whether the last turn can still take assistant messages: a divider
+        // closes it, so what Claude says next is a turn of its own.
+        let mut open = false;
         for item in &self.items {
             match item {
-                Item::User { text, attachments } => {
+                Item::User { key, text, attachments, seq } => {
                     turns.push(Turn {
-                        user: Some(UserMessage { text: text.clone(), attachments: attachments.clone() }),
-                        blocks: Vec::new(),
-                        duration_ms: None,
+                        user: Some(UserMessage {
+                            text: text.clone(),
+                            attachments: attachments
+                                .iter()
+                                .map(|a| FileChip {
+                                    name: if a.name.is_empty() { a.id.clone() } else { a.name.clone() },
+                                    media_type: a.media_type.clone(),
+                                })
+                                .collect(),
+                        }),
+                        key: *key,
+                        seq: (*seq > 0).then_some(*seq),
+                        ..Default::default()
                     });
                     edits.push(Vec::new());
+                    stats.push(None);
+                    open = true;
                 }
-                Item::Assistant { blocks, duration_ms } => {
-                    if turns.is_empty() {
-                        turns.push(Turn { user: None, blocks: Vec::new(), duration_ms: None });
+                Item::Assistant { key, blocks, stats: st } => {
+                    if !open {
+                        turns.push(Turn { key: *key, ..Default::default() });
                         edits.push(Vec::new());
+                        stats.push(None);
+                        open = true;
                     }
                     let turn = turns.last_mut().unwrap();
                     let turn_edits = edits.last_mut().unwrap();
-                    if duration_ms.is_some() {
-                        turn.duration_ms = *duration_ms;
+                    if let Some(st) = st {
+                        turn.duration_ms = st.duration_ms;
+                        *stats.last_mut().unwrap() = Some(st.clone());
                     }
                     for b in blocks {
                         match b.kind.as_str() {
                             "text" if !b.text.trim().is_empty() => push_text(&mut turn.blocks, &b.text),
+                            "thinking" if !b.text.trim().is_empty() => turn.blocks.push(Block::Thinking(b.text.trim().to_string())),
                             "tool_use" => {
                                 let input = b.input.clone().unwrap_or(Value::Null);
                                 let step = self.step(&b.name, &input, &b.id);
@@ -412,18 +615,46 @@ impl ChatState {
                         }
                     }
                 }
+                Item::Compact { key, pre, post, trigger } => {
+                    turns.push(Turn {
+                        key: *key,
+                        divider: Some(Divider::Compact { pre: *pre, post: *post, auto: trigger == "auto" }),
+                        ..Default::default()
+                    });
+                    edits.push(Vec::new());
+                    stats.push(None);
+                    open = false;
+                }
+                Item::Loop { key, status } => {
+                    turns.push(Turn { key: *key, divider: Some(loop_divider(status)), ..Default::default() });
+                    edits.push(Vec::new());
+                    stats.push(None);
+                    open = false;
+                }
+                Item::Project { key, info } => {
+                    turns.push(Turn {
+                        key: *key,
+                        divider: Some(Divider::Project { name: info.name.clone(), path: info.path.clone() }),
+                        ..Default::default()
+                    });
+                    edits.push(Vec::new());
+                    stats.push(None);
+                    open = false;
+                }
             }
         }
         if !self.streaming.is_empty() {
-            if turns.is_empty() {
-                turns.push(Turn { user: None, blocks: Vec::new(), duration_ms: None });
+            if !open {
+                turns.push(Turn { key: self.next_key + 1, ..Default::default() });
                 edits.push(Vec::new());
+                stats.push(None);
             }
             push_text(&mut turns.last_mut().unwrap().blocks, &self.streaming);
         }
 
         let last = turns.len().saturating_sub(1);
-        for (i, (turn, turn_edits)) in turns.iter_mut().zip(edits).enumerate() {
+        let provider = self.is_provider();
+        for (i, ((turn, turn_edits), st)) in turns.iter_mut().zip(edits).zip(stats).enumerate() {
             let groups = turn.blocks.iter().filter(|b| matches!(b, Block::Steps { .. })).count();
             let in_flight = running && i == last;
             let n_blocks = turn.blocks.len();
@@ -442,12 +673,18 @@ impl ChatState {
             // fed from the turn's own Edit/Write inputs.
             if !in_flight {
                 turn.blocks.extend(file_diffs(&turn_edits).into_iter().map(Block::Diff));
+                if turn.divider.is_none() && !turn.blocks.is_empty() {
+                    turn.footer = footer(&turn.blocks, st.as_ref(), provider);
+                }
             }
         }
 
         let started = self.turn_started_ms;
         let elapsed = |now: i64| started.map(|s| (now - s).max(0) as u64).unwrap_or(0);
-        let live = running.then(|| LiveActivity { label: self.live_label(), elapsed_ms: elapsed(now_ms) });
+        let live = running.then(|| {
+            let (label, settled, done) = self.live_label();
+            LiveActivity { label, elapsed_ms: elapsed(now_ms), settled, done }
+        });
 
         let agents = self
             .agents
@@ -463,6 +700,7 @@ impl ChatState {
             })
             .collect();
 
+        let window = context_window(&self.model);
         Conversation {
             id: Some(self.id.as_str().into()),
             title: self.display_title(),
@@ -480,38 +718,82 @@ impl ChatState {
                     title: if p.title.is_empty() { format!("Claude wants to use {}", p.tool) } else { p.title.clone() },
                     tool: p.tool.clone(),
                     detail: p.detail.clone(),
+                    questions: p.questions.clone(),
                 })
                 .collect(),
             running,
             model_label: model_label(&self.model, versions),
             effort_label: effort_label(&self.effort),
-            context: (self.context_tokens > 0)
-                .then(|| (self.context_tokens as f32 / context_window(&self.model) as f32).clamp(0.0, 1.0)),
+            context: (self.context_tokens > 0).then(|| (self.context_tokens as f32 / window as f32).clamp(0.0, 1.0)),
+            context_tokens: self.context_tokens,
+            context_window: window,
+            thinking: (!self.thinking.trim().is_empty()).then(|| self.thinking.trim().to_string()),
+            more_history: self.hist_before > 0,
+            loading_older: self.loading_older,
+            loop_run: self.loop_run(),
+            error: self.error.clone().map(|e| (self.error_seq, e)),
+            cwd: self.cwd.clone(),
+            server: None,
         }
     }
 
-    /// The line under the reply while a turn runs: the call happening now.
-    fn live_label(&self) -> String {
+    /// The loop bar while a loop runs (web/src/lib/loop.ts loopProgress).
+    fn loop_run(&self) -> Option<LoopRun> {
+        let l = self.loop_status.as_ref().filter(|l| l.state == "running")?;
+        let clamp = |f: f64| f.clamp(0.0, 1.0);
+        let iters = if l.max_iters > 0 { clamp(l.iteration as f64 / l.max_iters as f64) } else { 0.0 };
+        let spend = if l.max_usd > 0.0 { clamp(l.spent_usd / l.max_usd) } else { 0.0 };
+        // Two turns is the least that can imply a rate.
+        let rate = if l.iteration >= 2 && l.spent_usd > 0.0 { l.spent_usd / l.iteration as f64 } else { 0.0 };
+        let ends_at = if rate > 0.0 && l.max_usd > 0.0 { (l.max_usd / rate).floor() as i64 } else { 0 };
+        let note = if ends_at > 0 && ends_at < l.max_iters {
+            format!("At this rate the budget stops this near #{ends_at}.")
+        } else if rate > 0.0 {
+            format!("The budget holds. This runs all {} iterations.", l.max_iters)
+        } else {
+            String::new()
+        };
+        Some(LoopRun {
+            iteration: l.iteration,
+            max_iters: l.max_iters,
+            spent_usd: l.spent_usd,
+            max_usd: l.max_usd,
+            frac: iters.max(spend) as f32,
+            spend_binds: spend > iters,
+            note,
+            waiting: self.state == "awaiting_permission",
+        })
+    }
+
+    /// The line under the reply while a turn runs: the most recent call of the
+    /// running turn, whether or not it has come back (a Read answers in a
+    /// blink, and naming it only while unanswered left the line on "Thinking"
+    /// for the whole turn), whether it has, and how many came before.
+    fn live_label(&self) -> (String, bool, usize) {
         if self.state == "awaiting_permission" {
-            return "Waiting for your approval".into();
+            return ("Waiting for your approval".into(), false, 0);
         }
-        // The most recent tool call of the running turn, if it has not answered.
+        let mut calls: Vec<&AppBlock> = Vec::new();
         for it in self.items.iter().rev() {
             match it {
                 Item::User { .. } => break,
                 Item::Assistant { blocks, .. } => {
-                    if let Some(b) = blocks.iter().rev().find(|b| b.kind == "tool_use") {
-                        if !self.tool_results.contains_key(&b.id) {
-                            let input = b.input.clone().unwrap_or(Value::Null);
-                            let s = describe(&b.name, &input);
-                            return format!("{} {}", s.doing, s.target).trim().to_string();
-                        }
-                        break;
+                    for b in blocks.iter().rev().filter(|b| b.kind == "tool_use") {
+                        calls.push(b);
                     }
                 }
+                _ => {}
             }
         }
-        if self.streaming.is_empty() { "Thinking".into() } else { "Writing".into() }
+        if let Some(b) = calls.first() {
+            let settled = self.tool_results.contains_key(&b.id);
+            let done = if settled { calls.len() } else { calls.len() - 1 };
+            let input = b.input.clone().unwrap_or(Value::Null);
+            let s = describe(&b.name, &input);
+            let doing = if settled { s.verb } else { s.doing };
+            return (format!("{doing} {}", s.target).trim().to_string(), settled, done);
+        }
+        (if self.streaming.is_empty() { "Thinking" } else { "Writing" }.into(), false, 0)
     }
 
     fn step(&self, name: &str, input: &Value, id: &str) -> Step {
@@ -523,18 +805,248 @@ impl ChatState {
             (StepKind::Edit, _) => d.note,
             (StepKind::Check, Some(_)) => Some("passed".to_string()),
             (StepKind::Read, Some(r)) if name == "Read" => {
-                let n = r.content.lines().count();
+                let n = strip_line_numbers(&r.content).lines().count();
                 Some(if n == 1 { "1 line".into() } else { format!("{n} lines") })
             }
             _ => d.note,
         };
+        let path = ["file_path", "notebook_path", "path"].iter().map(|k| s(input, k)).find(|p| !p.is_empty()).unwrap_or_default();
         Step {
             kind: d.kind,
             verb: d.verb.into(),
             target: d.target,
             note,
             ok: if matches!(d.kind, StepKind::Edit | StepKind::Check) { ok } else { ok.filter(|ok| !ok) },
+            tool: name.to_string(),
+            body: step_body(name, input),
+            output: result.map(|r| {
+                let text = strip_line_numbers(r.content.trim_end_matches('\n'));
+                StepOutput {
+                    image: (!r.is_error).then(|| image_result_path(&text, &path)).flatten(),
+                    text,
+                    is_error: r.is_error,
+                    truncated: r.truncated,
+                }
+            }),
         }
+    }
+}
+
+/// A loop snapshot as its mark in the log (the web's LoopCard): iteration 0
+/// is the start, a running loop past that is another lap, anything else the end.
+fn loop_divider(l: &LoopStatus) -> Divider {
+    if l.state == "seam" || (l.state == "running" && l.iteration > 0) {
+        return Divider::LoopLap(l.iteration);
+    }
+    if l.state == "running" {
+        let promise = if l.promise.is_empty() { String::new() } else { format!(", or \"{}\"", l.promise) };
+        return Divider::LoopStarted {
+            prompt: l.prompt.clone(),
+            facts: format!("stops after {} iterations, {}{promise}", l.max_iters, usd(l.max_usd)),
+        };
+    }
+    let title = match l.state.as_str() {
+        "done" => "Finished",
+        "exhausted" => "Reached a limit",
+        "failed" => "Stopped on an error",
+        "stopped" => "Stopped",
+        _ => "Running",
+    };
+    Divider::LoopEnded {
+        title: title.into(),
+        ran: format!("{} of {} \u{b7} {}", l.iteration, l.max_iters, usd(l.spent_usd)),
+        reason: l.reason.clone(),
+    }
+}
+
+/// Money as the rest of the chrome shows data: exact, never prettier than true.
+pub fn usd(n: f64) -> String {
+    if n > 0.0 && n < 0.01 { "<$0.01".into() } else { format!("${n:.2}") }
+}
+
+/// The footer under a finished reply (the web's TurnFooter): its numbers, and
+/// the reply itself for Copy.
+fn footer(blocks: &[Block], st: Option<&TurnStats>, provider: bool) -> Option<TurnFooter> {
+    // The answer is the prose after the last tool call, which is what is on
+    // screen when you reach for Copy; a turn that ended on tool activity falls
+    // back to everything it said, never what it ran.
+    let last_tool = blocks.iter().rposition(|b| matches!(b, Block::Steps { .. }));
+    let text_of = |bs: &[Block]| {
+        bs.iter()
+            .filter_map(|b| if let Block::Text(t) = b { Some(t.trim()) } else { None })
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    let answer = text_of(last_tool.map(|i| &blocks[i + 1..]).unwrap_or(blocks));
+    let reply = if answer.is_empty() { text_of(blocks) } else { answer };
+    let mut f = TurnFooter { reply, ..Default::default() };
+    if let Some(st) = st {
+        let parts = [
+            st.duration_ms.map(format_duration).unwrap_or_default(),
+            if st.new_tokens > 0 { format!("{} new", format_tokens(st.new_tokens)) } else { String::new() },
+            if st.cached_tokens > 0 { format!("{} cached", format_tokens(st.cached_tokens)) } else { String::new() },
+            if st.cost_usd > 0.0 && !provider { format_cost(st.cost_usd) } else { String::new() },
+        ];
+        f.meta = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        f.new_tokens = st.new_tokens;
+        f.cached_tokens = st.cached_tokens;
+        f.output_tokens = st.output_tokens;
+    }
+    (!f.meta.is_empty() || !f.reply.is_empty()).then_some(f)
+}
+
+/// The web's formatDuration: "1.4s", "12s", "6m 43s".
+pub fn format_duration(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let total = ms as f64 / 1000.0;
+    if total < 10.0 {
+        return format!("{total:.1}s");
+    }
+    if total < 60.0 {
+        return format!("{}s", total.round() as u64);
+    }
+    let m = (total / 60.0).floor() as u64;
+    let s = (total % 60.0).round() as u64;
+    if s > 0 { format!("{m}m {s}s") } else { format!("{m}m") }
+}
+
+/// The web's formatTokens (lib/format.ts): 940, 3.2k, 14k, 1.4M.
+pub fn format_tokens(n: i64) -> String {
+    if n <= 0 {
+        return String::new();
+    }
+    if n < 1000 {
+        return n.to_string();
+    }
+    if n < 1_000_000 {
+        let k = n as f64 / 1000.0;
+        return if n < 10_000 { format!("{k:.1}k") } else { format!("{k:.0}k") };
+    }
+    format!("{:.1}M", n as f64 / 1_000_000.0)
+}
+
+/// The context meter's tokens (lib/context.ts): 512, 27.9k, 432k, 1.0M.
+pub fn format_context(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 100_000 {
+        format!("{}k", (n as f64 / 1000.0).round() as i64)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.max(0).to_string()
+    }
+}
+
+/// The web's formatCost: three decimals under a cent.
+pub fn format_cost(usd: f64) -> String {
+    if usd <= 0.0 {
+        String::new()
+    } else if usd < 0.01 {
+        format!("${usd:.3}")
+    } else {
+        format!("${usd:.2}")
+    }
+}
+
+/// The Read tool prefixes every line with `   12→`; shown as output, the
+/// numbers read as content.
+fn strip_line_numbers(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() < 2 {
+        return text.to_string();
+    }
+    let num = |l: &str| {
+        let t = l.trim_start();
+        let digits = t.chars().take_while(char::is_ascii_digit).count();
+        (digits > 0 && t[digits..].starts_with('\u{2192}')).then(|| &t[digits + '\u{2192}'.len_utf8()..])
+    };
+    let marked = lines.iter().filter(|l| num(l).is_some()).count();
+    if (marked as f64) < lines.len() as f64 * 0.8 {
+        return text.to_string();
+    }
+    lines.iter().map(|l| num(l).unwrap_or(l)).collect::<Vec<_>>().join("\n")
+}
+
+/// The marker the server leaves where a tool's picture was (it mirrors
+/// claude.ImageResultMarker).
+pub const IMAGE_RESULT_MARKER: &str = "[image]";
+
+/// The picture a tool result stands for: the marker says there was one and the
+/// tool's own input says which file. Only extensions the file route serves.
+pub fn image_result_path(content: &str, path: &str) -> Option<String> {
+    (is_servable_image(path) && content.contains(IMAGE_RESULT_MARKER)).then(|| path.to_string())
+}
+
+/// Mirrors imageTypes in internal/server/sessionfile.go.
+pub fn is_servable_image(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico")
+}
+
+/// What an opened step shows of the request, per tool (the web's ToolBody).
+fn step_body(name: &str, i: &Value) -> StepBody {
+    let field = |label: &str, key: &str| {
+        let v = match i.get(key) {
+            Some(Value::String(v)) => v.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        (!v.is_empty()).then(|| (label.to_string(), v))
+    };
+    let fields = |fs: Vec<Option<(String, String)>>, quote: String| StepBody::Fields { fields: fs.into_iter().flatten().collect(), quote };
+    match name {
+        "Edit" => StepBody::Diff { path: s(i, "file_path"), lines: line_diff(&s(i, "old_string"), &s(i, "new_string")) },
+        "MultiEdit" => StepBody::Diff {
+            path: s(i, "file_path"),
+            lines: i
+                .get("edits")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .flat_map(|e| line_diff(&s(e, "old_string"), &s(e, "new_string")))
+                .collect(),
+        },
+        "Write" => StepBody::Code { path: s(i, "file_path"), text: s(i, "content") },
+        "Bash" => StepBody::Command { description: s(i, "description"), command: s(i, "command") },
+        "Read" => {
+            let range = i.get("offset").and_then(Value::as_i64).map(|off| match i.get("limit").and_then(Value::as_i64) {
+                Some(lim) => format!("lines {off}\u{2013}{}", off + lim),
+                None => format!("lines {off}\u{2013}end"),
+            });
+            fields(vec![field("Path", "file_path"), range.map(|r| ("Range".to_string(), r))], String::new())
+        }
+        "Grep" => fields(vec![field("Pattern", "pattern"), field("Path", "path"), field("Glob", "glob"), field("Mode", "output_mode")], String::new()),
+        "Glob" => fields(vec![field("Pattern", "pattern"), field("Path", "path")], String::new()),
+        "TodoWrite" => StepBody::Todos(
+            i.get("todos")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|t| Todo { text: s(t, "content"), status: s(t, "status") })
+                .collect(),
+        ),
+        "WebFetch" => fields(vec![field("URL", "url")], s(i, "prompt")),
+        "WebSearch" => fields(vec![field("Query", "query")], String::new()),
+        "Agent" | "Task" => fields(vec![field("Agent", "subagent_type"), field("Task", "description")], s(i, "prompt")),
+        "Skill" => fields(vec![field("Skill", "skill"), field("Args", "args")], String::new()),
+        "ToolSearch" => fields(vec![field("Query", "query"), field("Max", "max_results")], String::new()),
+        "ExitPlanMode" => fields(vec![], s(i, "plan")),
+        "AskUserQuestion" => {
+            let qs = questions_of(Some(i));
+            let rows = qs
+                .iter()
+                .map(|q| {
+                    let opts = q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" \u{b7} ");
+                    Some((if q.header.is_empty() { "Question".to_string() } else { q.header.clone() }, format!("{}  {opts}", q.question)))
+                })
+                .collect();
+            fields(rows, String::new())
+        }
+        _ => StepBody::Json(serde_json::to_string_pretty(i).unwrap_or_default()),
     }
 }
 
@@ -672,7 +1184,9 @@ fn file_diffs(edits: &[(String, Value)]) -> Vec<FileDiff> {
     out
 }
 
-const MAX_DIFF_LINES: usize = 400;
+/// Lines a file card keeps: enough for the whole change in the file sheet, a
+/// bound so a generated file cannot cost unbounded memory.
+const MAX_DIFF_LINES: usize = 5000;
 
 /// A line diff by longest common subsequence; above a size where that gets
 /// expensive it degrades to "all removed, then all added", which is still true.

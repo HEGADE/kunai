@@ -59,20 +59,118 @@ pub struct Conversation {
     pub effort_label: Option<String>,
     /// 0.0..=1.0 of the context window in use.
     pub context: Option<f32>,
+    /// Tokens in the context window and the window itself, for the meter's
+    /// "27.9k / 1.0M" (0 until the first turn reports usage).
+    pub context_tokens: i64,
+    pub context_window: i64,
+    /// What the model is thinking right now, streamed (shown until the reply
+    /// lands, as the web does).
+    pub thinking: Option<String>,
+    /// Older turns are on disk above what is loaded; scrolling to the top pages
+    /// them in.
+    pub more_history: bool,
+    pub loading_older: bool,
+    /// The session's self-prompting run while it runs (the loop bar).
+    pub loop_run: Option<LoopRun>,
+    /// The newest error the server sent, numbered so a view can tell a new one
+    /// from the one it already showed.
+    pub error: Option<(u64, String)>,
+    /// The folder the session runs in, for the empty state.
+    pub cwd: String,
+    /// The server this session lives on (its origin), for the requests a view
+    /// makes beside the socket: images, checkpoints, reverts.
+    pub server: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+/// A loop while it runs: the web's LoopBar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoopRun {
+    pub iteration: i64,
+    pub max_iters: i64,
+    pub spent_usd: f64,
+    pub max_usd: f64,
+    /// 0..1 toward whichever limit ends it first.
+    pub frac: f32,
+    /// Which limit binds: true for spend, false for iterations.
+    pub spend_binds: bool,
+    /// The forecast line, or empty when it is too early to say.
+    pub note: String,
+    /// Stopped on a permission ask: it carries on once answered.
+    pub waiting: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Turn {
     pub user: Option<UserMessage>,
     /// The agent's reply in order: prose, groups of tool steps, file diffs.
     pub blocks: Vec<Block>,
     pub duration_ms: Option<u64>,
+    /// A stable identity for the turn, so state a reader set on it (an opened
+    /// step) survives older turns being paged in above it.
+    pub key: u64,
+    /// A boundary between turns rather than a message: a compaction, a loop
+    /// starting, going round or ending, a project joining.
+    pub divider: Option<Divider>,
+    /// The turn's numbers and actions, once it has finished.
+    pub footer: Option<TurnFooter>,
+    /// The user message's sequence number, which keys its pre-turn checkpoint.
+    pub seq: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum Divider {
+    /// The conversation above was summarised: (pre, post) tokens, and whether
+    /// it was automatic.
+    Compact { pre: i64, post: i64, auto: bool },
+    /// One more lap of a loop: a hairline with its number.
+    LoopLap(i64),
+    /// A loop starting: its task and limits.
+    LoopStarted { prompt: String, facts: String },
+    /// A loop ending: how, and what it ran.
+    LoopEnded { title: String, ran: String, reason: String },
+    /// A codebase joining the session.
+    Project { name: String, path: String },
+}
+
+/// What the web's TurnFooter shows under a finished reply.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub struct TurnFooter {
+    /// "12s · 3.2k new · 140k cached · $0.04", already joined.
+    pub meta: String,
+    pub new_tokens: i64,
+    pub cached_tokens: i64,
+    pub output_tokens: i64,
+    /// The reply as markdown, for Copy; empty when the turn said nothing.
+    pub reply: String,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct UserMessage {
     pub text: String,
-    pub attachments: Vec<String>,
+    pub attachments: Vec<FileChip>,
+}
+
+/// A file that rode along with a message. Metadata only: the bytes went to
+/// the model and are never served back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FileChip {
+    pub name: String,
+    pub media_type: String,
+}
+
+impl FileChip {
+    pub fn is_image(&self) -> bool {
+        self.media_type.starts_with("image/")
+    }
+
+    /// A short kind badge, the real extension before the media subtype:
+    /// "shot.png" -> PNG, "application/pdf" -> PDF.
+    pub fn kind(&self) -> String {
+        let sub = self.media_type.split('/').nth(1).unwrap_or("").split('+').next().unwrap_or("");
+        let ext = self.name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+        let k = if ext.is_empty() { sub } else { ext };
+        k.to_uppercase().chars().take(4).collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,9 +180,11 @@ pub enum Block {
     /// A run of tool calls, shown folded as "Worked for 1m 42s · 4 steps".
     Steps { summary: String, steps: Vec<Step> },
     Diff(FileDiff),
+    /// The model's visible reasoning, in mono.
+    Thinking(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Step {
     pub kind: StepKind,
     /// "Read", "Ran", "Edited", "Tested".
@@ -94,18 +194,62 @@ pub struct Step {
     /// Right-hand note: "52 lines", "+71 −20", "passed".
     pub note: Option<String>,
     pub ok: Option<bool>,
+    /// The tool's name ("Bash").
+    pub tool: String,
+    /// What the call asked for, shown when the step is opened.
+    pub body: StepBody,
+    /// What came back, once it has.
+    pub output: Option<StepOutput>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The request half of an opened step, per tool (the web's ToolBody).
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub enum StepBody {
+    #[default]
+    None,
+    /// A shell call: its description and the whole command.
+    Command { description: String, command: String },
+    /// Edit and MultiEdit: the change as a line diff.
+    Diff { path: String, lines: Vec<DiffLine> },
+    /// Write: the content written.
+    Code { path: String, text: String },
+    /// Read, Grep, Glob and the like: labelled fields, and a quoted prompt.
+    Fields { fields: Vec<(String, String)>, quote: String },
+    /// TodoWrite: the checklist.
+    Todos(Vec<Todo>),
+    /// Anything else: the input as JSON.
+    Json(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Todo {
+    pub text: String,
+    /// "pending", "in_progress" or "completed".
+    pub status: String,
+}
+
+/// A tool's output (the web's ResultView). Capped at 24 KB by the server.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub struct StepOutput {
+    pub text: String,
+    pub is_error: bool,
+    pub truncated: bool,
+    /// The tool returned a picture: the file it read, served by the session's
+    /// file route.
+    pub image: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StepKind {
     Read,
     Run,
     Edit,
     Check,
+    #[default]
     Other,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileDiff {
     pub path: String,
     pub added: u32,
@@ -113,14 +257,14 @@ pub struct FileDiff {
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct DiffLine {
     pub kind: DiffKind,
     pub number: Option<u32>,
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DiffKind {
     Context,
     Added,
@@ -131,6 +275,11 @@ pub enum DiffKind {
 pub struct LiveActivity {
     pub label: String,
     pub elapsed_ms: u64,
+    /// The named call has already come back: the line reads as "did this, now
+    /// thinking about it" rather than as a call in flight.
+    pub settled: bool,
+    /// Calls this turn that have finished, as a number rather than a column.
+    pub done: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +308,22 @@ pub struct PermissionAsk {
     pub detail: Option<String>,
     /// AskUserQuestion: the answer is a choice, not an allow/deny.
     pub question: bool,
+    /// The questions an AskUserQuestion asks, one step each.
+    pub questions: Vec<Question>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    pub multi: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
 }
 
 /// The reference screen's conversation (the approved Calm mockup), so either
@@ -170,7 +335,44 @@ pub fn fixture() -> Conversation {
         target: target.into(),
         note: Some(note.into()),
         ok,
+        ..Default::default()
     };
+    let out = |text: &str| Some(StepOutput { text: text.into(), ..Default::default() });
+    let ring_diff = vec![
+        DiffLine { kind: DiffKind::Removed, number: Some(36), text: "\t\tcopy(r.buf, r.buf[1:])".into() },
+        DiffLine { kind: DiffKind::Removed, number: Some(37), text: "\t\tr.buf[len(r.buf)-1] = ev".into() },
+        DiffLine { kind: DiffKind::Added, number: Some(36), text: "\t\tr.buf[r.head] = ev".into() },
+        DiffLine { kind: DiffKind::Added, number: Some(37), text: "\t\tr.head = (r.head + 1) % len(r.buf)".into() },
+    ];
+    let steps = vec![
+        Step {
+            tool: "Read".into(),
+            body: StepBody::Fields { fields: vec![("Path".into(), "internal/session/ring.go".into())], quote: String::new() },
+            output: out("package session\n\n// ring keeps the newest events of a session.\ntype ring struct {\n\tbuf  []AppEvent\n\thead int\n}"),
+            ..step(StepKind::Read, "Read", "internal/session/ring.go", "52 lines", None)
+        },
+        Step {
+            tool: "Bash".into(),
+            body: StepBody::Command {
+                description: "Benchmark adding to a full ring".into(),
+                command: "go test -bench RingAdd ./internal/session".into(),
+            },
+            output: out("goos: linux\ngoarch: amd64\nBenchmarkRingAdd-8   \t    2448\t    490112 ns/op\nPASS\nok  \tkunai/internal/session\t1.402s"),
+            ..step(StepKind::Run, "Ran", "go test -bench RingAdd ./internal/session", "0.49 ms per add", None)
+        },
+        Step {
+            tool: "Edit".into(),
+            body: StepBody::Diff { path: "internal/session/ring.go".into(), lines: ring_diff.clone() },
+            output: out("The file internal/session/ring.go has been updated."),
+            ..step(StepKind::Edit, "Edited", "internal/session/ring.go", "+71 \u{2212}20", Some(true))
+        },
+        Step {
+            tool: "Bash".into(),
+            body: StepBody::Command { description: String::new(), command: "go test ./internal/session".into() },
+            output: out("ok  \tkunai/internal/session\t0.214s"),
+            ..step(StepKind::Check, "Tested", "go test ./internal/session", "passed", Some(true))
+        },
+    ];
     Conversation {
         id: Some("fixture".into()),
         title: "Ring buffer stops copying".into(),
@@ -179,43 +381,29 @@ pub fn fixture() -> Conversation {
         model_label: "Opus 5.5".into(),
         effort_label: Some("High".into()),
         context: Some(0.62),
+        context_tokens: 620_000,
+        context_window: 1_000_000,
         turns: vec![Turn {
             user: Some(UserMessage {
                 text: "The session ring preallocates 8000 slots and shifts the whole slice on every add once it's full. Make it grow lazily and go circular.".into(),
                 attachments: vec![],
             }),
             blocks: vec![
-                Block::Steps {
-                    summary: "Worked for 1m 42s".into(),
-                    steps: vec![
-                        step(StepKind::Read, "Read", "internal/session/ring.go", "52 lines", None),
-                        step(StepKind::Run, "Ran", "go test -bench RingAdd ./internal/session", "0.49 ms per add", None),
-                        step(StepKind::Edit, "Edited", "internal/session/ring.go", "+71 −20", Some(true)),
-                        step(StepKind::Check, "Tested", "go test ./internal/session", "passed", Some(true)),
-                    ],
-                },
+                Block::Steps { summary: "Worked for 1m 42s".into(), steps },
                 Block::Text("Each `AppEvent` is 744 bytes, so an empty session reserved 5.7 MB before it held anything, and a full one moved all of it on every new event.\n\nThe ring now keeps a head index and grows as events arrive. Adding to a full ring takes **78 ns instead of 0.49 ms**, and an idle session costs about 48 KB.".into()),
-                Block::Diff(FileDiff {
-                    path: "internal/session/ring.go".into(),
-                    added: 71,
-                    removed: 20,
-                    lines: vec![
-                        DiffLine { kind: DiffKind::Removed, number: Some(36), text: "\t\tcopy(r.buf, r.buf[1:])".into() },
-                        DiffLine { kind: DiffKind::Removed, number: Some(37), text: "\t\tr.buf[len(r.buf)-1] = ev".into() },
-                        DiffLine { kind: DiffKind::Added, number: Some(36), text: "\t\tr.buf[r.head] = ev".into() },
-                        DiffLine { kind: DiffKind::Added, number: Some(37), text: "\t\tr.head = (r.head + 1) % len(r.buf)".into() },
-                    ],
-                }),
+                Block::Diff(FileDiff { path: "internal/session/ring.go".into(), added: 71, removed: 20, lines: ring_diff }),
             ],
-            duration_ms: None,
+            key: 1,
+            seq: Some(1),
+            ..Default::default()
         }],
-        live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000 }),
+        live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4 }),
         agents: vec![
             AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true },
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: true },
         ],
         queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into() }],
-        pending: vec![],
+        ..Default::default()
     }
 }
 
