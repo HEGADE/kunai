@@ -2,17 +2,133 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hegade/kunai/internal/preview"
 	"github.com/hegade/kunai/internal/tailnode"
 )
+
+// fakeNode stands in for a real one, so turning the switch on in a test does
+// not join a real tailnet.
+type fakeNode struct {
+	started, closed atomic.Bool
+	served          chan struct{}
+}
+
+func (f *fakeNode) Start(context.Context) error { f.started.Store(true); return nil }
+func (f *fakeNode) Adopt(string)                {}
+func (f *fakeNode) Serve(ctx context.Context, h http.Handler) {
+	close(f.served)
+	<-ctx.Done()
+}
+func (f *fakeNode) Status() tailnode.Status {
+	return tailnode.Status{Enabled: true, Hostname: "kunai-test", State: tailnode.NeedsLogin, AuthURL: "https://login.example/a/1"}
+}
+func (f *fakeNode) Close() error { f.closed.Store(true); return nil }
+
+func flip(t *testing.T, s *Server, on bool) tailnode.Status {
+	t.Helper()
+	body := `{"enabled":false}`
+	if on {
+		body = `{"enabled":true}`
+	}
+	w := httptest.NewRecorder()
+	s.handleSetTailnetNode(w, httptest.NewRequest("POST", "/api/tailnet-node", strings.NewReader(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("switch answered %d: %s", w.Code, w.Body.String())
+	}
+	var st tailnode.Status
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// The panel used to tell you to edit a service file. Now the switch starts the
+// node at once, with no restart, serves the app on it, remembers the choice
+// for the next start, and turning it off stops it.
+func TestTheSwitchStartsAndStopsTheNodeWithoutARestart(t *testing.T) {
+	dir := t.TempDir()
+	fake := &fakeNode{served: make(chan struct{})}
+	was := newLateNode
+	newLateNode = func(string, string) lateNode { return fake }
+	defer func() { newLateNode = was }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &Server{cfg: Config{DataDir: dir}, baseCtx: ctx}
+
+	st := flip(t, s, true)
+	if !fake.started.Load() {
+		t.Fatal("the switch did not start a node")
+	}
+	select {
+	case <-fake.served:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the node was started but the app was never served on it")
+	}
+	if !st.Enabled || st.AuthURL == "" {
+		t.Errorf("status = %+v, want it on and offering the sign-in link", st)
+	}
+	if !tailnode.Wanted(dir) {
+		t.Error("the choice was not remembered for the next start")
+	}
+
+	// Pressing it twice must not start a second node on the same identity.
+	fake2 := &fakeNode{served: make(chan struct{})}
+	newLateNode = func(string, string) lateNode { return fake2 }
+	flip(t, s, true)
+	if fake2.started.Load() {
+		t.Error("a second press started a second node")
+	}
+
+	st = flip(t, s, false)
+	if !fake.closed.Load() || st.Enabled {
+		t.Errorf("off: closed=%v status=%+v, want the node stopped and reported off", fake.closed.Load(), st)
+	}
+	if tailnode.Wanted(dir) {
+		t.Error("turned off, yet the next start would bring it back")
+	}
+}
+
+// Turning off the node kunai BOOTED with stops it, but push and previews still
+// name its address until a restart, so the card has to say one is needed.
+func TestTurningOffTheBootNodeAsksForARestart(t *testing.T) {
+	s := &Server{cfg: Config{DataDir: t.TempDir()}, node: tailnode.New(t.TempDir(), "kunai-test")}
+	st := flip(t, s, false)
+	if st.Enabled || !st.RestartNeeded {
+		t.Errorf("status = %+v, want off with a restart needed to finish", st)
+	}
+}
+
+// The restart button exits for the service manager to bring kunai back, the
+// same way self-update does, and answers before it goes.
+func TestRestartAnswersThenExits(t *testing.T) {
+	exited := make(chan struct{})
+	was := exitForRestart
+	exitForRestart = func() { close(exited) }
+	defer func() { exitForRestart = was }()
+
+	w := httptest.NewRecorder()
+	(&Server{}).handleRestart(w, httptest.NewRequest("POST", "/api/restart", nil))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("answered %d, want 202 before exiting", w.Code)
+	}
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("never exited")
+	}
+}
 
 // A node install binds loopback for its main listener, and the loopback guard
 // refuses anything not addressed to a loopback name. Serving the node with that

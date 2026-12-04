@@ -29,6 +29,7 @@ package tailnode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -74,6 +75,13 @@ type Status struct {
 	// After it the link stops working with no other symptom, so it is shown.
 	KeyExpiry *time.Time `json:"key_expiry,omitempty"`
 	Error     string     `json:"error,omitempty"`
+	// RestartNeeded says one more restart finishes the job: the node is serving
+	// but kunai started before it had an address, or it was turned off while
+	// kunai was using its address.
+	RestartNeeded bool `json:"restart_needed,omitempty"`
+	// RunningSessions is how many sessions a restart would close, filled in by
+	// the server so the button can say what it costs before it is pressed.
+	RunningSessions int `json:"running_sessions,omitempty"`
 }
 
 // Node is kunai's own device on the tailnet.
@@ -81,6 +89,12 @@ type Node struct {
 	ts       *tsnet.Server
 	dir      string
 	hostname string
+
+	// life ends when the node is closed, which is what stops Serve retrying and
+	// watch polling for a node somebody turned off.
+	life    context.Context
+	end     context.CancelFunc
+	started bool
 
 	mu       sync.Mutex
 	state    State
@@ -100,7 +114,8 @@ const urlFile = "kunai-url"
 // New prepares a node that keeps its identity under dir. It does not touch the
 // network until Start.
 func New(dir, hostname string) *Node {
-	n := &Node{dir: dir, hostname: hostname, state: Starting}
+	life, end := context.WithCancel(context.Background())
+	n := &Node{dir: dir, hostname: hostname, state: Starting, life: life, end: end}
 	n.ts = &tsnet.Server{
 		Dir:      dir,
 		Hostname: hostname,
@@ -130,8 +145,18 @@ func (n *Node) Start(ctx context.Context) error {
 	if err := n.ts.Start(); err != nil {
 		return fmt.Errorf("tailnet node: %w", err)
 	}
-	go n.watch(ctx)
+	n.mu.Lock()
+	n.started = true
+	n.mu.Unlock()
+	go n.watch(n.bound(ctx))
 	return nil
+}
+
+// bound is ctx, ended early if the node is closed.
+func (n *Node) bound(ctx context.Context) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	context.AfterFunc(n.life, cancel)
+	return ctx
 }
 
 // KnownURL is the address the node had last time it ran, if it ever got one.
@@ -163,6 +188,7 @@ func (n *Node) Listen(addr string) (net.Listener, error) {
 // Serve puts h on the node at 443 with the tailnet's certificate, retrying
 // until it works or ctx ends. It blocks, so callers run it in a goroutine.
 func (n *Node) Serve(ctx context.Context, h http.Handler) {
+	ctx = n.bound(ctx)
 	for ctx.Err() == nil {
 		ln, err := n.ts.ListenTLS("tcp", ":443")
 		if err != nil {
@@ -223,11 +249,65 @@ func (n *Node) Status() Status {
 		Adopted:   n.url != "" && n.url == n.adopted,
 		KeyExpiry: n.expiry,
 		Error:     n.err,
+		// Serving at an address kunai is not using yet: push, previews and the
+		// handoff link still name the old one until a restart adopts this.
+		RestartNeeded: n.serving && n.url != "" && n.url != n.adopted,
 	}
 }
 
-// Close takes the node off the tailnet.
-func (n *Node) Close() error { return n.ts.Close() }
+// The on/off switch, remembered in kunai's data dir rather than in the
+// service file, so it is a button in Settings and survives every update. The
+// -tsnet flag still works and wins: a service file that asks for the node gets
+// it whatever the switch says.
+const prefFile = "tsnet.json"
+
+// Wanted reports whether the switch is on.
+func Wanted(dataDir string) bool {
+	b, err := os.ReadFile(filepath.Join(dataDir, prefFile))
+	if err != nil {
+		return false
+	}
+	var p struct {
+		Enabled bool `json:"enabled"`
+	}
+	return json.Unmarshal(b, &p) == nil && p.Enabled
+}
+
+// SetWanted records the switch, atomically, so a crash mid-write cannot leave
+// a file that reads as neither.
+func SetWanted(dataDir string, on bool) error {
+	b, _ := json.Marshal(map[string]bool{"enabled": on})
+	tmp := filepath.Join(dataDir, prefFile+".tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dataDir, prefFile))
+}
+
+// DefaultHostname is the device name for this machine and channel.
+func DefaultHostname(channel string) string {
+	host, _ := os.Hostname()
+	return Hostname(host, channel)
+}
+
+// Dir is where a node keeps its identity under kunai's data dir.
+func Dir(dataDir string) string { return filepath.Join(dataDir, "tsnet") }
+
+// Close takes the node off the tailnet. Its identity stays on disk, so turning
+// it back on later needs no second sign-in. Safe to call more than once, and
+// before Start (tsnet's own Close is not).
+func (n *Node) Close() error {
+	n.end()
+	n.mu.Lock()
+	started := n.started
+	n.started = false
+	n.serving = false
+	n.mu.Unlock()
+	if !started {
+		return nil
+	}
+	return n.ts.Close()
+}
 
 func (n *Node) fail(why string) {
 	n.mu.Lock()

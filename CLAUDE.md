@@ -1500,6 +1500,28 @@ Behavioral invariants that were bugs before (do not regress):
   another server. Settings > Network shows the sign-in link, the address, the
   key expiry (a lapsed key kills the phone's link silently), and whether a
   restart is needed to adopt the address.
+  **It is a switch, not a flag.** It shipped as `-tsnet` only, so the panel told
+  you to edit a service file: a setting that sends you to a terminal is not a
+  setting. `tailnode.Wanted`/`SetWanted` keep the choice in `<dataDir>/tsnet.json`
+  (so it survives every update; the flag still works and wins), and Turn on
+  starts a node AT ONCE with no restart. That runtime node is held apart from
+  `s.node` (`nodeState.late`), because previews, the funnel refusal and
+  `PublicURL` were all wired around the node kunai BOOTED with; swapping it
+  under them would leave preview links naming the node while forwards opened on
+  the host. So a late node serves the app and nothing else until the next start
+  adopts it, and the card says so with a **Restart kunai** button
+  (`POST /api/restart`) that names how many running sessions it would close.
+  The restart is the same exit self-update already relies on: launchd
+  `KeepAlive` and systemd `Restart=always` bring kunai straight back, so a
+  service manager that would not restart it would already have broken every
+  update. Turning off stops the node and keeps its identity, so turning it back
+  on needs no second sign-in; turning off the BOOT node also asks for that
+  restart, since everything else is still routed through it. `Node.Close` is
+  safe before `Start` and twice (tsnet's own is neither), and a closed node's
+  `Serve` and status poll end with it rather than retrying forever. Proven in a
+  real browser under a stand-in restart loop: on, off, on again, boot from the
+  saved switch, off, Restart, and the page reconnecting by itself, all without
+  signing a device in.
 - **The network listener is locked** (`internal/lanauth` for the rules,
   `internal/server/lanauth.go` for the wire, `lanauthadmin.go` for managing it).
   kunai is open source, so the whole scheme is public to an attacker; nothing here

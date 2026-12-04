@@ -115,6 +115,31 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+// exitForRestart is how kunai restarts itself: exit, and let the service
+// manager bring it back (KeepAlive on macOS, Restart=always on Linux, both
+// written by install.sh). A variable so a test can press the button without
+// the test binary exiting.
+var exitForRestart = func() { os.Exit(0) }
+
+// handleRestart restarts kunai, for a setting that only takes effect at start
+// -- today, adopting the tailnet node's address. The same exit self-update
+// already relies on, so it has the same guarantee: a service manager that did
+// not restart kunai would have broken every update first.
+//
+// Running sessions close, and the button says how many before it is pressed;
+// they reopen from Recent, and a running loop resumes on its own.
+func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusAccepted, map[string]bool{"restarting": true})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		log.Printf("restart: asked for from the app, exiting for service-manager restart")
+		exitForRestart()
+	}()
+}
+
 // applyUpdate downloads the asset, verifies its sha256, and atomically swaps it
 // over self. Everything but the process exit lives here so it is testable.
 // progress (optional) is called with downloaded and total bytes; total is -1

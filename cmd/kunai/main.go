@@ -58,8 +58,11 @@ func main() {
 
 	// Before server.New, because the node's address becomes this machine's public
 	// URL, and push, previews and the handoff link are all built from that.
+	// The flag, or the switch in Settings (saved in the data dir). The flag wins
+	// when set, so a service file that asks for the node always gets it.
+	cfg.TSNetHostname = *nodeName
 	var node *tailnode.Node
-	if *useNode {
+	if *useNode || tailnode.Wanted(cfg.DataDir) {
 		node = startNode(ctx, &cfg, *nodeName)
 		if node != nil {
 			defer node.Close()
@@ -111,10 +114,9 @@ func main() {
 // still serves this machine, which is where you would go to find out why.
 func startNode(ctx context.Context, cfg *server.Config, name string) *tailnode.Node {
 	if name == "" {
-		host, _ := os.Hostname()
-		name = tailnode.Hostname(host, server.Channel())
+		name = tailnode.DefaultHostname(server.Channel())
 	}
-	node := tailnode.New(filepath.Join(cfg.DataDir, "tsnet"), name)
+	node := tailnode.New(tailnode.Dir(cfg.DataDir), name)
 	if err := node.Start(ctx); err != nil {
 		log.Printf("%v; continuing without it", err)
 		return nil

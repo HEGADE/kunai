@@ -316,10 +316,29 @@ export interface TailnetNodeStatus {
   adopted?: boolean
   key_expiry?: string
   error?: string
+  // One restart finishes the job: serving at an address kunai is not using
+  // yet, or turned off while kunai still names it.
+  restart_needed?: boolean
+  // How many sessions that restart would close, so the button can say so.
+  running_sessions?: number
 }
 
 export function getTailnetNode(base: string): Promise<TailnetNodeStatus> {
   return fetch(at(base, '/api/tailnet-node')).then((r) => json<TailnetNodeStatus>(r))
+}
+
+// The switch: starts or stops the node at once and remembers the choice.
+export function setTailnetNode(base: string, enabled: boolean): Promise<TailnetNodeStatus> {
+  return fetch(at(base, '/api/tailnet-node'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  }).then((r) => json<TailnetNodeStatus>(r))
+}
+
+// Restarts kunai: it exits and the service manager brings it straight back.
+export function restartKunai(base: string): Promise<unknown> {
+  return fetch(at(base, '/api/restart'), { method: 'POST' }).then((r) => json<unknown>(r))
 }
 
 export function getLanPin(base: string): Promise<LanPinState> {

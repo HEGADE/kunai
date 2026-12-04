@@ -97,3 +97,63 @@ func TestAStateFileAloneIsNotASignIn(t *testing.T) {
 		t.Errorf("KnownURL = %q from a state file alone, want nothing", got)
 	}
 }
+
+// The switch lives in the data dir so it survives updates. A missing or broken
+// file is off, never on: the safe reading of "I cannot tell" is not to put
+// kunai on a network.
+func TestTheSwitchIsRememberedAndDefaultsOff(t *testing.T) {
+	dir := t.TempDir()
+	if Wanted(dir) {
+		t.Fatal("no file, yet the switch reads on")
+	}
+	if err := SetWanted(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if !Wanted(dir) {
+		t.Error("set on, reads off")
+	}
+	if err := SetWanted(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if Wanted(dir) {
+		t.Error("set off, reads on")
+	}
+	if err := os.WriteFile(filepath.Join(dir, prefFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if Wanted(dir) {
+		t.Error("a broken file reads as on")
+	}
+}
+
+// Serving at an address kunai is not using yet is what the restart button is
+// for; a node whose address kunai started with needs nothing.
+func TestRestartNeededOnlyWhenServingAnAddressNotInUse(t *testing.T) {
+	n := New(t.TempDir(), "kunai-test")
+	n.Adopt("")
+	n.observe(&ipnstate.Status{BackendState: "Running", Self: &ipnstate.PeerStatus{DNSName: "kunai-test.t.ts.net."}})
+	if n.Status().RestartNeeded {
+		t.Error("asks for a restart before the app is even being served")
+	}
+	n.mu.Lock()
+	n.serving = true
+	n.mu.Unlock()
+	if !n.Status().RestartNeeded {
+		t.Error("serving at an address kunai does not use, and no restart asked for")
+	}
+	n.Adopt("https://kunai-test.t.ts.net")
+	if n.Status().RestartNeeded {
+		t.Error("already using this address, yet asks for a restart")
+	}
+}
+
+// Off before it was ever started must be safe: tsnet's own Close is not.
+func TestClosingANodeThatNeverStartedIsSafe(t *testing.T) {
+	n := New(t.TempDir(), "kunai-test")
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Error("a second Close failed")
+	}
+}

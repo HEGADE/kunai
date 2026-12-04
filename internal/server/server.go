@@ -78,6 +78,10 @@ type Config struct {
 	// NativeGrok routes a Grok provider through kunai's own in-process proxy
 	// (internal/cliproxy/grok), reading the grok CLI login. Opt-in (KUNAI_NATIVE_GROK=1).
 	NativeGrok bool
+	// TSNetHostname is the device name for kunai's own tailnet node, empty for
+	// the default (kunai-<machine>). Used by the Settings switch, which can
+	// start a node at runtime.
+	TSNetHostname string
 }
 
 // Server wires the manager, config, and embedded PWA into an http.Handler.
@@ -153,7 +157,10 @@ type Server struct {
 	previews *previewForwarder
 	// node is kunai's own device on the tailnet (-tsnet), nil in the ordinary
 	// install that borrows the machine's Tailscale. See tailnetnode.go.
-	node       *tailnode.Node
+	node *tailnode.Node
+	// nodes is the Settings switch's runtime half: a node turned on after boot,
+	// and whether the booted one was turned off. See tailnetnode.go.
+	nodes      nodeState
 	gate       *shareGate
 	funnelOurs *funnelOurs // the public ports this machine funnelled; see funnelours.go
 	funnelMu   sync.Mutex
@@ -436,6 +443,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/shares/{token}/deny", s.handleDenyShare)
 	mux.HandleFunc("DELETE /api/shares/{token}", s.handleRevokeShare)
 	mux.HandleFunc("GET /api/tailnet-node", s.handleTailnetNode)
+	mux.HandleFunc("POST /api/tailnet-node", s.handleSetTailnetNode)
+	mux.HandleFunc("POST /api/restart", s.handleRestart)
 	mux.HandleFunc("GET /api/funnel", s.handleFunnelStatus)
 	mux.HandleFunc("POST /api/funnel", s.handleFunnelOn)
 	mux.HandleFunc("DELETE /api/funnel", s.handleFunnelOff)
