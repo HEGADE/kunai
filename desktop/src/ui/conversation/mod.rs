@@ -12,7 +12,7 @@ pub mod markdown;
 mod parts;
 pub mod spinner;
 
-use crate::model::{Block, Conversation, Id};
+use crate::model::{Block, Conversation, Id, PermissionAsk};
 use crate::theme::{self, Theme};
 use gpui::{
     AnyElement, ClipboardItem, Context, ElementId, EventEmitter, FontWeight, IntoElement, ListAlignment, ListState,
@@ -31,6 +31,8 @@ pub enum ConversationEvent {
     RemoveQueued(Id),
     /// The open icon on a file card: the path as the diff names it.
     OpenFile(String),
+    /// An answer to a permission ask; `always` allows that tool for the session.
+    Answer { id: Id, allow: bool, always: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -41,6 +43,8 @@ enum RowKind {
     Live { avatar: bool },
     Agents,
     Queued(usize),
+    /// The oldest ask waiting for you; the rest are counted on its card.
+    Permission,
     End,
 }
 
@@ -126,6 +130,9 @@ fn build_rows(c: &Conversation) -> Vec<Row> {
     }
     for (qi, q) in c.queued.iter().enumerate() {
         rows.push(row(RowKind::Queued(qi), &|h| q.text.hash(h)));
+    }
+    if let Some(p) = c.pending.first() {
+        rows.push(row(RowKind::Permission, &|h| (&p.id, &p.title, &p.detail, c.pending.len()).hash(h)));
     }
     rows.push(row(RowKind::End, &|_| {}));
     rows
@@ -275,6 +282,13 @@ impl ConversationView {
                 .into_any_element(),
             RowKind::Queued(qi) => match self.conversation.queued.get(qi) {
                 Some(q) => self.render_queued(qi, q.id.clone(), &q.text, &t, cx),
+                None => div().into_any_element(),
+            },
+            RowKind::Permission => match self.conversation.pending.first() {
+                Some(p) => {
+                    let more = self.conversation.pending.len() - 1;
+                    div().pl(px(GUTTER)).child(self.render_permission(p.clone(), more, &t, cx)).into_any_element()
+                }
                 None => div().into_any_element(),
             },
             RowKind::End => div().h(px(2.)).into_any_element(),
@@ -452,6 +466,108 @@ impl ConversationView {
             .into_any_element()
     }
 }
+
+impl ConversationView {
+    /// The ask as a card in the chat, where the agent stopped: what it wants
+    /// to do, and the three answers the web gives (deny, allow, always allow).
+    /// A multiple-choice question has no allow/deny; until it can be answered
+    /// here it says where to answer it, and can be skipped.
+    fn render_permission(&self, p: PermissionAsk, more: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(px(32.))
+                .px(px(14.))
+                .rounded(px(10.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .when(primary, |d| d.bg(t.accent).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.9)))
+                .when(!primary, |d| {
+                    d.bg(t.box_bg).border_1().border_color(t.line_strong).text_color(t.text).hover(|s| s.bg(theme::calm().sunk))
+                })
+                .child(label)
+        };
+        let answer = |id: Id, allow: bool, always: bool| {
+            cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Answer { id: id.clone(), allow, always }))
+        };
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.ask)
+            .child(ic("shield-warning-fill", 15., t.ask))
+            .child(if p.question { "Claude has a question" } else { "Needs you" })
+            .when(!p.question, |d| {
+                d.child(div().font_weight(FontWeight::NORMAL).text_color(t.text3).font_family(theme::MONO).child(SharedString::from(p.tool.clone())))
+            })
+            .when(more > 0, |d| d.child(div().ml_auto().font_weight(FontWeight::NORMAL).text_color(t.text3).child(SharedString::from(format!("+{more} more")))));
+        let actions = if p.question {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().text_size(px(13.)).text_color(t.text2).child("Answer it in the kunai web app for now."))
+                .child(button("perm-skip", "Skip", false).on_click(answer(p.id.clone(), false, false)))
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("perm-always")
+                        .flex_1()
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(t.text2)
+                        .hover(|s| s.text_color(theme::calm().text))
+                        .child(SharedString::from(format!("Always allow {} this session", p.tool)))
+                        .on_click(answer(p.id.clone(), true, true)),
+                )
+                .child(button("perm-deny", "Deny", false).on_click(answer(p.id.clone(), false, false)))
+                .child(button("perm-allow", "Allow", true).on_click(answer(p.id.clone(), true, false)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(16.))
+            .rounded(px(16.))
+            .bg(rgb(ASK_BG))
+            .border_1()
+            .border_color(rgb(ASK_LINE))
+            .child(head)
+            .child(div().text_size(px(15.)).line_height(px(22.)).text_color(t.text).child(SharedString::from(p.title.clone())))
+            .when_some(p.detail.clone(), |d, detail| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .bg(t.box_bg)
+                        .border_1()
+                        .border_color(rgb(ASK_LINE))
+                        .font_family(theme::MONO)
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(t.text)
+                        .child(SharedString::from(detail)),
+                )
+            })
+            .child(actions)
+            .into_any_element()
+    }
+}
+
+/// The ask's warm amber wash and edge, quieter than the status colour itself.
+const ASK_BG: u32 = 0xfdf3e6;
+const ASK_LINE: u32 = 0xf1d6b0;
 
 /// A reply row: the avatar column (or its empty space) and the content.
 fn with_gutter(avatar: bool, el: AnyElement, t: &Theme) -> AnyElement {

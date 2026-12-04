@@ -51,6 +51,9 @@ pub struct Conversation {
     pub agents: Vec<AgentRun>,
     /// Messages sent while a turn runs: dashed bubbles IN the chat.
     pub queued: Vec<Queued>,
+    /// Tool calls waiting for your answer, oldest first. The first is shown as
+    /// a card at the end of the chat; the rest are counted on it.
+    pub pending: Vec<PermissionAsk>,
     pub running: bool,
     pub model_label: String,
     pub effort_label: Option<String>,
@@ -145,6 +148,19 @@ pub struct Queued {
     pub text: String,
 }
 
+/// The agent asking before it acts.
+#[derive(Clone, Debug)]
+pub struct PermissionAsk {
+    pub id: Id,
+    pub tool: String,
+    /// What it wants to do, in words: the server's own title when it has one.
+    pub title: String,
+    /// The command or the file, shown in mono; None when there is nothing short to show.
+    pub detail: Option<String>,
+    /// AskUserQuestion: the answer is a choice, not an allow/deny.
+    pub question: bool,
+}
+
 /// The reference screen's conversation (the approved Calm mockup), so either
 /// half can be built and screenshot without a server.
 pub fn fixture() -> Conversation {
@@ -199,6 +215,7 @@ pub fn fixture() -> Conversation {
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: true },
         ],
         queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into() }],
+        pending: vec![],
     }
 }
 

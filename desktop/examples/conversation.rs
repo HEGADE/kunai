@@ -7,6 +7,8 @@
 //   --markdown     add a turn exercising headings, lists, quotes, code, links
 //   --open         open every step group (the reference shows them open)
 //   --idle         no turn running (the button becomes Send)
+//   --ask          two permission asks waiting (the card shows the first)
+//   --question     an AskUserQuestion waiting instead
 //   --text "..."   pre-fill the composer ("\n" for a new line)
 //   --scroll N     scroll up N pixels after the first frame
 //   --stream       stream a new reply in through set_conversation
@@ -20,7 +22,7 @@ use gpui::{
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use kunai_desktop::assets::Assets;
-use kunai_desktop::model::{self, Block, Conversation, DiffKind, DiffLine, FileDiff, Step, StepKind, Turn, UserMessage};
+use kunai_desktop::model::{self, Block, Conversation, DiffKind, DiffLine, FileDiff, PermissionAsk, Step, StepKind, Turn, UserMessage};
 use kunai_desktop::theme;
 use kunai_desktop::ui::composer::{Composer, ComposerEvent};
 use kunai_desktop::ui::conversation::{ConversationEvent, ConversationView};
@@ -114,6 +116,27 @@ fn main() {
         conv.agents.clear();
         conv.queued.clear();
     }
+    if has("--ask") {
+        conv.pending = vec![
+            PermissionAsk {
+                id: "r1".into(),
+                tool: "Bash".into(),
+                title: "Claude wants to run a command".into(),
+                detail: Some("git push origin refs/heads/nightly".into()),
+                question: false,
+            },
+            PermissionAsk { id: "r2".into(), tool: "Write".into(), title: "Claude wants to write a file".into(), detail: None, question: false },
+        ];
+    }
+    if has("--question") {
+        conv.pending = vec![PermissionAsk {
+            id: "r3".into(),
+            tool: "AskUserQuestion".into(),
+            title: "Which branch should the fix land on?".into(),
+            detail: None,
+            question: true,
+        }];
+    }
     let open = has("--open");
     let text = value("--text").map(|s| s.replace("\\n", "\n"));
     let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
@@ -167,6 +190,7 @@ fn main() {
                     ConversationEvent::EditQueued(id) => println!("edit queued {id}"),
                     ConversationEvent::RemoveQueued(id) => println!("remove queued {id}"),
                     ConversationEvent::OpenFile(p) => println!("open {p}"),
+                    ConversationEvent::Answer { id, allow, always } => println!("answer {id} allow={allow} always={always}"),
                 })
                 .detach();
                 cx.new(|_| Root { conversation, composer })

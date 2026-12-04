@@ -8,7 +8,7 @@
 
 use super::wire::{AgentInfo, AppBlock, AppEvent, LoopStatus};
 use crate::model::{
-    AgentRun, Block, Conversation, DiffKind, DiffLine, FileDiff, Id, LiveActivity, Queued, Step, StepKind, Turn,
+    AgentRun, Block, Conversation, DiffKind, DiffLine, FileDiff, Id, LiveActivity, PermissionAsk, Queued, Step, StepKind, Turn,
     UserMessage,
 };
 use serde_json::Value;
@@ -37,6 +37,29 @@ struct BoardEntry {
     done_at: Option<Instant>,
 }
 
+#[derive(Debug)]
+struct PendingAsk {
+    request_id: String,
+    tool: String,
+    title: String,
+    detail: Option<String>,
+}
+
+/// The short thing to show under an ask: the command for a shell call, the
+/// path for a file tool, else the first string field, cut to one screen line.
+fn ask_detail(input: Option<&Value>) -> Option<String> {
+    let obj = input?.as_object()?;
+    let pick = ["command", "file_path", "path", "url", "pattern", "query"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_str))
+        .or_else(|| obj.values().find_map(Value::as_str))?;
+    let line = pick.trim();
+    if line.is_empty() {
+        return None;
+    }
+    Some(if line.chars().count() > 400 { format!("{}…", line.chars().take(400).collect::<String>()) } else { line.to_string() })
+}
+
 /// How long a finished agent stays in the card, as on the web (DONE_LINGER_MS).
 const DONE_LINGER: std::time::Duration = std::time::Duration::from_secs(4);
 
@@ -62,7 +85,8 @@ pub struct ChatState {
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
-    pub pending_permissions: usize,
+    /// Tool calls waiting for an answer, oldest first.
+    pending: Vec<PendingAsk>,
     pub error: Option<String>,
     high_seq: u64,
     last_seq: u64,
@@ -90,7 +114,7 @@ impl ChatState {
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
-            pending_permissions: 0,
+            pending: Vec::new(),
             error: None,
             high_seq: 0,
             last_seq: 0,
@@ -133,10 +157,33 @@ impl ChatState {
         self.tool_results.clear();
         self.agents.clear();
         self.queued.clear();
-        self.pending_permissions = 0;
+        self.pending.clear();
         self.error = None;
         self.last_seq = 0;
         self.ready = false;
+    }
+
+    fn add_pending(&mut self, ev: AppEvent) {
+        if ev.request_id.is_empty() || self.pending.iter().any(|p| p.request_id == ev.request_id) {
+            return;
+        }
+        // A question's title is the question; its options are not a command to show.
+        let question = ev.input.as_ref().and_then(|i| i.pointer("/questions/0/question")).and_then(|q| q.as_str());
+        let (title, detail) = match question {
+            Some(q) => (q.trim().to_string(), None),
+            None => (ev.perm_title, ask_detail(ev.input.as_ref())),
+        };
+        self.pending.push(PendingAsk {
+            tool: if ev.tool_name.is_empty() { "tool".into() } else { ev.tool_name },
+            detail,
+            title,
+            request_id: ev.request_id,
+        });
+    }
+
+    /// Clears an answered ask at once (the server confirms with permission_resolved).
+    pub fn resolve_pending(&mut self, request_id: &str) {
+        self.pending.retain(|p| p.request_id != request_id);
     }
 
     /// The text of a queued prompt, so it can be taken back for editing.
@@ -179,7 +226,10 @@ impl ChatState {
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
-                self.pending_permissions = ev.pending.len();
+                self.pending.clear();
+                for p in ev.pending {
+                    self.add_pending(p);
+                }
                 for q in ev.queued {
                     self.add_queued(&q.queue_id, q.text);
                 }
@@ -215,8 +265,8 @@ impl ChatState {
                 }
                 self.streaming.clear();
             }
-            "permission" => self.pending_permissions += 1,
-            "permission_resolved" => self.pending_permissions = self.pending_permissions.saturating_sub(1),
+            "permission" => self.add_pending(ev),
+            "permission_resolved" => self.resolve_pending(&ev.request_id),
             "queued" => self.add_queued(&ev.queue_id, ev.text),
             "unqueued" => self.remove_queued(&ev.queue_id),
             "tool_result" => {
@@ -413,6 +463,17 @@ impl ChatState {
             live,
             agents,
             queued: self.queued.iter().map(|(id, text)| Queued { id: Id::from(id.as_str()), text: text.clone() }).collect(),
+            pending: self
+                .pending
+                .iter()
+                .map(|p| PermissionAsk {
+                    id: Id::from(p.request_id.as_str()),
+                    question: p.tool == "AskUserQuestion",
+                    title: if p.title.is_empty() { format!("Claude wants to use {}", p.tool) } else { p.title.clone() },
+                    tool: p.tool.clone(),
+                    detail: p.detail.clone(),
+                })
+                .collect(),
             running,
             model_label: model_label(&self.model, versions),
             effort_label: effort_label(&self.effort),
@@ -763,6 +824,32 @@ mod tests {
             }
         }
         assert!(shown(&c).is_empty(), "and then leaves the card");
+    }
+
+    // A session opened while it waits on you must show the ask (hello carries
+    // it), a replayed ask must not show twice, and an answer from anywhere,
+    // this app or another device, takes the card away.
+    #[test]
+    fn permission_asks_come_from_hello_and_leave_when_answered() {
+        let asks = |c: &ChatState| c.conversation(0, &HashMap::new()).pending;
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"awaiting_permission","high_seq":0,
+            "pending":[{"t":"permission","request_id":"r1","tool_name":"Bash","perm_title":"Claude wants to run a command","input":{"command":"git push","description":"push"}}]}"#), 0);
+        c.apply(ev(r#"{"seq":1,"t":"permission","request_id":"r1","tool_name":"Bash","input":{"command":"git push"}}"#), 0);
+        c.apply(ev(r#"{"seq":2,"t":"permission","request_id":"r2","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"question":"Which branch?","options":[{"label":"main"}]}]}}"#), 0);
+        let p = asks(&c);
+        assert_eq!(p.len(), 2, "a replayed ask is not a second ask");
+        assert_eq!(p[0].title, "Claude wants to run a command");
+        assert_eq!(p[0].detail.as_deref(), Some("git push"));
+        assert!(!p[0].question);
+        assert_eq!(p[1].title, "Which branch?", "a question's title is the question");
+        assert!(p[1].question && p[1].detail.is_none());
+
+        c.apply(ev(r#"{"seq":3,"t":"permission_resolved","request_id":"r1"}"#), 0);
+        assert_eq!(asks(&c).iter().map(|a| a.id.to_string()).collect::<Vec<_>>(), vec!["r2"]);
+        c.resolve_pending("r2");
+        assert!(asks(&c).is_empty());
     }
 
     #[test]

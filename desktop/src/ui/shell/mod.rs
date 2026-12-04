@@ -355,6 +355,15 @@ impl Shell {
             }
             // No file viewer yet: say what was asked for rather than nothing.
             ConversationEvent::OpenFile(path) => eprintln!("kunai: open file not built yet: {path}"),
+            // The card goes at once; the server's permission_resolved confirms it,
+            // and a hello on reconnect would bring it back if the answer was lost.
+            ConversationEvent::Answer { id, allow, always } => {
+                self.send(Command::permission(id.as_ref(), *allow, *always));
+                if let Some(open) = self.open.as_mut() {
+                    open.chat.resolve_pending(id);
+                }
+                self.push_conversation(cx);
+            }
         }
     }
 

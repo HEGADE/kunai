@@ -44,6 +44,8 @@ pub struct AppEvent {
     pub tool_name: String,
     pub tool_use_id: String,
     pub input: Option<Value>,
+    pub perm_title: String,
+    pub description: String,
 
     pub context_tokens: i64,
 
@@ -122,6 +124,13 @@ pub struct Command {
     pub text: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub queue_id: String,
+    // permission: the answer to an ask (session.Command RequestID/Behavior/Always)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub behavior: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub always: bool,
 }
 
 impl Command {
@@ -130,6 +139,17 @@ impl Command {
     }
     pub fn interrupt() -> Self {
         Command { t: "interrupt".into(), ..Default::default() }
+    }
+    /// What the web's ChatConnection.resolve sends: allow or deny one ask,
+    /// `always` making it a rule for the rest of the session.
+    pub fn permission(request_id: impl Into<String>, allow: bool, always: bool) -> Self {
+        Command {
+            t: "permission".into(),
+            request_id: request_id.into(),
+            behavior: if allow { "allow" } else { "deny" }.into(),
+            always,
+            ..Default::default()
+        }
     }
     /// What the web's ChatConnection.cancelQueued sends.
     pub fn cancel_queued(queue_id: impl Into<String>) -> Self {
