@@ -25,3 +25,6 @@ web/playwright-report/
 # The locally-built binary (go build -o kunai); never committed, and it must not
 # show up as an untracked "changed file" in the review panel.
 /kunai
+
+# Rust build output for the desktop app
+/desktop/target/

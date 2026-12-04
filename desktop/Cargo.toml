@@ -1,0 +1,46 @@
+[package]
+name = "kunai-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Its own workspace: the desktop app is a Rust client beside the Go server,
+# and must never be swept into anything else's build.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kunai-desktop"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI lives inside Zed's repository; the standalone crate is not published yet.
+# Pinned to one commit so an upstream change can never break a build by itself.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba", features = ["font-kit", "wayland", "x11"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust-embed = { version = "8", features = ["include-exclude"] }
+
+# Zed patches a few crates GPUI depends on. A git dependency does not inherit
+# its workspace's [patch] section, so the ones GPUI needs are repeated here, at
+# the same revisions as Zed's Cargo.toml at the pinned commit.
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+[profile.dev]
+# Dependencies optimised even in debug builds: GPUI is unusably slow otherwise.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

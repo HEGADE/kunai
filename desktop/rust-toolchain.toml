@@ -1,0 +1,5 @@
+[toolchain]
+# The Rust version Zed builds GPUI with at the pinned commit.
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
