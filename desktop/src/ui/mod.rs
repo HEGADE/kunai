@@ -1,3 +1,4 @@
+pub mod addmachine;
 pub mod composer;
 pub mod conversation;
 pub mod reviews;

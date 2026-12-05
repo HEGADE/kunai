@@ -112,6 +112,7 @@ pub fn install(t: Target, store: KnownHosts, probe: Probe, mut opts: InstallOpti
         if opts.upload_binary
             && let Some(bin) = local_binary(&probe.platform())
         {
+            send(Event::Said(Said::Fetching("Copying a build from this computer".into())));
             send(Event::Line(format!("copying a local kunai build ({} MB) ...", bin.len() / 1_000_000)));
             match s.run(&plan::upload_command(&probe.platform()), Some(&bin)) {
                 Ok(o) if o.code == Some(0) => {}
