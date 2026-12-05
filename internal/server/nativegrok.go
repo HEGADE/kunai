@@ -55,7 +55,7 @@ func (m *nativeGrokManager) freeQuotaUsage() *Usage {
 	}
 	// A 24h rolling window is a short window -> the session row. No precise reset time
 	// is available from the 429, so ResetsAt stays 0.
-	return &Usage{Session: &UsageWindow{Percent: pct}, FetchedAt: at.Unix()}
+	return &Usage{Session: &UsageWindow{Percent: pct, WindowSecs: 24 * 60 * 60}, FetchedAt: at.Unix()}
 }
 
 func newNativeGrokManager(dataDir string) *nativeGrokManager {

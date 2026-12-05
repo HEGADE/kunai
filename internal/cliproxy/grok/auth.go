@@ -14,6 +14,7 @@ package grok
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,7 +29,19 @@ import (
 // working refresh). Its message tells the user the one thing that fixes it, so the
 // app surfaces "run `grok` to sign in again" instead of a bare upstream 401.
 func errGrokReauth(detail string) error {
-	return fmt.Errorf("%s -- run `grok` on this machine to sign in again", detail)
+	return &reauthError{fmt.Sprintf("%s -- run `grok` on this machine to sign in again", detail)}
+}
+
+// reauthError is a dead login, typed so a caller can say "Signed out" without
+// matching on the message.
+type reauthError struct{ msg string }
+
+func (e *reauthError) Error() string { return e.msg }
+
+// IsReauth reports whether err means the grok login has to be signed into again.
+func IsReauth(err error) bool {
+	var r *reauthError
+	return errors.As(err, &r)
 }
 
 // refreshReason pulls the human reason out of an OIDC refresh error (e.g. the

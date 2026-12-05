@@ -237,9 +237,12 @@ func TestGetCachesWithinTTL(t *testing.T) {
 // swapRun points the CLI shell at a stub and returns the undo, so a test never
 // spawns a real claude.
 func swapRun(fn func(context.Context, string, []string, string, ...string) ([]byte, error)) func() {
-	old := usageRun
+	old, oldAuth := usageRun, usageAuth
 	usageRun = fn
-	return func() { usageRun = old }
+	// A failed run asks the CLI who it is signed in as; with the CLI stubbed,
+	// that answer is stubbed too, or the test would spawn a real claude.
+	usageAuth = func(context.Context, CLIProfile) (bool, string, string) { return false, "", "" }
+	return func() { usageRun, usageAuth = old, oldAuth }
 }
 
 // --- per-account usage ---
@@ -446,6 +449,7 @@ func TestHandleUsageUnavailableNamesTheAccount(t *testing.T) {
 	defer swapRun(func(ctx context.Context, bin string, env []string, dir string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("not logged in")
 	})()
+	defer swapAuth(false, "")()
 	s := usageTestServer(t)
 
 	rec := httptest.NewRecorder()

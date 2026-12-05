@@ -78,6 +78,20 @@ func grokReason(err error) string {
 	return err.Error()
 }
 
+// grokSignedOut reports whether a failure means the grok login has to be signed
+// into again: no login file, a refresh the issuer refused, or a token the
+// billing endpoint turned away.
+func grokSignedOut(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errNoGrokLogin) || grok.IsReauth(err) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403")
+}
+
 // fetchGrokBilling reads the credit billing and maps it to a Usage window, or nil
 // when there is no monthly credit limit (the free tier, whose real limit is the
 // token one the proxy captures instead).
@@ -120,12 +134,16 @@ func fetchGrokBilling(ctx context.Context, token string) (*Usage, error) {
 	if t, err := time.Parse(time.RFC3339, b.Config.BillingPeriodEnd); err == nil {
 		reset = t.Unix()
 	}
-	// A monthly credit period is a long window, so it lands in the weekly row (as a
-	// Codex Go plan's ~30-day window does).
-	return &Usage{Weekly: &UsageWindow{Percent: pct, ResetsAt: reset}, FetchedAt: time.Now().Unix()}, nil
+	// A monthly credit period is a long window, so it lands in the long slot (as a
+	// Codex Go plan's ~30-day window does), and says it is a month.
+	return &Usage{Weekly: &UsageWindow{Percent: pct, ResetsAt: reset, WindowSecs: grokMonthSecs}, FetchedAt: time.Now().Unix()}, nil
 }
 
 const grokClientVersionForUsage = "0.2.111"
+
+// grokMonthSecs is a billing month, for naming the window. Periods run 28 to 31
+// days; anything in that range reads as monthly.
+const grokMonthSecs = 30 * 24 * 60 * 60
 
 // grokUsageCache serves the Grok billing quota with a short TTL, and remembers a
 // failure for the same period so a dead login is asked about once a minute rather
@@ -157,7 +175,7 @@ func (c *grokUsageCache) get(ctx context.Context) *Usage {
 		if abandoned(ctx) {
 			return nil // the caller went away; not a fault, and not worth remembering
 		}
-		c.fail.report(now, providerUsageFailTTL, "grok quota", grokReason(err))
+		c.fail.reportLogin(now, providerUsageFailTTL, "grok quota", grokReason(err), grokSignedOut(err))
 		return nil
 	}
 	u, err := fetchGrokBilling(ctx, token)
@@ -165,7 +183,7 @@ func (c *grokUsageCache) get(ctx context.Context) *Usage {
 		if abandoned(ctx) {
 			return nil // the caller went away; not a fault, and not worth remembering
 		}
-		c.fail.report(now, providerUsageFailTTL, "grok quota", grokReason(err))
+		c.fail.reportLogin(now, providerUsageFailTTL, "grok quota", grokReason(err), grokSignedOut(err))
 		return nil
 	}
 	c.fail.clear()
@@ -195,4 +213,19 @@ func (c *grokUsageCache) reason() string {
 		return "the Grok free tier publishes no quota; it appears only once a request is refused"
 	}
 	return ""
+}
+
+// signedOut reports whether the last poll failed on a dead login.
+func (c *grokUsageCache) signedOut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fail.signedOut()
+}
+
+// freeTier reports that the account answered and is on the free tier, which is
+// not a failure.
+func (c *grokUsageCache) freeTier() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fail.reason() == "" && c.free
 }
