@@ -124,25 +124,31 @@ impl ReviewsView {
             .size_full()
             .flex()
             .flex_col()
+            // The header shares the content's column, so the title and the
+            // cards below start at the same left edge; only the rule under it
+            // runs the full width.
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(28.))
-                    .h(px(58.))
-                    .border_b_1()
-                    .border_color(t.line)
-                    .child(
-                        div()
-                            .flex_1().min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Reviews"))
-                            .child(div().text_size(px(12.)).text_color(t.text3).child("Pull requests on the repositories this machine has open")),
-                    )
-                    .children(self.header_tools(&t, cx)),
+                div().flex_none().border_b_1().border_color(t.line).child(
+                    div()
+                        .w_full()
+                        .max_w(px(860.))
+                        .mx_auto()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(28.))
+                        .h(px(58.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Reviews"))
+                                .child(div().text_size(px(12.)).text_color(t.text3).child("Pull requests on the repositories this machine has open")),
+                        )
+                        .children(self.header_tools(&t, cx)),
+                ),
             )
             .child(div().id("reviews-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body))
             .into_any_element()
@@ -398,7 +404,7 @@ fn not_configured(t: &Theme) -> impl IntoElement {
         ))
         .child(step("1", "Register a GitHub App with read access to contents and pull requests, and write access to pull-request reviews."))
         .child(step("2", "Install it on the organisations or repositories you want reviewed. Registering an App and installing it are separate steps, and the second is the one people miss."))
-        .child(step("3", "Paste its App ID and private key into Settings > GitHub in the kunai web app on this machine. kunai checks the pair against GitHub before saving."))
+        .child(step("3", "Paste its App ID and private key into Settings > GitHub. kunai checks the pair against GitHub before saving."))
         .child(div().text_size(px(12.5)).text_color(t.text3).child("Then come back here: the open pull requests on your repositories will be listed, each one a click from a review."))
 }
 

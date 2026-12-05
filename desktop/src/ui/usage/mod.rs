@@ -566,18 +566,21 @@ impl UsageView {
                 })),
         );
 
-        div()
-            .flex_none()
+        // The header shares the content's column (the same width and padding
+        // as the body), so the title lines up with the cards; only the rule
+        // under it runs the full width.
+        let row = div()
+            .w_full()
+            .max_w(px(940.))
+            .mx_auto()
             .flex()
             .items_center()
             .gap(px(12.))
             .px(px(24.))
             .h(px(58.))
-            .border_b_1()
-            .border_color(t.line)
             .child(
                 div()
-                    .flex_1().min_w_0()
+                    .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -592,7 +595,8 @@ impl UsageView {
                             .child(self.where_(answered)),
                     ),
             )
-            .child(filters)
+            .child(filters);
+        div().flex_none().border_b_1().border_color(t.line).child(row)
     }
 
     fn machine_menu(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

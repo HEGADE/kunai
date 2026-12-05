@@ -66,9 +66,10 @@ impl Shell {
         let session = self.screen == Screen::Session;
         let (title, project, status) = match self.screen {
             Screen::Home => ("New session".into(), None, None),
-            Screen::Usage => ("Usage".into(), None, None),
-            Screen::Reviews => ("Reviews".into(), None, None),
-            Screen::Settings => ("Settings".into(), None, None),
+            // These screens open with a header of their own that names them
+            // and holds their controls; saying it again up here read as the
+            // page being titled twice.
+            Screen::Usage | Screen::Reviews | Screen::Settings => (String::new(), None, None),
             Screen::Session => self.heading(),
         };
 
@@ -82,6 +83,7 @@ impl Shell {
             .min_w_0()
             .text_size(px(15.))
             .font_weight(FontWeight::MEDIUM)
+            .when(title.is_empty(), |d| d.invisible())
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
             .children(project.map(|p| div().flex_none().font_weight(FontWeight::NORMAL).text_color(t.text3).child(p)))
             .when(session, |d| {
