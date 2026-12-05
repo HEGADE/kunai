@@ -83,7 +83,6 @@ enum Scope {
 /// its reason, so the screen can name it.
 #[derive(Clone)]
 struct Source {
-    id: String,
     label: String,
     report: Option<UsageReport>,
     error: String,
@@ -274,9 +273,9 @@ impl UsageView {
                 this.read_at = got.iter().filter(|g| g.2.is_ok()).map(|g| g.3).min().unwrap_or(0);
                 this.sources = got
                     .into_iter()
-                    .map(|(id, label, res, _)| match res {
-                        Ok(r) => Source { id, label, report: Some(r), error: String::new() },
-                        Err(e) => Source { id, label, report: None, error: e },
+                    .map(|(_, label, res, _)| match res {
+                        Ok(r) => Source { label, report: Some(r), error: String::new() },
+                        Err(e) => Source { label, report: None, error: e },
                     })
                     .collect();
                 this.loading = false;
@@ -461,7 +460,7 @@ impl Render for UsageView {
             .text_color(t.text)
             .font_family(theme::SANS)
             .child(self.header(&answered, &t, cx))
-            .child(div().id("usage-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(div().id("usage-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body))
     }
 }
 
@@ -578,7 +577,7 @@ impl UsageView {
             .border_color(t.line)
             .child(
                 div()
-                    .flex_1()
+                    .flex_1().min_w_0()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -730,7 +729,7 @@ impl UsageView {
 
         let hero = card(t)
             .mb(px(0.))
-            .flex_1()
+            .flex_1().min_w_0()
             .min_w_0()
             .child(
                 div()
@@ -743,7 +742,7 @@ impl UsageView {
                 div().mt(px(8.)).font_family(theme::MONO).text_size(px(42.)).line_height(px(46.)).child(money(v.total.cost)),
             )
             .children(delta)
-            .child(div().flex_1().min_h(px(12.)))
+            .child(div().flex_1().min_w_0().min_h(px(12.)))
             .child(
                 div()
                     .mt(px(14.))
@@ -856,7 +855,7 @@ impl UsageView {
             let mut col = div()
                 .id(SharedString::from(format!("col-{i}")))
                 .relative()
-                .flex_1()
+                .flex_1().min_w_0()
                 .min_w_0()
                 .h_full()
                 .flex()
@@ -951,7 +950,7 @@ impl UsageView {
                     .mb(px(15.))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_1().min_w_0()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text2)
@@ -981,7 +980,7 @@ impl UsageView {
         for (label, value) in stats {
             row = row.child(
                 div()
-                    .flex_1()
+                    .flex_1().min_w_0()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -1092,7 +1091,7 @@ impl UsageView {
                     .flex()
                     .items_center()
                     .mb(px(12.))
-                    .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text2).child("Breakdown"))
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text2).child("Breakdown"))
                     .child(toggle),
             )
             .child(table)
@@ -1169,13 +1168,13 @@ fn card_head(title: &str, hint: Option<&str>, t: &Theme) -> impl IntoElement {
         .items_baseline()
         .gap(px(10.))
         .mb(px(14.))
-        .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text2).child(title.to_string()))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text2).child(title.to_string()))
         .children(hint.map(|h| div().text_size(px(11.5)).text_color(t.text3).child(h.to_string())))
 }
 
 fn tile(label: &str, value: String, detail: String, t: &Theme) -> impl IntoElement {
     div()
-        .flex_1()
+        .flex_1().min_w_0()
         .flex()
         .flex_col()
         .justify_center()
@@ -1197,7 +1196,7 @@ fn meter(id: &str, label: &str, w: &UsageWindow, t: &Theme) -> impl IntoElement 
     let fill = if pct >= 90. { t.del } else if pct >= 70. { t.ask } else { t.text2 };
     div()
         .id(SharedString::from(id.to_string()))
-        .flex_1()
+        .flex_1().min_w_0()
         .min_w_0()
         .flex()
         .flex_col()
@@ -1242,7 +1241,7 @@ fn rule(top: f32, label: &str, t: &Theme, strength: f32) -> impl IntoElement {
                 .text_color(t.text3)
                 .child(label.to_string()),
         )
-        .child(div().ml(px(8.)).flex_1().h(px(1.)).bg(t.line).opacity(strength))
+        .child(div().ml(px(8.)).flex_1().min_w_0().h(px(1.)).bg(t.line).opacity(strength))
 }
 
 /// The day under the pointer, inside the plot rather than floating above it.
@@ -1274,7 +1273,7 @@ fn tooltip(c: &report::DayStack, i: usize, n: usize, fmt: &dyn Fn(f64) -> String
                 .text_size(px(12.))
                 .text_color(t.text2)
                 .child(div().w(px(10.)).h(px(2.)).rounded(px(2.)).flex_none().bg(agent_color(agent)))
-                .child(div().flex_1().child(agent.clone()))
+                .child(div().flex_1().min_w_0().child(agent.clone()))
                 .child(div().font_family(theme::MONO).child(fmt(*value))),
         );
     }
@@ -1299,7 +1298,7 @@ fn table_row(
     if let Some((f, fill)) = share {
         share_el = share_el.child(
             div()
-                .flex_1()
+                .flex_1().min_w_0()
                 .h(px(5.))
                 .rounded(px(3.))
                 .bg(t.sunk)

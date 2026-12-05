@@ -136,7 +136,7 @@ impl ReviewsView {
                     .border_color(t.line)
                     .child(
                         div()
-                            .flex_1()
+                            .flex_1().min_w_0()
                             .flex()
                             .flex_col()
                             .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Reviews"))
@@ -144,7 +144,7 @@ impl ReviewsView {
                     )
                     .children(self.header_tools(&t, cx)),
             )
-            .child(div().id("reviews-scroll").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(div().id("reviews-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body))
             .into_any_element()
     }
 
@@ -239,10 +239,10 @@ impl ReviewsView {
             .py(px(10.))
             .when(rule, |d| d.border_t_1().border_color(theme::calm().line))
             .when(busy, |d| d.opacity(0.6))
-            .child(div().flex_none().font_family(theme::MONO).text_size(px(12.5)).text_color(t.text3).child(format!("#{}", pr.number)))
+            .child(div().flex_none().w(px(34.)).font_family(theme::MONO).text_size(px(12.5)).text_color(t.text3).child(format!("#{}", pr.number)))
             .child(
                 div()
-                    .flex_1()
+                    .flex_1().min_w_0()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -356,7 +356,7 @@ impl ReviewsView {
                     .child(ico(if live { "circle-fill" } else { "clock-counter-clockwise" }, 12., if live { t.run } else { t.text3 }))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_1().min_w_0()
                             .min_w_0()
                             .text_size(px(13.5))
                             .whitespace_nowrap()
@@ -381,7 +381,7 @@ fn not_configured(t: &Theme) -> impl IntoElement {
             .flex()
             .gap(px(10.))
             .child(div().flex_none().w(px(18.)).font_family(theme::MONO).text_size(px(12.5)).text_color(t.text3).child(n.to_string()))
-            .child(div().flex_1().text_size(px(13.5)).line_height(px(21.)).text_color(t.text2).child(text.to_string()))
+            .child(div().flex_1().min_w_0().text_size(px(13.5)).line_height(px(21.)).text_color(t.text2).child(text.to_string()))
     };
     div()
         .flex()

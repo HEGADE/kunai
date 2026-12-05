@@ -23,17 +23,22 @@ use crate::api::reviews::{GitHubAppState, PullRequest};
 use crate::api::wire::{HistoryEntry, Meta};
 use crate::assets::icon;
 use crate::theme;
+use crate::ui::shell::toast;
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, IntoElement, Render, SharedString, Task, Window, deferred,
+    Context, Entity, EventEmitter, FocusHandle, Hsla, IntoElement, Render, SharedString, Task, Window,
     div, prelude::*, px, svg,
 };
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use textbox::{TextBox, TextBoxEvent};
 use workspace::Workspace;
 
 pub enum ReviewsEvent {
     /// Open this session's conversation (a review is an ordinary session).
+    /// The session is LIVE when this is sent (the review view wakes a finished
+    /// one first), so it is attached, never resumed: resuming a live id is
+    /// refused ("already live"), and the shell's poll may not have seen the
+    /// wake yet.
     OpenSession(String),
 }
 
@@ -50,15 +55,6 @@ impl Row {
     }
 }
 
-/// A failed action is a toast at the top centre, never a line at the end of
-/// a scrolling column: the actions here are at the bottom and the top, and
-/// an error is the answer to something somebody asked for.
-struct Toast {
-    error: bool,
-    title: String,
-    detail: String,
-    at: Instant,
-}
 
 pub struct ReviewsView {
     client: Client,
@@ -78,10 +74,8 @@ pub struct ReviewsView {
     /// Which row is being started, so one click cannot start two reviews.
     starting: Option<String>,
     ws: Option<Workspace>,
-    toast: Option<Toast>,
     _list: Option<Task<()>>,
     _follow: Option<Task<()>>,
-    _toast: Option<Task<()>>,
 }
 
 impl EventEmitter<ReviewsEvent> for ReviewsView {}
@@ -113,10 +107,8 @@ impl ReviewsView {
             optimistic: HashMap::new(),
             starting: None,
             ws: None,
-            toast: None,
             _list: None,
             _follow: None,
-            _toast: None,
         }
     }
 
@@ -132,22 +124,13 @@ impl ReviewsView {
         self.open_review(session, window, cx);
     }
 
+    /// A failed action is a toast at the top centre (the shell's), never a
+    /// line at the end of a scrolling column. An error waits to be closed.
     fn toast(&mut self, error: bool, title: impl Into<String>, detail: impl Into<String>, cx: &mut Context<Self>) {
-        self.toast = Some(Toast { error, title: title.into(), detail: detail.into(), at: Instant::now() });
+        let detail: String = detail.into();
+        let detail = (!detail.is_empty()).then_some(detail);
+        if error { toast::error(cx, title, detail) } else { toast::success(cx, title, detail) }
         cx.notify();
-        // An error waits to be closed (it usually says what to do next);
-        // anything else goes on its own.
-        if !error {
-            self._toast = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.toast.as_ref().is_some_and(|t| !t.error && t.at.elapsed() >= Duration::from_secs(5)) {
-                        this.toast = None;
-                        cx.notify();
-                    }
-                });
-            }));
-        }
     }
 
     fn load_list(&mut self, cx: &mut Context<Self>) {
@@ -279,57 +262,6 @@ impl ReviewsView {
         self.ws = None;
         self.load_list(cx);
     }
-
-    fn render_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let toast = self.toast.as_ref()?;
-        let t = theme::calm();
-        let (name, color) = if toast.error { ("shield-warning-fill", t.del) } else { ("check-circle-fill", t.ok) };
-        Some(deferred(
-            div().absolute().top(px(64.)).left(px(0.)).right(px(0.)).flex().justify_center().child(
-                div()
-                    .id("toast")
-                    .max_w(px(560.))
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(12.))
-                    .bg(t.box_bg)
-                    .border_1()
-                    .border_color(t.line_strong)
-                    .shadow_lg()
-                    .child(div().pt(px(1.)).child(ico(name, 16., color)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(toast.title.clone()))
-                            .when(!toast.detail.is_empty(), |d| {
-                                d.child(div().text_size(px(12.5)).text_color(theme::calm().text2).child(toast.detail.clone()))
-                            }),
-                    )
-                    .when(toast.error, |d| {
-                        d.child(
-                            div()
-                                .id("toast-close")
-                                .p(px(2.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::calm().sunk))
-                                .child(ico("x", 14., theme::calm().text3))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toast = None;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            ),
-        ))
-    }
 }
 
 impl Render for ReviewsView {
@@ -346,6 +278,5 @@ impl Render for ReviewsView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(body)
-            .children(self.render_toast(cx))
     }
 }

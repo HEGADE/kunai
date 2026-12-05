@@ -529,7 +529,7 @@ impl ReviewsView {
             self.render_pane(&findings, &t, cx)
         };
 
-        let mut cols = div().flex_1().min_h_0().flex();
+        let mut cols = div().flex_1().min_w_0().min_h_0().flex();
         if rails {
             cols = cols.child(self.render_queue(&findings, &t, cx));
         }
@@ -620,7 +620,7 @@ impl ReviewsView {
                     )
                 });
         }
-        bar = bar.child(div().flex_1());
+        bar = bar.child(div().flex_1().min_w_0());
         if rails {
             let mut pips = div().flex().items_center().gap(px(3.));
             for f in findings {
@@ -708,7 +708,7 @@ impl ReviewsView {
             .text_size(px(11.))
             .text_color(t.text3)
             .child(left)
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0())
             .child(keys)
     }
 
@@ -778,7 +778,7 @@ impl ReviewsView {
                     .child(div().w(px(16.)).flex_none().font_family(theme::MONO).text_size(px(10.5)).text_color(t.text3).child(deck::pad(i + 1)))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_1().min_w_0()
                             .min_w_0()
                             .flex()
                             .flex_col()
@@ -910,7 +910,7 @@ impl ReviewsView {
                             .child(f.file.clone())
                             .child(div().text_color(t.text3).child(lines)),
                     )
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0())
                     .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(format!("{} / {}", deck::pad(i + 1), deck::pad(n)))),
             );
         let editing = ws.editing.as_ref().filter(|e| e.index == f.index);
@@ -1030,7 +1030,7 @@ impl ReviewsView {
                 .text_size(px(13.))
                 .child(div().font_family(theme::MONO).text_color(t.text3).child(if open { "\u{2212}" } else { "+" }))
                 .child(format!("{} considered and dropped", dropped.len()))
-                .child(div().flex_1())
+                .child(div().flex_1().min_w_0())
                 .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child("refuted by the check"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_ws(cx, |w| w.dropped_open = !w.dropped_open))),
         );
@@ -1213,7 +1213,7 @@ impl ReviewsView {
                     .gap(px(8.))
                     .child(div().size(px(8.)).rounded_full().bg(if v == Verdict::Accept { t.run } else { t.text3 }))
                     .child(div().text_size(px(13.)).child(if v == Verdict::Accept { "Accepted \u{2014} will be posted" } else { "Dismissed \u{2014} not sent" }))
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0())
                     .child(text_button("rv-undo", "Undo".into(), t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.decide(None, cx)))),
             );
         } else {
@@ -1223,12 +1223,12 @@ impl ReviewsView {
                     .gap(px(8.))
                     .child(
                         button("rv-accept", "Accept  A", Tone::Go, t)
-                            .flex_1()
+                            .flex_1().min_w_0()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.decide(Some(Verdict::Accept), cx))),
                     )
                     .child(
                         button("rv-dismiss", "Dismiss  X", Tone::Plain, t)
-                            .flex_1()
+                            .flex_1().min_w_0()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.decide(Some(Verdict::Dismiss), cx))),
                     ),
             );
@@ -1270,7 +1270,7 @@ impl ReviewsView {
                     .child(format!("FINDING {}", deck::pad(ws.active + 1)))
                     .child(div().text_color(severity_color(&sev, t)).child(sev.to_uppercase())),
             )
-            .child(div().id("rv-detail").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(div().id("rv-detail").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body))
             .child(decide)
     }
 
@@ -1327,7 +1327,7 @@ impl ReviewsView {
                         button("rv-resume", &if ws.resuming { "Resuming".to_string() } else { format!("Pick it up at {phase}") }, Tone::Go, t)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.resume(cx))),
                     )
-                    .child(div().flex_1().text_size(px(12.5)).line_height(px(19.)).text_color(t.text3).child(format!(
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).line_height(px(19.)).text_color(t.text3).child(format!(
                         "Keeps {kept}. Reviewing again from the list re-reads everything."
                     ))),
             );
@@ -1397,7 +1397,7 @@ impl ReviewsView {
             let color = if i < at { t.text2 } else if i == at { t.accent } else { t.line_strong };
             strip = strip.child(
                 div()
-                    .flex_1()
+                    .flex_1().min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -1491,9 +1491,9 @@ impl ReviewsView {
                             .px(px(14.))
                             .py(px(10.))
                             .cursor_pointer()
-                            .child(div().size(px(6.)).rounded_full().bg(t.text3))
-                            .child(div().flex_1().text_size(px(13.5)).child(a.what.clone()))
-                            .child(div().font_family(theme::MONO).text_color(t.text3).child(if open { "\u{2212}" } else { "+" }))
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(t.text3))
+                            .child(div().flex_1().min_w_0().text_size(px(13.5)).child(a.what.clone()))
+                            .child(div().flex_none().font_family(theme::MONO).text_color(t.text3).child(if open { "\u{2212}" } else { "+" }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.with_ws(cx, |w| {
                                     if !w.areas_open.remove(&i) {
@@ -1550,7 +1550,7 @@ impl ReviewsView {
                     .text_size(px(13.))
                     .child(div().font_family(theme::MONO).text_color(t.text3).child(if open { "\u{2212}" } else { "+" }))
                     .child(format!("The {} changed file{}", d.files.len(), if d.files.len() == 1 { "" } else { "s" }))
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0())
                     .child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.ok).child(format!("+{adds}")))
                     .child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.del).child(format!("\u{2212}{dels}")))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_ws(cx, |w| w.files_open = !w.files_open))),
