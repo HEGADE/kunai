@@ -10,6 +10,7 @@
 
 mod actions;
 mod dock;
+mod browse;
 mod forms;
 mod account;
 mod agenttrace;
@@ -28,6 +29,7 @@ mod previews;
 mod quick;
 mod sessions;
 mod tint;
+mod rail;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -1491,9 +1493,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Where the sidebar ends (the top bar's title starts 16px after).
-    pub(super) fn sidebar_width(&self) -> f32 {
-        if self.collapsed { 56. } else { 268. }
+    /// Where the top bar's title starts: 16px after the open sidebar, or
+    /// after the window buttons and the toggle when it is closed (topbar.rs).
+    pub(super) fn title_x(&self, window: &Window) -> f32 {
+        if self.collapsed { rail::title_row_pad(window) + 32. + 6. } else { 268. + 16. }
     }
 
     /// A point just under the top bar, `x` from the left of the window.
@@ -1602,20 +1605,45 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(t.canvas)
-            // The sidebar is a shade warmer than the page and the page starts at a
-            // hairline, so the two read as separate places without a heavy rule.
-            .border_l_1()
-            .border_color(gpui::rgb(SIDE_EDGE))
-            .child(self.render_topbar(window, cx))
-            .child(self.render_screen(window, cx));
         let side_bg = gpui::rgb(SIDE_BG);
+        // Open, the sidebar runs the full height (its header holds the window
+        // buttons and the wordmark) and the page beside it carries the top
+        // bar. Closed, the top bar spans the whole width as the window's title
+        // row, so the window buttons, the toggle and the title share one clean
+        // line, and the rail and the page both start under it.
+        let (sidebar, main) = if self.collapsed {
+            let body = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(self.render_rail(window, cx))
+                .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.render_screen(window, cx)));
+            let page = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(t.canvas)
+                .child(self.render_topbar(window, cx))
+                .child(body);
+            (None, page)
+        } else {
+            let page = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(t.canvas)
+                // The sidebar is a shade warmer than the page and the page starts at a
+                // hairline, so the two read as separate places without a heavy rule.
+                .border_l_1()
+                .border_color(gpui::rgb(SIDE_EDGE))
+                .child(self.render_topbar(window, cx))
+                .child(self.render_screen(window, cx));
+            (Some(self.render_open_sidebar(window, cx)), page)
+        };
 
         let dock = self.render_dock(window, cx);
         let overlay = self.render_overlay(window, cx);
@@ -1656,7 +1684,7 @@ impl Render for Shell {
             .bg(side_bg)
             .text_color(t.text)
             .font_family(theme::SANS)
-            .child(self.render_sidebar(window, cx))
+            .children(sidebar)
             .child(main)
             .children(dock)
             .children(overlay)
@@ -1667,8 +1695,8 @@ impl Render for Shell {
 
 /// The sidebar's ground (the window behind it), a shade warmer than the page,
 /// and the hairline where the page begins.
-const SIDE_BG: u32 = 0xf3f0ea;
-const SIDE_EDGE: u32 = 0xe6e1d8;
+pub(super) const SIDE_BG: u32 = 0xf3f0ea;
+pub(super) const SIDE_EDGE: u32 = 0xe6e1d8;
 
 /// The scrim behind a dialog.
 pub(crate) fn scrim_color() -> gpui::Rgba {

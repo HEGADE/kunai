@@ -95,6 +95,10 @@ pub struct DirEntry {
     pub name: String,
     pub path: String,
     pub dir: bool,
+    /// A git checkout, and its branch (servers before the picker redesign
+    /// send neither, which reads as a plain folder).
+    pub repo: bool,
+    pub branch: String,
 }
 
 /// GET /api/worktrees/branches: where a worktree can be cut from.

@@ -51,3 +51,74 @@ pub fn tip(title: impl Into<SharedString>, note: Option<SharedString>, cx: &mut 
     let title = title.into();
     cx.new(move |_| Tip { title, note, mono: false }).into()
 }
+
+/// One row of a list tooltip: its number, its name, whether the name is a
+/// command (set in mono), and whether it is still running.
+pub struct ListRow {
+    pub n: usize,
+    pub name: SharedString,
+    pub command: bool,
+    pub running: bool,
+}
+
+/// A tooltip listing several things, one line each. A list joined into one
+/// note wrapped its long lines (a shell command runs to hundreds of
+/// characters) past the card's measured height, so the text spilled out of
+/// the card over whatever was beneath. Each row here is one line, cut with an
+/// ellipsis, in a card of fixed width.
+pub struct ListTip {
+    pub title: SharedString,
+    pub rows: Vec<ListRow>,
+}
+
+/// How many rows a list tooltip shows before it says how many more there are.
+const LIST_MAX: usize = 12;
+
+impl Render for ListTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::calm();
+        let extra = self.rows.len().saturating_sub(LIST_MAX);
+        div()
+            .font_family(theme::SANS)
+            .w(px(340.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .bg(t.box_bg)
+            .border_1()
+            .border_color(t.line)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(div().pb(px(2.)).text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(t.text).child(self.title.clone()))
+            .children(self.rows.iter().take(LIST_MAX).map(|r| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(18.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(18.))
+                            .text_size(px(11.5))
+                            .text_color(if r.running { t.accent } else { t.text3 })
+                            .child(r.n.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(if r.running { t.text2 } else { t.text3 })
+                            .when(r.command, |d| d.font_family(theme::MONO).text_size(px(11.)))
+                            .when(!r.command, |d| d.text_size(px(12.)))
+                            .child(r.name.clone()),
+                    )
+            }))
+            .when(extra > 0, |d| d.child(div().text_size(px(11.5)).text_color(t.text3).child(format!("and {extra} more"))))
+    }
+}

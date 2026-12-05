@@ -234,11 +234,25 @@ export class ChatConnection {
       this.status = 'online'
     }
     ws.onmessage = (e) => {
+      let ev: AppEvent
       try {
-        this.apply(JSON.parse(e.data) as AppEvent)
+        ev = JSON.parse(e.data) as AppEvent
       } catch {
-        /* ignore malformed frame */
+        return /* ignore malformed frame */
       }
+      // The backlog arrives as one message per event, and applying each as it
+      // lands made every reactive reader recompute once per event: a long
+      // session's 1,500 events cost about a second before anything showed.
+      // So while catching up, events are held and applied in one pass when
+      // the last one the hello announced arrives (a timer drains them anyway,
+      // so a backlog that never reaches high_seq cannot hold the view).
+      if (!this.ready && this.highSeq > 0 && ev.t !== 'hello') {
+        this.held.push(ev)
+        if ((ev.seq ?? 0) >= this.highSeq) this.drainHeld()
+        else this.holdTimer ??= setTimeout(() => this.drainHeld(), 1500)
+        return
+      }
+      this.apply(ev)
     }
     ws.onclose = () => {
       if (this.closed) return
@@ -305,6 +319,17 @@ export class ChatConnection {
     // The log has to re-mount at the bottom of the rebuilt backlog rather than
     // hold the scroll position of a conversation that no longer exists.
     this.ready = false
+  }
+
+  // Events held while the backlog drains, applied together (see onmessage).
+  private held: AppEvent[] = []
+  private holdTimer: ReturnType<typeof setTimeout> | null = null
+  private drainHeld() {
+    if (this.holdTimer) clearTimeout(this.holdTimer)
+    this.holdTimer = null
+    const evs = this.held
+    this.held = []
+    for (const ev of evs) this.apply(ev)
   }
 
   private apply(ev: AppEvent) {
@@ -492,8 +517,10 @@ export class ChatConnection {
           this.rateLimit = { ...this.rateLimit, limited: false }
         }
         // A turn just finished; its pre-turn checkpoint is now recorded, so the
-        // changed-files card can offer to revert it.
-        void this.refreshCheckpoints()
+        // changed-files card can offer to revert it. Not for a replayed result:
+        // each one asked the server again, fifteen requests in a row on opening
+        // a long session, and markReady already asks once.
+        if (this.ready) void this.refreshCheckpoints()
         break
       case 'state':
         // A replayed state is history: the hello already said what the session

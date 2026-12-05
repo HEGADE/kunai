@@ -8,7 +8,7 @@
 // room from the title: a long title keeps its ellipsis where it was.
 
 use super::sidebar::ico;
-use super::{Overlay, Shell, forms, no_drag, toast};
+use super::{Overlay, Shell, browse, no_drag, toast};
 use crate::api::wire::Command;
 use crate::theme;
 use crate::ui::motion::{self, lerp};
@@ -163,7 +163,7 @@ impl Shell {
                 ring: None,
                 arm: None,
                 apart: false,
-                click: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open_browse(forms::Purpose::AddProject, cx))),
+                click: Box::new(cx.listener(|this, _: &ClickEvent, w, cx| this.open_browse(browse::Purpose::AddProject, w, cx))),
             },
             if looping {
                 Slot {

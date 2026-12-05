@@ -124,7 +124,12 @@ pub fn agent_pill(
     let clicks: Vec<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>> = items.iter().map(|i| open(i.tool_use_id.clone())).collect();
     // What the spread "+N" stands in for, named in its tooltip so nothing is
     // only a number.
-    let hidden: Vec<String> = items.iter().zip(&lay.spread).filter(|(_, s)| !s.1).map(|(i, _)| format!("{}  {}", i.n, i.name)).collect();
+    let hidden: Vec<(usize, SharedString, bool, bool)> = items
+        .iter()
+        .zip(&lay.spread)
+        .filter(|(_, s)| !s.1)
+        .map(|(i, _)| (i.n, i.name.clone(), i.command, i.running))
+        .collect();
     let target = if spread { 1. } else { 0. };
     div()
         .id("agent-pill")
@@ -246,6 +251,8 @@ impl super::ConversationView {
                     div()
                         .w_full()
                         .max_w(px(760.))
+                        // The composer's own padding, so the pill starts on its box's
+                        // left edge: the same line the dev-server pills start on.
                         .px(px(28.))
                         .child(div().relative().w_full().h(px(ROW)).child(measure).child(pill)),
                 )
@@ -355,7 +362,12 @@ fn slot(
 /// The "+N": a grey circle closing the stack at rest, a pill standing in for
 /// what did not fit once spread. Either may be absent. `hidden`, once
 /// spread, names what it stands in for.
-fn plus(rest: Option<(f32, SharedString)>, spread: Option<(f32, f32, SharedString)>, p: f32, hidden: Option<Vec<String>>) -> Option<AnyElement> {
+fn plus(
+    rest: Option<(f32, SharedString)>,
+    spread: Option<(f32, f32, SharedString)>,
+    p: f32,
+    hidden: Option<Vec<(usize, SharedString, bool, bool)>>,
+) -> Option<AnyElement> {
     let t = theme::calm();
     let (rx, rlabel) = match (&rest, &spread) {
         (Some((x, l)), _) => (*x, Some(l.clone())),
@@ -403,8 +415,10 @@ fn plus(rest: Option<(f32, SharedString)>, spread: Option<(f32, f32, SharedStrin
             )
             .when_some(hidden.filter(|h| more && !h.is_empty()), |d, h| {
                 let title: SharedString = format!("{} more", h.len()).into();
-                let note: SharedString = h.join("\n").into();
-                d.tooltip(move |_, cx| cx.new(|_| Tip { title: title.clone(), note: Some(note.clone()), mono: false }).into())
+                d.tooltip(move |_, cx| {
+                    let rows = h.iter().map(|(n, name, command, running)| crate::ui::tip::ListRow { n: *n, name: name.clone(), command: *command, running: *running }).collect();
+                    cx.new(|_| crate::ui::tip::ListTip { title: title.clone(), rows }).into()
+                })
             })
             .into_any_element(),
     )

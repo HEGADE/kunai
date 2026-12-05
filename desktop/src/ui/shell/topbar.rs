@@ -4,7 +4,7 @@
 // other screens it names the screen instead.
 
 use super::sidebar::ico;
-use super::{Screen, Shell, lights_inset, no_drag};
+use super::{Screen, Shell, no_drag};
 use crate::api::chat::project_name;
 use crate::api::socket::ConnStatus;
 use crate::model::SessionState;
@@ -58,7 +58,7 @@ impl Shell {
         (title, project, status)
     }
 
-    pub(super) fn render_topbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let session = self.screen == Screen::Session;
         let (title, project, status) = match self.screen {
@@ -87,10 +87,10 @@ impl Shell {
                 d.cursor_pointer()
                     .hover(|s| s.bg(theme::calm().sunk))
                     .child(ico("caret-down", 14., t.text3))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         let id = this.open.as_ref().map(|o| o.id.clone()).or_else(|| this.selected.clone());
                         if let Some(id) = id {
-                            let at = Shell::under_bar(this.sidebar_width() + 16.);
+                            let at = Shell::under_bar(this.title_x(window));
                             this.open_menu(&id, at, cx);
                         }
                     }))
@@ -109,11 +109,14 @@ impl Shell {
                 {
                     // The active tab is the one raised surface, and keeps the
                     // title's caret for the session's menu.
+                    // It keeps its full title (up to 420px) when the strip is
+                    // crowded; the other tabs give way instead. It used to be
+                    // the one that shrank, so with a few tabs open the title
+                    // of the session in front of you read "kun...".
                     let (dot, _) = self.tab_state(&id);
                     strip = strip.child(
                         div()
-                            .flex_shrink(1.)
-                            .min_w(px(90.))
+                            .flex_none()
                             .max_w(px(420.))
                             .h(px(36.))
                             .pl(px(10.))
@@ -168,11 +171,10 @@ impl Shell {
             right = right.children(self.render_actions(cx));
         }
 
-        // With the sidebar closed the rail is narrower than the Mac's window
-        // buttons, which then sit over the start of this bar: it starts
-        // after them instead of under them.
-        let rail = 56.;
-        let left_pad = if self.collapsed { 16_f32.max(lights_inset(_window) - rail + 12.) } else { 16. };
+        // With the sidebar closed this bar is the window's whole title row:
+        // on a Mac it starts after the window buttons, and the toggle then
+        // sits over the rail's column (rail.rs).
+        let left_pad = if self.collapsed { super::rail::title_row_pad(window) } else { 16. };
         // The empty part of the bar is the window's title bar: it drags.
         self.drag_area(div().id("topbar"), cx)
             .h(px(54.))
@@ -220,8 +222,11 @@ impl Shell {
         let t = theme::calm();
         let (dot, label) = self.tab_state(id);
         let sid = id.to_string();
+        // An inactive tab narrows when the strip is crowded, down to its dot,
+        // a few letters and its close button.
         no_drag(div().id(gpui::SharedString::from(format!("tab-{id}"))))
-            .flex_none()
+            .flex_shrink(1.)
+            .min_w(px(72.))
             .max_w(px(190.))
             .h(px(32.))
             .pl(px(10.))

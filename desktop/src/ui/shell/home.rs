@@ -8,7 +8,7 @@
 
 use super::overlay::{heading, item, note, panel, sep};
 use super::sidebar::ico;
-use super::{Shell, forms, toast};
+use super::{Shell, browse, toast};
 use crate::api::chat::project_name;
 use crate::model::SessionState;
 use crate::theme;
@@ -132,7 +132,7 @@ impl Shell {
                 }
                 p.child(sep()).child(
                     item("proj-browse", "Choose a folder\u{2026}", Some("Any folder on this machine".into()), false, false)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_browse(forms::Purpose::NewSession, cx))),
+                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_browse(browse::Purpose::NewSession, w, cx))),
                 )
             }
             Pick::Machine => {
