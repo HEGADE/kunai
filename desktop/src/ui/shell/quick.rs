@@ -13,7 +13,7 @@ use crate::api::wire::Command;
 use crate::model::{Block, SessionState};
 use crate::ui::quick::{QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickSession, WINDOW_H, WINDOW_W};
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, Subscription, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    AppContext as _, Bounds, Context, Entity, Subscription, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 
@@ -70,7 +70,9 @@ impl Shell {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("kunai".into()), appears_transparent: true, traffic_light_position: None }),
+                // No title bar at all: on a Mac even a see-through one brings the
+                // red, yellow and green buttons with it, which a launcher has no use for.
+                titlebar: None,
                 kind: WindowKind::PopUp,
                 focus: true,
                 show: true,
