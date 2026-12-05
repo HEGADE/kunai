@@ -15,13 +15,20 @@ use gpui::{Rgba, rgb};
 /// are stacked and legends listed in THIS order, never by size, so a quiet week
 /// for one agent cannot reshuffle the stack and repaint what the reader had
 /// already learned. Colour follows the agent, never its rank.
-pub const PALETTE: [(&str, u32); 4] = [("Claude", 0xd95926), ("Codex", 0x199e70), ("Grok", 0x3987e5), ("Kimi", 0xd55181)];
+///
+/// GLM's violet was found by searching against the same validator the web's
+/// palette went through: beside the three that occur it moves no worst pair
+/// and clears 3:1 on the cream canvas as well as the web's dark one, where an
+/// amber collapses onto Claude's clay and a blue-violet onto Grok's blue for a
+/// reader with deuteranopia (web/src/lib/agentColors.ts has the numbers).
+pub const PALETTE: [(&str, u32); 5] =
+    [("Claude", 0xd95926), ("Codex", 0x199e70), ("Grok", 0x3987e5), ("Kimi", 0xd55181), ("GLM", 0xa030b0)];
 
 /// The residual bucket for an unrecognised family: a neutral, because it is
 /// the absence of an identity, not a fifth one.
 pub const OTHER: u32 = 0x82838a;
 
-pub const AGENT_ORDER: [&str; 5] = ["Claude", "Codex", "Grok", "Kimi", "Other"];
+pub const AGENT_ORDER: [&str; 6] = ["Claude", "Codex", "Grok", "Kimi", "GLM", "Other"];
 
 pub fn agent_color(name: &str) -> Rgba {
     rgb(PALETTE.iter().find(|p| p.0 == name).map(|p| p.1).unwrap_or(OTHER))
@@ -55,8 +62,9 @@ mod tests {
         assert_eq!(agent_rank("Codex"), 1);
         assert_eq!(agent_rank("Grok"), 2);
         assert_eq!(agent_rank("Kimi"), 3);
-        assert_eq!(agent_rank("Other"), 4);
-        assert_eq!(agent_rank("Mystery"), 5);
+        assert_eq!(agent_rank("GLM"), 4);
+        assert_eq!(agent_rank("Other"), 5);
+        assert_eq!(agent_rank("Mystery"), 6);
         assert_eq!(agent_color("Mystery"), rgb(OTHER));
     }
 

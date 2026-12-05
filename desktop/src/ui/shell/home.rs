@@ -165,6 +165,7 @@ impl Shell {
                         move |this, _: &ClickEvent, w, cx| {
                             pick(this, w, cx);
                             this.home.cli = cli.clone();
+                            this.home.provider_model.clear();
                             cx.notify();
                         },
                     )));

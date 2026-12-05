@@ -1338,8 +1338,13 @@ pub fn effort_label(effort: &str) -> Option<String> {
 }
 
 /// The model's context window in tokens, per family (web/src/lib/context.ts).
-fn context_window(model: &str) -> i64 {
+pub fn context_window(model: &str) -> i64 {
     let m = model.to_lowercase();
+    // z.ai's `[1m]` suffix is what gives a GLM model its 1M window in the CLI;
+    // a bare GLM id is compacted at the CLI's ordinary window.
+    if m.ends_with("[1m]") {
+        return 1_000_000;
+    }
     for (family, window) in [
         ("opus", 1_000_000),
         ("sonnet", 1_000_000),
@@ -1359,6 +1364,14 @@ fn context_window(model: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A GLM model has the 1M window only with z.ai's [1m] suffix.
+    #[test]
+    fn a_glm_window_follows_the_suffix() {
+        assert_eq!(context_window("glm-5.4[1m]"), 1_000_000);
+        assert_eq!(context_window("glm-5.4"), 200_000);
+        assert_eq!(context_window("gpt-5.5"), 272_000);
+    }
 
     fn ev(json: &str) -> AppEvent {
         AppEvent::parse(json).unwrap()

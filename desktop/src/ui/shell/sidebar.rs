@@ -275,6 +275,16 @@ impl Shell {
         let tag = (self.machine_filter.is_none() && elsewhere && !row.machine.is_empty()).then(|| {
             div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(row.machine.to_string())
         });
+        // Whose model the session runs on, said only once the machine has more
+        // than one to choose from: on a Claude-only machine every row would
+        // carry the same mark and say nothing. A past session on a provider
+        // since removed keeps its mark, since that is the one row that differs.
+        let default = self.stats.clis.first().cloned().unwrap_or_else(|| "Claude".into());
+        let elsewhere_account = !row.account.is_empty() && row.account != default;
+        let mark = (self.stats.clis.len() > 1 || elsewhere_account).then(|| {
+            let account = if row.account.is_empty() { default.clone() } else { row.account.clone() };
+            crate::ui::brand::mark(self.brand_for(&account), 14.)
+        });
         div()
             .id(id)
             .flex_none()
@@ -288,6 +298,7 @@ impl Shell {
             .cursor_pointer()
             .when(on, |d| d.bg(t.sunk))
             .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .children(mark)
             .child(
                 div()
                     .flex_1()
@@ -381,12 +392,21 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(if self.offline.is_some() { t.ask } else { t.text3 })
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(line2),
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .when(self.offline.is_none(), |d| d.child(crate::ui::brand::mark(self.brand_for(&self.current_account()), 12.)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(if self.offline.is_some() { t.ask } else { t.text3 })
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(line2),
+                            ),
                     ),
             )
             .child(

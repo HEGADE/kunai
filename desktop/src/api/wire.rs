@@ -336,6 +336,8 @@ pub struct Stats {
     pub model_versions: std::collections::HashMap<String, String>,
     /// Provider name -> the model it serves ("Codex" -> "gpt-5.4").
     pub provider_models: std::collections::HashMap<String, String>,
+    /// Provider name -> which product it is ("codex", "grok", "glm", "kimi").
+    pub provider_kinds: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -375,6 +377,9 @@ pub struct CreateSession {
     /// A worktree made by POST /api/worktrees; the server makes it the cwd.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub worktree: String,
+    /// The upstream model to run when `cli` names a provider (glm-5.4).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provider_model: String,
 }
 
 #[cfg(test)]

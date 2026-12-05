@@ -270,6 +270,7 @@ impl Shell {
         self.settings_view = None;
         self.home.project = None;
         self.home.cli.clear();
+        self.home.provider_model.clear();
         self.home.is_repo.clear();
         self.home.branches = None;
         self.adopt_target(cx);
