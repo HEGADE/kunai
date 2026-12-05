@@ -113,6 +113,16 @@ impl Shell {
     /// The docked panel, at its current width, or nothing while it is shut.
     pub(super) fn render_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, moving) = self.dock.progress();
+        // Closing while the panel has the keyboard: hand it back to the
+        // screen, or it stays with a panel that is about to leave the tree
+        // and no key (Cmd+, to reopen included) reaches anything.
+        if !self.dock.open && self.settings_view.as_ref().is_some_and(|v| v.read(cx).has_focus(window, cx)) {
+            match self.screen {
+                super::Screen::Session => self.composer.update(cx, |c, cx| c.focus(window, cx)),
+                super::Screen::Home => self.home_composer.update(cx, |c, cx| c.focus(window, cx)),
+                _ => window.focus(&self.focus, cx),
+            }
+        }
         if moving {
             window.request_animation_frame();
         } else {

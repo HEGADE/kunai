@@ -301,6 +301,11 @@ impl SettingsView {
     /// Escape, while the panel is open: an open menu closes first, then an
     /// open flow is cancelled. False when there was nothing to close, and
     /// the panel itself should go.
+    /// Whether the panel or one of its fields has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         if self.menu.take().is_some() {
             cx.notify();
