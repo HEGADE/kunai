@@ -16,6 +16,10 @@ type Entry struct {
 	Name string `json:"name"`
 	Dir  bool   `json:"dir"`
 	Path string `json:"path"`
+	// Repo marks a folder that is a git checkout, and Branch the branch it is
+	// on, so a picker can tell a codebase from a folder of codebases.
+	Repo   bool   `json:"repo,omitempty"`
+	Branch string `json:"branch,omitempty"`
 }
 
 // Listing is a browsable directory: its absolute path, its parent (empty at
@@ -100,6 +104,8 @@ func List(dir string) (*Listing, error) {
 		}
 		return out[i].Name < out[j].Name
 	})
+
+	markRepos(abs, out)
 
 	parent := filepath.Dir(abs)
 	if parent == abs {
