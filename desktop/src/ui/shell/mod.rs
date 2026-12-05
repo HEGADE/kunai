@@ -693,9 +693,12 @@ impl Shell {
             placeholder: "Describe a task\u{2026}",
             provider: false,
         };
+        // Uploads from the new-session box go to the machine it starts on.
+        let server = self.client_of(&self.target.clone()).map(|c| c.base().to_string());
         self.home_composer.update(cx, |c, cx| {
             c.set_state(false, label, effort, cx);
             c.set_choices(choices, cx);
+            c.set_server(server, cx);
         });
     }
 
@@ -830,7 +833,7 @@ impl Shell {
     // --- starting and resuming ---
 
     /// Starts (or resumes) a session on machine `on`.
-    fn create(&mut self, on: String, body: CreateSession, prompt: Option<String>, worktree_of: Option<(String, String)>, cx: &mut Context<Self>) {
+    fn create(&mut self, on: String, body: CreateSession, prompt: Option<Command>, worktree_of: Option<(String, String)>, cx: &mut Context<Self>) {
         let resuming = !body.resume.is_empty();
         if resuming {
             self.resuming = Some(body.resume.clone());
@@ -844,7 +847,9 @@ impl Shell {
                 // A worktree is made first and handed to the session as a
                 // path; the server makes it the session's folder.
                 if let Some((repo, base)) = worktree_of {
-                    body.worktree = c.create_worktree(&repo, &base, prompt.as_deref().unwrap_or(""))?;
+                    // The worktree is named from what the first message asks for.
+                    let task = prompt.as_ref().map(|p| p.text.as_str()).unwrap_or("");
+                    body.worktree = c.create_worktree(&repo, &base, task)?;
                 }
                 c.create_session(&body).map(|m| (m, prompt))
             },
@@ -859,7 +864,7 @@ impl Shell {
                         }
                         this.open_session(&id, cx);
                         if let Some(p) = prompt {
-                            this.send(Command::prompt(p));
+                            this.send(p);
                         }
                         this.kick();
                     }
@@ -903,15 +908,22 @@ impl Shell {
     fn on_home_composer(&mut self, ev: &ComposerEvent, cx: &mut Context<Self>) {
         let text = match ev {
             ComposerEvent::Send(text) => text,
+            // Files staged on the new-session box were uploaded to the machine
+            // the session starts on, so they go with its first message.
+            ComposerEvent::SendWith { text, attachments } => return self.start_from_home(text.clone(), attachments.clone(), cx),
             ComposerEvent::SetModel(m) => return self.home_pick(|h| h.model = m.clone(), cx),
             ComposerEvent::SetEffort(e) => return self.home_pick(|h| h.effort = e.clone(), cx),
             ComposerEvent::SetMode(m) => return self.home_pick(|h| h.mode = m.clone(), cx),
             ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
-            // The new-session box has no files (no server set) and no loop.
-            ComposerEvent::SendWith { .. } | ComposerEvent::StopLoop | ComposerEvent::Stop => return,
+            // The new-session box has no loop to stop.
+            ComposerEvent::StopLoop | ComposerEvent::Stop => return,
         };
+        self.start_from_home(text.clone(), Vec::new(), cx);
+    }
+
+    fn start_from_home(&mut self, text: String, attachments: Vec<crate::api::wire::Attachment>, cx: &mut Context<Self>) {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && attachments.is_empty() {
             return;
         }
         let Some(cwd) = self.home.project.clone() else {
@@ -927,7 +939,8 @@ impl Shell {
             cli: self.home.cli.clone(),
             ..Default::default()
         };
-        self.create(self.target.clone(), body, Some(text), worktree, cx);
+        let first = if attachments.is_empty() { Command::prompt(text) } else { Command::prompt_with(text, attachments) };
+        self.create(self.target.clone(), body, Some(first), worktree, cx);
     }
 
     fn home_pick(&mut self, set: impl FnOnce(&mut HomeState), cx: &mut Context<Self>) {
