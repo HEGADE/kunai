@@ -20,6 +20,7 @@ mod tools;
 use crate::api::wire::RevertPreview;
 use crate::model::{Block, Conversation, Divider, FileDiff, Id, PermissionAsk, Step, StepOutput, TurnFooter};
 use crate::theme::{self, Theme};
+use crate::ui::motion;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyBinding, ListAlignment, ListHorizontalSizingBehavior, ListState, MouseButton, MouseDownEvent,
@@ -155,6 +156,30 @@ pub struct ConversationView {
     /// The copy button that just copied, to say so for a moment.
     copied: Option<(String, Instant)>,
     question: Option<question::QuestionForm>,
+    /// Rows that arrived while the session was open, by identity, with when:
+    /// they ease into place. Rows already there when it opened, and older
+    /// turns paged in above, never animate (nothing arrived; it was loaded).
+    born: HashMap<u64, Instant>,
+}
+
+/// Who a row is, as opposed to what it shows: the same reply stays the same
+/// row while its text streams in, so it eases in once rather than on every
+/// token. None for rows that should never animate.
+fn row_identity(c: &Conversation, kind: RowKind) -> Option<u64> {
+    let turn_key = |i: usize| c.turns.get(i).map(|t| t.key);
+    let id = match kind {
+        RowKind::Older | RowKind::Empty | RowKind::End => return None,
+        RowKind::Divider(i) => hash_of(|h| (1u8, turn_key(i)).hash(h)),
+        RowKind::User(i) => hash_of(|h| (2u8, turn_key(i)).hash(h)),
+        RowKind::Block { turn, block, .. } => hash_of(|h| (3u8, turn_key(turn), block).hash(h)),
+        RowKind::Footer(i) => hash_of(|h| (4u8, turn_key(i)).hash(h)),
+        RowKind::Thinking => hash_of(|h| 5u8.hash(h)),
+        RowKind::Live { .. } => hash_of(|h| 6u8.hash(h)),
+        RowKind::Agents => hash_of(|h| 7u8.hash(h)),
+        RowKind::Queued(i) => hash_of(|h| (8u8, c.queued.get(i).map(|q| q.id.clone())).hash(h)),
+        RowKind::Permission => hash_of(|h| (9u8, c.pending.first().map(|p| p.id.clone())).hash(h)),
+    };
+    Some(id)
 }
 
 impl EventEmitter<ConversationEvent> for ConversationView {}
@@ -299,6 +324,7 @@ impl ConversationView {
             explain: None,
             copied: None,
             question: None,
+            born: HashMap::new(),
         };
         this.refresh_markdown();
         this
@@ -331,6 +357,8 @@ impl ConversationView {
         let prepended = same_session
             && self.conversation.turns.first().map(|t| t.key) != conversation.turns.first().map(|t| t.key)
             && !self.conversation.turns.is_empty();
+        let old_ids: Vec<u64> =
+            self.rows.iter().filter_map(|r| row_identity(&self.conversation, r.kind)).collect();
         self.conversation = conversation;
         self.received = Instant::now();
         if !same_session {
@@ -346,6 +374,7 @@ impl ConversationView {
             self.question = None;
             self.error_seen = self.conversation.error.as_ref().map(|e| e.0).unwrap_or(0);
             self.sel.borrow_mut().reset();
+            self.born.clear();
             self.rows = rows;
             self.list.reset(self.rows.len());
         } else {
@@ -365,6 +394,20 @@ impl ConversationView {
             if prefix != old.len() || prefix != rows.len() {
                 self.list.splice(prefix..old.len() - suffix, rows.len() - suffix - prefix);
             }
+            // What is new at the END arrived just now; what is new at the top
+            // was paged in from disk and must not animate.
+            if !prepended {
+                let before: HashSet<u64> = old_ids.into_iter().collect();
+                let now = Instant::now();
+                for r in &rows {
+                    if let Some(id) = row_identity(&self.conversation, r.kind)
+                        && !before.contains(&id)
+                    {
+                        self.born.entry(id).or_insert(now);
+                    }
+                }
+            }
+            self.born.retain(|_, at| at.elapsed() < motion::SETTLE);
             self.rows = rows;
             if new_turn {
                 self.list.scroll_to_end();
@@ -597,13 +640,31 @@ impl ConversationView {
             },
             RowKind::End => div().h(px(2.)).into_any_element(),
         };
+        // A row that just arrived rises a few pixels into place as it fades in.
+        let arriving = row_identity(&self.conversation, row.kind)
+            .and_then(|id| self.born.get(&id))
+            .map(|at| at.elapsed().as_secs_f32() / motion::SETTLE.as_secs_f32())
+            .filter(|p| *p < 1.)
+            .map(motion::ease_out);
+        if arriving.is_some() {
+            window.request_animation_frame();
+        }
         div()
             .id(ElementId::NamedInteger("row".into(), ix as u64))
             .w_full()
             .flex()
             .justify_center()
             .pt(px(self.top_gap(ix)))
-            .child(div().w_full().max_w(px(760.)).px(px(28.)).child(body))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(760.))
+                    .px(px(28.))
+                    .when_some(arriving, |d, p| {
+                        d.relative().top(px(motion::travel::RISE * (1. - p))).opacity(p)
+                    })
+                    .child(body),
+            )
             .into_any_element()
     }
 
