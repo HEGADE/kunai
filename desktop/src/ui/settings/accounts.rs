@@ -278,9 +278,6 @@ impl SettingsView {
                 .when(r.ready == Some(false), |d| d.opacity(0.75))
                 .child(dot(d))
                 .child(widgets::label(r.name.clone(), status.map(SharedString::from)));
-            if r.default {
-                el = el.child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text3).child("DEFAULT"));
-            }
             el = el.child(button(
                 SharedString::from(format!("reauth-{i}")),
                 "Sign in again",
@@ -288,16 +285,21 @@ impl SettingsView {
                 idle,
                 cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)),
             ));
-            if !r.default {
+            // The last slot is the same width on every row (Remove, or DEFAULT
+            // where an account cannot be removed), so the actions line up.
+            let slot = div().w(px(72.)).flex_none().flex().justify_end();
+            el = el.child(if r.default {
+                slot.child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text3).child("DEFAULT"))
+            } else {
                 let name = r.name.clone();
-                el = el.child(button(
+                slot.child(button(
                     SharedString::from(format!("remove-account-{i}")),
                     "Remove",
                     Weight::Danger,
                     idle,
                     cx.listener(move |this, _, _, cx| this.remove_account(name.clone(), cx)),
-                ));
-            }
+                ))
+            });
             list = list.child(el);
         }
         if idle {
