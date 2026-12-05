@@ -223,6 +223,9 @@ impl Shell {
             .gap(px(6.))
             .pl(px(left_pad))
             .pr(px(14.))
+            // Closed, the sidebar's toggle sits first in the bar, right after
+            // the window buttons, rather than alone at the top of the rail.
+            .when(self.collapsed, |d| d.child(self.toggle_button(cx)))
             .child(left)
             .child(right)
             .into_any_element()

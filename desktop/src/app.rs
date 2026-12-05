@@ -88,7 +88,9 @@ fn load_fonts(cx: &App) -> anyhow::Result<()> {
 
 /// Where the Mac's window buttons sit: centred on the sidebar header row.
 pub const TRAFFIC_X: f32 = 18.;
-pub const TRAFFIC_Y: f32 = 24.;
+/// The buttons are 14pt tall, so 20 puts their centre at 27: the same line
+/// as the top bar's title and the open sidebar's header.
+pub const TRAFFIC_Y: f32 = 20.;
 
 pub fn run() {
     let opts = parse_args();

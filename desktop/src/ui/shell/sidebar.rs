@@ -26,7 +26,7 @@ impl Shell {
         if self.collapsed { self.render_rail(window, cx) } else { self.render_open_sidebar(window, cx) }
     }
 
-    fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         no_drag(div().id("toggle-sidebar"))
             .size(px(32.))
@@ -157,7 +157,9 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(10.))
+            // 7 + half the 40px header = 27, the top bar's centre line, so the
+            // wordmark, the window buttons and the session title share one line.
+            .pt(px(7.))
             .px(px(10.))
             .pb(px(12.))
             .child(header)
@@ -382,8 +384,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .when(lights_inset(window) > 0., |d| d.pt(px(30.)))
-                    .child(div().h(px(40.)).flex().items_center().child(self.toggle_button(cx))),
+                    // Closed, the toggle lives in the top bar beside the
+                    // window buttons; this strip only keeps the icons clear of
+                    // the chrome (and of the buttons on a Mac).
+                    .h(px(if lights_inset(window) > 0. { 44. } else { 30. })),
             )
             .child(nav)
             .child(self.account(true, cx))
