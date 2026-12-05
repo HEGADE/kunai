@@ -1,14 +1,15 @@
-// Machines: the fleet, picking which machine the other sections are about,
-// finding and adding machines, and updating one.
+// Manage machines: the fleet page. Every machine, what it runs, updating one,
+// finding and adding machines, removing one. A machine's name opens its own
+// tab, where its settings are.
 //
 // The update control lives here as well as in any nudge elsewhere on purpose:
 // on the web the home banner was once the only way to update, a refactor
 // dropped it, and a machine was left unable to offer the update that would
 // have fixed it. Settings is where you go to act on a machine.
 
-use super::widgets::{self, Dot, Weight, button, card, dot, row};
-use super::{SettingsView, fail};
-use crate::api::settings::{MachineStats, latest_version, req, update_available};
+use super::widgets::{self, Dot, Weight, button, dot, row};
+use super::{Machine, SettingsView, fail};
+use crate::api::settings::{Api, MachineInfo, MachineStats, latest_version, req, update_available};
 use crate::theme;
 use futures::StreamExt;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
@@ -211,36 +212,39 @@ impl SettingsView {
         });
     }
 
+
+    /// One machine's line under its name: what it runs, or why nothing is
+    /// known about it.
+    fn machine_sub(m: &Machine) -> String {
+        match &m.stats {
+            Some(s) => {
+                let mut v = format!(
+                    "kunai {} \u{b7} claude {}",
+                    if s.kunai_version.is_empty() { "\u{2014}" } else { &s.kunai_version },
+                    if s.claude_version.is_empty() { "\u{2014}" } else { &s.claude_version }
+                );
+                if !s.arch.is_empty() {
+                    v.push_str(&format!(" \u{b7} {}/{}", s.os, s.arch));
+                }
+                v
+            }
+            None if !m.online => "Offline".into(),
+            None if m.info.url.is_empty() => "this machine".into(),
+            None => m.info.url.clone(),
+        }
+    }
+
     pub(super) fn render_machines(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
-        let many = self.machines.len() > 1;
-        let sel = self.sel_id();
-        let mut list = card();
+        let mut list = widgets::list();
         if self.machines.is_empty() {
-            list = list.child(row(true).child(widgets::sub_text(if self.machines_loaded { "No machines yet." } else { "Reading the fleet\u{2026}" })));
+            list = list.child(widgets::empty(if self.machines_loaded { "No machines yet." } else { "Reading the fleet\u{2026}" }, None));
         }
         for (i, m) in self.machines.iter().enumerate() {
             let id = m.info.id.clone();
-            let chosen = many && sel == id;
-            let sub = match &m.stats {
-                Some(s) => {
-                    let mut v = format!(
-                        "kunai {} \u{b7} claude {}",
-                        if s.kunai_version.is_empty() { "\u{2014}" } else { &s.kunai_version },
-                        if s.claude_version.is_empty() { "\u{2014}" } else { &s.claude_version }
-                    );
-                    if !s.arch.is_empty() {
-                        v.push_str(&format!(" \u{b7} {}/{}", s.os, s.arch));
-                    }
-                    v
-                }
-                None if !m.online => "Offline".into(),
-                None => if m.info.url.is_empty() { "this machine".into() } else { m.info.url.clone() },
-            };
-            let tag = |s: &str, on: bool| {
-                div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(if on { t.text2 } else { t.text3 }).child(s.to_uppercase())
-            };
             let pick_id = id.clone();
+            // The name opens that machine's own tab: this page is for the
+            // fleet, the tab is for changing one machine.
             let left = div()
                 .id(SharedString::from(format!("machine-{i}")))
                 .flex_1()
@@ -256,14 +260,11 @@ impl SettingsView {
                         .gap(px(8.))
                         .child(dot(if m.online { Dot::On } else { Dot::Off }))
                         .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(m.info.label.clone()))
-                        .when(m.info.is_self, |d| d.child(tag("this one", false)))
-                        .when(chosen, |d| d.child(tag("showing", true))),
+                        .when(m.info.is_self, |d| d.child(div().text_size(px(12.)).text_color(t.text3).child("this machine"))),
                 )
-                .child(widgets::mono_text(sub).text_color(t.text3))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pick_machine(pick_id.clone(), cx);
-                }));
-            let mut r = row(i == 0).when(chosen, |d| d.bg(t.canvas)).child(left);
+                .child(widgets::mono_text(Self::machine_sub(m)).text_color(t.text3))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_machine(pick_id.clone(), cx)));
+            let mut r = row(i == 0).child(left);
             if self.outdated(m.stats.as_ref()) || self.mach.updating.contains_key(&id) {
                 let busy = self.mach.updating.contains_key(&id);
                 let uid = id.clone();
@@ -287,7 +288,7 @@ impl SettingsView {
             }
             list = list.child(r);
             if let Some(e) = self.mach.update_error.get(&id) {
-                list = list.child(div().px(px(16.)).pb(px(12.)).child(widgets::bad_text(format!("Update failed: {e}"))));
+                list = list.child(div().pb(px(12.)).child(widgets::bad_text(format!("Update failed: {e}"))));
             }
         }
 
@@ -296,10 +297,8 @@ impl SettingsView {
             out = out.child(widgets::note(e.clone()));
         }
         out = out.child(
-            div()
-                .mt(px(14.))
-                .flex()
-                .gap(px(8.))
+            widgets::actions()
+                .mt(px(18.))
                 .child(button(
                     "add-a-machine",
                     "Add a machine",
@@ -310,7 +309,7 @@ impl SettingsView {
                 .child(button(
                     "find-machines",
                     if self.mach.discovering { "Scanning the tailnet\u{2026}" } else { "Find machines" },
-                    Weight::Plain,
+                    Weight::Ghost,
                     !self.mach.discovering,
                     cx.listener(|this, _, _, cx| this.discover(cx)),
                 ))
@@ -331,26 +330,65 @@ impl SettingsView {
         if self.mach.adding_open {
             let can = !self.mach.adding && !self.text(&self.inputs.machine_url, cx).trim().is_empty();
             out = out.child(
-                card().mt(px(12.)).p(px(16.)).gap(px(12.)).child(
-                    div()
-                        .flex()
-                        .gap(px(12.))
-                        .child(div().flex_1().child(widgets::field_label("Label")).child(self.inputs.machine_label.clone()))
-                        .child(div().flex_1().child(widgets::field_label("Address")).child(self.inputs.machine_url.clone())),
-                )
-                .child(div().flex().child(button(
-                    "add-machine",
-                    if self.mach.adding { "Adding\u{2026}" } else { "Add machine" },
-                    Weight::Solid,
-                    can,
-                    cx.listener(|this, _, _, cx| this.add_machine(cx)),
-                ))),
+                widgets::flow()
+                    .child(widgets::flow_head("Add by address", None))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(div().flex_1().child(widgets::field_label("Label")).child(self.inputs.machine_label.clone()))
+                            .child(div().flex_1().child(widgets::field_label("Address")).child(self.inputs.machine_url.clone())),
+                    )
+                    .child(widgets::actions().child(button(
+                        "add-machine",
+                        if self.mach.adding { "Adding\u{2026}" } else { "Add machine" },
+                        Weight::Solid,
+                        can,
+                        cx.listener(|this, _, _, cx| this.add_machine(cx)),
+                    ))),
             );
         }
         out.child(widgets::note(
-            "Add a machine installs kunai on another computer over SSH. Machines on your tailnet that already run it are found on their own; adding by address is for one that discovery cannot see. Pick a machine to change its settings in the sections under its name.",
+            "Add a machine installs kunai on another computer over SSH. Machines on your tailnet that already run it are found on their own; adding by address is for one that discovery cannot see. Each machine's settings are under its own tab above.",
         ))
         .into_any_element()
     }
 }
 
+/// The machine list, with this machine always in it and each one's stats.
+/// The self entry is reached at the address this app is talking to, which is
+/// the one proven reachable (the registry's URL for it is its tailnet name).
+pub(super) fn fetch_fleet(hub: &Api, base: &str, known: Vec<(MachineInfo, Api)>) -> Vec<Machine> {
+    let infos: Vec<MachineInfo> = match hub.fetch::<Vec<MachineInfo>>(&req::machines()) {
+        Ok(v) => v,
+        // Keep whatever we had; a blipped answer must not empty the list.
+        Err(_) if !known.is_empty() => known.iter().map(|(i, _)| i.clone()).collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut infos = infos;
+    if !infos.iter().any(|m| m.is_self) {
+        infos.insert(0, MachineInfo { id: "self".into(), label: String::new(), url: String::new(), is_self: true });
+    }
+    let handles: Vec<_> = infos
+        .into_iter()
+        .map(|info| {
+            let api = if info.is_self || info.url.is_empty() { Api::new(base) } else { Api::new(&info.url) };
+            std::thread::spawn(move || {
+                let stats = api.fetch::<MachineStats>(&req::stats());
+                (info, api, stats)
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .map(|(mut info, api, stats)| {
+            let online = stats.is_ok();
+            let stats = stats.ok();
+            if info.label.is_empty() {
+                info.label = stats.as_ref().map(|s| s.hostname.clone()).filter(|h| !h.is_empty()).unwrap_or_else(|| "This machine".into());
+            }
+            Machine { info, api, online, stats }
+        })
+        .collect()
+}

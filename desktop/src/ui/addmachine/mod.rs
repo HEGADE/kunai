@@ -27,7 +27,7 @@ use crate::remote::ssh::{Auth, ConnectError, Target};
 use crate::remote::{self, Event};
 use crate::theme;
 use crate::ui::conversation::spinner::Spinner;
-use crate::ui::settings::input::{InputEvent, TextInput};
+use crate::ui::shell::input::{InputEvent, TextInput};
 use crate::ui::settings::widgets::{self, Weight, button, ico};
 use futures::StreamExt;
 use gpui::{
@@ -330,17 +330,17 @@ pub struct AddMachine {
 
 impl AddMachine {
     fn new(hub: Api, hooks: Hooks, cx: &mut Context<Self>) -> Self {
-        let field = |cx: &mut Context<Self>, ph: &str| cx.new(|cx| TextInput::new(ph.to_string(), cx));
+        let field = |cx: &mut Context<Self>, ph: &str| cx.new(|cx| TextInput::new(ph.to_string(), cx).framed());
         let host = field(cx, "studio.local or 192.168.1.20");
-        let port = cx.new(|cx| TextInput::new("22", cx).digits());
+        let port = cx.new(|cx| TextInput::new("22", cx).digits().framed());
         port.update(cx, |i, cx| i.set_text("22", cx));
         let user = field(cx, "you");
         if let Ok(me) = std::env::var("USER") {
             user.update(cx, |i, cx| i.set_text(&me, cx));
         }
-        let key_path = cx.new(|cx| TextInput::new("~/.ssh/id_ed25519", cx).mono());
-        let passphrase = cx.new(|cx| TextInput::new("only if the key has one", cx).secret());
-        let password = cx.new(|cx| TextInput::new("", cx).secret());
+        let key_path = cx.new(|cx| TextInput::new("~/.ssh/id_ed25519", cx).mono().framed());
+        let passphrase = cx.new(|cx| TextInput::new("only if the key has one", cx).secret().framed());
+        let password = cx.new(|cx| TextInput::new("", cx).secret().framed());
         for i in [&host, &port, &user, &key_path, &passphrase, &password] {
             cx.subscribe(i, |this, _, ev: &InputEvent, cx| match ev {
                 InputEvent::Changed => cx.notify(),
@@ -349,6 +349,9 @@ impl AddMachine {
                         this.connect(cx);
                     }
                 }
+                // Escape in a field closes the sheet, as it does elsewhere on it.
+                InputEvent::Cancel => this.dismiss(cx),
+                InputEvent::Up | InputEvent::Down => {}
             })
             .detach();
         }

@@ -10,11 +10,11 @@
 // Below the list sits the one account setting that is not a credential:
 // moving a session to another account when one hits its limit.
 
-use super::widgets::{self, Dot, Weight, button, card, dot, row};
+use super::widgets::{self, Dot, Weight, button, dot, row};
 use super::{SettingsView, fail};
 use crate::api::settings::{AccountInfo, Api, LoginStart, LoginStatus, req};
 use crate::theme;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Step {
@@ -246,19 +246,27 @@ impl SettingsView {
         });
     }
 
+
+    fn start_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.acc.success = None;
+        self.acc.step = Step::Name;
+        self.inputs.account_name.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
     pub(super) fn render_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let a = &self.acc;
         let idle = a.step == Step::Idle;
         let mut out = div().flex().flex_col();
         if let Some(s) = &a.success {
-            out = out.child(widgets::sub_text(s.clone()).text_color(t.ok).mb(px(10.)));
+            out = out.child(widgets::sub_text(s.clone()).text_color(t.ok).mb(px(6.)));
         }
         if let Some(e) = &a.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(10.)));
+            out = out.child(widgets::bad_text(e.clone()).mb(px(6.)));
         }
 
-        let mut list = card();
+        let mut list = widgets::list();
         if a.rows.is_empty() && !a.loaded {
             list = list.child(row(true).child(dot(Dot::Checking)).child(widgets::sub_text("Checking\u{2026}")));
         }
@@ -275,21 +283,20 @@ impl SettingsView {
             };
             let name = r.name.clone();
             let mut el = row(i == 0)
-                .when(r.ready == Some(false), |d| d.opacity(0.75))
                 .child(dot(d))
-                .child(widgets::label(r.name.clone(), status.map(SharedString::from)));
-            el = el.child(button(
-                SharedString::from(format!("reauth-{i}")),
-                "Sign in again",
-                Weight::Ghost,
-                idle,
-                cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)),
-            ));
-            // The last slot is the same width on every row (Remove, or DEFAULT
+                .child(widgets::label(r.name.clone(), status.map(SharedString::from)).when(r.ready == Some(false), |d| d.opacity(0.75)))
+                .child(button(
+                    SharedString::from(format!("reauth-{i}")),
+                    "Sign in again",
+                    Weight::Ghost,
+                    idle,
+                    cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)),
+                ));
+            // The last slot is the same width on every row (Remove, or Default
             // where an account cannot be removed), so the actions line up.
             let slot = div().w(px(72.)).flex_none().flex().justify_end();
             el = el.child(if r.default {
-                slot.child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text3).child("DEFAULT"))
+                slot.child(div().text_size(px(12.)).text_color(t.text3).child("Default"))
             } else {
                 let name = r.name.clone();
                 slot.child(button(
@@ -302,25 +309,15 @@ impl SettingsView {
             });
             list = list.child(el);
         }
-        if idle {
-            list = list.child(
-                row(a.rows.is_empty() && a.loaded)
-                    .id("add-account")
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme::calm().canvas))
-                    .child(div().size(px(22.)).rounded_full().bg(t.sunk).flex().items_center().justify_center().child(widgets::ico("plus", 13., t.text2)))
-                    .child(widgets::label("Add account", Some("Sign in another Claude subscription".into())))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.acc.success = None;
-                        this.acc.step = Step::Name;
-                        this.inputs.account_name.update(cx, |i, cx| i.focus(window, cx));
-                        cx.notify();
-                    })),
-            );
-        }
         out = out.child(list);
-
-        if !idle {
+        if idle {
+            if a.rows.is_empty() && a.loaded {
+                let add = button("add-account", "Add account", Weight::Solid, true, cx.listener(|this, _, window, cx| this.start_add_account(window, cx)));
+                out = out.child(widgets::empty("No accounts yet.", Some(add.into_any_element())));
+            } else if a.loaded || !a.rows.is_empty() {
+                out = out.child(widgets::add_button("add-account", "Add account", cx.listener(|this, _, window, cx| this.start_add_account(window, cx))));
+            }
+        } else {
             out = out.child(self.render_account_flow(window, cx));
         }
 
@@ -330,7 +327,7 @@ impl SettingsView {
         {
             let on = s.failover;
             out = out.child(
-                card().mt(px(20.)).child(
+                widgets::list().mt(px(14.)).border_t_1().border_color(t.line).child(
                     row(true)
                         .child(widgets::label(
                             "Move to another account at the limit",
@@ -344,19 +341,8 @@ impl SettingsView {
     }
 
     fn render_account_flow(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
         let a = &self.acc;
-        let head = |title: String, step: Option<&str>| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .mb(px(10.))
-                .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .children(step.map(|s| div().text_size(px(12.)).text_color(t.text3).child(s.to_string())))
-        };
-        let lead = |s: String| div().text_size(px(13.5)).line_height(px(20.)).text_color(t.text2).mb(px(8.)).child(s);
-        let mut flow = card().mt(px(14.)).p(px(18.));
+        let mut flow = widgets::flow();
         let cancel = |enabled: bool, cx: &mut Context<Self>| {
             button("account-cancel", "Cancel", Weight::Ghost, enabled, cx.listener(|this, _, _, cx| {
                 this.reset_account_flow(cx);
@@ -367,33 +353,36 @@ impl SettingsView {
             Step::Name => {
                 let can = !a.busy && !self.text(&self.inputs.account_name, cx).trim().is_empty();
                 flow = flow
-                    .child(head("New account".into(), Some("Step 1 of 2")))
+                    .child(widgets::flow_head("New account", Some("Step 1 of 2")))
                     .child(widgets::field_label("Name this account"))
-                    .child(self.inputs.account_name.clone())
+                    .child(div().max_w(px(360.)).child(self.inputs.account_name.clone()))
                     .child(widgets::sub_text("A label only, so you can tell your accounts apart.").mt(px(6.)))
                     .children(a.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(
-                        div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(true, cx)).child(button(
-                            "account-continue",
-                            if a.busy { "Preparing\u{2026}" } else { "Continue" },
-                            Weight::Solid,
-                            can,
-                            cx.listener(|this, _, _, cx| this.begin_account_link(cx)),
-                        )),
-                    );
+                    .child(widgets::actions().child(button(
+                        "account-continue",
+                        if a.busy { "Preparing\u{2026}" } else { "Continue" },
+                        Weight::Solid,
+                        can,
+                        cx.listener(|this, _, _, cx| this.begin_account_link(cx)),
+                    ))
+                    .child(cancel(true, cx)));
             }
             Step::Reauth => {
                 flow = flow
-                    .child(head(format!("Sign in again to {}", a.name), None))
-                    .child(lead(if a.busy {
-                        "Preparing the sign-in link\u{2026}".into()
+                    .child(widgets::flow_head(format!("Sign in again to {}", a.name), None))
+                    .child(widgets::lead(if a.busy {
+                        "Preparing the sign-in link\u{2026}".to_string()
                     } else {
-                        "Sign in to reconnect this account. Your existing conversations stay with it.".into()
+                        "Sign in to reconnect this account. Your existing conversations stay with it.".to_string()
                     }))
                     .children(a.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(4.))))
-                    .child(div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(true, cx)).when(!a.busy, |d| {
-                        d.child(button("account-retry", "Try again", Weight::Solid, true, cx.listener(|this, _, _, cx| this.begin_link(cx))))
-                    }));
+                    .child(
+                        widgets::actions()
+                            .when(!a.busy, |d| {
+                                d.child(button("account-retry", "Try again", Weight::Solid, true, cx.listener(|this, _, _, cx| this.begin_link(cx))))
+                            })
+                            .child(cancel(true, cx)),
+                    );
             }
             Step::Link | Step::Saving => {
                 let saving = a.step == Step::Saving;
@@ -401,30 +390,27 @@ impl SettingsView {
                 let url = a.url.clone();
                 let url2 = a.url.clone();
                 flow = flow
-                    .child(head(
+                    .child(widgets::flow_head(
                         format!("{} {}", if a.reauth { "Sign in again to" } else { "Sign in" }, a.name),
                         (!a.reauth).then_some("Step 2 of 2"),
                     ))
                     .when(a.reauth, |d| {
-                        d.child(lead("Use the same Claude account to renew its login. Your account name and conversations will stay in place.".into()))
+                        d.child(widgets::lead("Use the same Claude account to renew its login. Your account name and conversations will stay in place."))
                     })
-                    .child(lead(format!(
+                    .child(widgets::lead(format!(
                         "Open the sign-in page, log in as the account you want {} to be, then paste the code it gives back.",
                         a.name
                     )))
                     .child(widgets::sub_text(
                         "The link opens Claude, not kunai, so it is safe to send to whoever owns the account: they sign in, and only the code comes back. Copy all of what the page gives back, including everything after the #. If it ends on a \"can't reach the site\" error instead, that is expected too: copy the whole address out of the browser bar.",
-                    ))
+                    ).max_w(px(600.)))
                     .child(
-                        div()
-                            .mt(px(14.))
-                            .flex()
-                            .gap(px(8.))
-                            .child(button("open-signin", "Open the sign-in page", Weight::Solid, !url.is_empty(), move |_, _, cx| cx.open_url(&url)))
+                        widgets::actions()
+                            .child(button("open-signin", "Open the sign-in page", Weight::Plain, !url.is_empty(), move |_, _, cx| cx.open_url(&url)))
                             .child(button(
                                 "copy-signin",
                                 if a.copied { "Copied" } else { "Copy link" },
-                                Weight::Plain,
+                                Weight::Ghost,
                                 !url2.is_empty(),
                                 cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(url2.clone()));
@@ -436,13 +422,15 @@ impl SettingsView {
                     .child(div().mt(px(16.)).child(widgets::field_label("Paste the code")).child(self.inputs.account_code.clone()))
                     .children(a.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
                     .child(
-                        div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(!saving, cx)).child(button(
-                            "account-finish",
-                            if saving { "Signing in\u{2026}" } else { "Finish" },
-                            Weight::Solid,
-                            can,
-                            cx.listener(|this, _, _, cx| this.finish_account_login(cx)),
-                        )),
+                        widgets::actions()
+                            .child(button(
+                                "account-finish",
+                                if saving { "Signing in\u{2026}" } else { "Finish" },
+                                Weight::Solid,
+                                can,
+                                cx.listener(|this, _, _, cx| this.finish_account_login(cx)),
+                            ))
+                            .child(cancel(!saving, cx)),
                     );
             }
             Step::Idle => {}

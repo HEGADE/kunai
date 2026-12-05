@@ -8,7 +8,7 @@
 // Save beside it; nothing is sent while a number is half typed.
 
 use super::{SettingsView, fail};
-use super::widgets::{self, Weight, button, card, checkbox, row};
+use super::widgets::{self, Weight, button, checkbox, row};
 use crate::api::settings::{MachineStats, ThermalConfig, req};
 use crate::theme;
 use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, div, prelude::*, px};
@@ -110,7 +110,7 @@ impl SettingsView {
         });
     }
 
-    fn limit(label: &str, input: &Entity<super::input::TextInput>, unit: &str) -> impl IntoElement {
+    fn limit(label: &str, input: &Entity<crate::ui::shell::input::TextInput>, unit: &str) -> impl IntoElement {
         let t = theme::calm();
         div()
             .flex()
@@ -124,12 +124,11 @@ impl SettingsView {
     }
 
     pub(super) fn render_unattended(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
         let Some(s) = self.sel_stats().cloned() else {
             return widgets::note("This machine has not reported its state yet.").into_any_element();
         };
         let busy = self.unatt.thermal_busy;
-        let mut c = card();
+        let mut c = widgets::list();
         let mut first = true;
         if s.keep_awake_supported {
             let on = s.keep_awake;
@@ -190,7 +189,9 @@ impl SettingsView {
             if dirty {
                 limits = limits.child(button("save-limits", if busy { "Saving\u{2026}" } else { "Save" }, Weight::Solid, !busy, cx.listener(|this, _, _, cx| this.commit_limits(cx))));
             }
-            let mut sub = div().mx(px(16.)).mb(px(14.)).pl(px(16.)).border_l_1().border_color(t.line_strong).flex().flex_col().gap(px(14.)).child(limits);
+            // The guard's limits belong to its switch, so they hang under it
+            // as an aside rather than as rows of their own.
+            let mut sub = widgets::flow().mt(px(0.)).mb(px(14.)).gap(px(14.)).child(limits);
             if s.cpu_temp_c > 0. || !s.thermal_pressure.is_empty() {
                 let poweroff = cfg.action == "poweroff";
                 let next = ThermalConfig {
