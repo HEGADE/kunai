@@ -122,7 +122,8 @@ pub struct ChatState {
     /// `parent_tool_use_id`): its own model calls, and the words it is writing.
     nested: HashMap<String, Vec<AppBlock>>,
     nested_stream: HashMap<String, String>,
-    queued: Vec<(String, String)>,
+    /// (queue id, text, files): a queued picture with no words is still a message.
+    queued: Vec<(String, String, Vec<FileChip>)>,
     pub state: String,
     /// Whether a state has actually been heard (hello or a state frame), as
     /// opposed to the seed.
@@ -265,12 +266,12 @@ impl ChatState {
 
     /// The text of a queued prompt, so it can be taken back for editing.
     pub fn queued_text(&self, queue_id: &str) -> Option<String> {
-        self.queued.iter().find(|(id, _)| id == queue_id).map(|(_, text)| text.clone())
+        self.queued.iter().find(|(id, _, _)| id == queue_id).map(|(_, text, _)| text.clone())
     }
 
     /// Optimistically drop a queued prompt, as the web does on cancel.
     pub fn remove_queued(&mut self, queue_id: &str) {
-        self.queued.retain(|(id, _)| id != queue_id);
+        self.queued.retain(|(id, _, _)| id != queue_id);
     }
 
     fn set_tool_result(&mut self, ev: &AppEvent) {
@@ -372,7 +373,8 @@ impl ChatState {
                     self.add_pending(p);
                 }
                 for q in ev.queued {
-                    self.add_queued(&q.queue_id, q.text);
+                    let chips = chips_of(&q.attachments);
+                    self.add_queued(&q.queue_id, q.text, chips);
                 }
                 if ev.loop_.is_some() {
                     self.loop_status = ev.loop_;
@@ -426,7 +428,10 @@ impl ChatState {
             "permission_resolved" => self.resolve_pending(&ev.request_id),
             // A mode set anywhere (another device, a loop borrowing one) is broadcast.
             "mode" if !ev.mode.is_empty() => self.mode = ev.mode,
-            "queued" => self.add_queued(&ev.queue_id, ev.text),
+            "queued" => {
+                let chips = chips_of(&ev.attachments);
+                self.add_queued(&ev.queue_id, ev.text, chips)
+            }
             "unqueued" => self.remove_queued(&ev.queue_id),
             "tool_result" => self.set_tool_result(&ev),
             "project" => {
@@ -534,11 +539,11 @@ impl ChatState {
             .collect();
     }
 
-    fn add_queued(&mut self, id: &str, text: String) {
-        if id.is_empty() || self.queued.iter().any(|(q, _)| q == id) {
+    fn add_queued(&mut self, id: &str, text: String, attachments: Vec<FileChip>) {
+        if id.is_empty() || self.queued.iter().any(|(q, _, _)| q == id) {
             return;
         }
-        self.queued.push((id.to_string(), text));
+        self.queued.push((id.to_string(), text, attachments));
     }
 
     /// The right-side note for this session's sidebar row, when there is one
@@ -712,7 +717,11 @@ impl ChatState {
             turns,
             live,
             agents,
-            queued: self.queued.iter().map(|(id, text)| Queued { id: Id::from(id.as_str()), text: text.clone() }).collect(),
+            queued: self
+                .queued
+                .iter()
+                .map(|(id, text, files)| Queued { id: Id::from(id.as_str()), text: text.clone(), attachments: files.clone() })
+                .collect(),
             pending: self
                 .pending
                 .iter()
@@ -1296,6 +1305,14 @@ pub fn model_family(model: &str) -> String {
     FAMILIES.iter().find(|f| m.contains(**f)).map(|f| f.to_string()).unwrap_or_default()
 }
 
+/// A message's attachments as the chips the conversation draws.
+fn chips_of(attachments: &[super::wire::Attachment]) -> Vec<FileChip> {
+    attachments
+        .iter()
+        .map(|a| FileChip { name: if a.name.is_empty() { a.id.clone() } else { a.name.clone() }, media_type: a.media_type.clone() })
+        .collect()
+}
+
 /// "claude-opus-4-8" -> "Opus 4.8"; a bare alias takes the version the server
 /// reports for its family (Stats.model_versions). Mirrors web modelLabel.
 pub fn model_label(model: &str, versions: &HashMap<String, String>) -> String {
@@ -1478,6 +1495,19 @@ mod tests {
             Block::Diff(d) => assert_eq!((d.added, d.removed, d.lines.len()), (1, 1, 3)),
             b => panic!("{b:?}"),
         }
+    }
+
+    // A picture queued with no words drew an empty dashed bubble: the queue
+    // kept only the text and dropped the files the server sent with it.
+    #[test]
+    fn a_queued_picture_keeps_its_picture() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"running","high_seq":0}"#), 0);
+        c.apply(ev(r#"{"seq":1,"t":"queued","queue_id":"q1","text":"","attachments":[{"id":"u1","name":"shot.png","media_type":"image/png"}]}"#), 0);
+        let q = &c.conversation(0, &HashMap::new()).queued[0];
+        assert_eq!(q.text, "");
+        assert_eq!(q.attachments.len(), 1);
+        assert_eq!(q.attachments[0].name, "shot.png");
     }
 
     #[test]

@@ -322,6 +322,8 @@ pub enum TraceRow {
 pub struct Queued {
     pub id: Id,
     pub text: String,
+    /// The files it carries: a picture sent on its own has no text at all.
+    pub attachments: Vec<FileChip>,
 }
 
 /// The agent asking before it acts.
@@ -429,7 +431,7 @@ pub fn fixture() -> Conversation {
             AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true, tool_use_id: "t-a1".into(), command: false },
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: true, tool_use_id: "t-a2".into(), command: false },
         ],
-        queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into() }],
+        queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![] }],
         ..Default::default()
     }
 }

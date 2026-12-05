@@ -79,7 +79,8 @@ pub(super) fn with_gutter(avatar: bool, el: AnyElement, t: &Theme) -> AnyElement
 }
 
 impl ConversationView {
-    pub(super) fn render_queued(&self, qi: usize, id: Id, text: &str, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_queued(&self, qi: usize, q: crate::model::Queued, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = q.id.clone();
         let edit_id = id.clone();
         let action = |eid: ElementId, name: &'static str| {
             div()
@@ -93,12 +94,18 @@ impl ConversationView {
                 .hover(|s| s.bg(theme::calm().sunk))
                 .child(ic(name, 16., t.text2))
         };
+        // Its files first, as a sent message shows them; a picture sent on its
+        // own drew an empty dashed bubble before.
+        let files = (!q.attachments.is_empty())
+            .then(|| div().flex().flex_wrap().justify_end().gap(px(6.)).children(q.attachments.iter().map(|a| parts::file_chip(a, t))));
+        let text = q.text.trim().to_string();
         div()
             .flex()
             .flex_col()
             .items_end()
             .gap(px(6.))
-            .child(
+            .children(files)
+            .when(!text.is_empty(), |d| d.child(
                 div()
                     .max_w(px(560.))
                     .border(px(1.5))
@@ -110,8 +117,8 @@ impl ConversationView {
                     .text_size(px(15.))
                     .line_height(px(24.))
                     .text_color(t.text2)
-                    .child(SharedString::from(text.to_string())),
-            )
+                    .child(SharedString::from(text)),
+            ))
             .child(
                 div()
                     .flex()

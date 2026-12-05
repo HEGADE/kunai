@@ -469,7 +469,7 @@ impl ConversationView {
                 }))
                 .into_any_element(),
             RowKind::Queued(qi) => match self.conversation.queued.get(qi) {
-                Some(q) => self.render_queued(qi, q.id.clone(), &q.text, &t, cx),
+                Some(q) => self.render_queued(qi, q.clone(), &t, cx),
                 None => div().into_any_element(),
             },
             RowKind::Permission => match self.conversation.pending.first() {
