@@ -9,7 +9,7 @@ use crate::assets::icon;
 use crate::theme;
 use gpui::{
     AnyElement, Anchor, App, ClickEvent, Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful,
-    Window, anchored, deferred, div, prelude::*, px, svg,
+    Window, anchored, deferred, div, prelude::*, px, rgb, svg,
 };
 
 pub fn ico(name: &str, size: f32, color: Rgba) -> impl IntoElement {
@@ -125,7 +125,8 @@ pub fn button(
 ) -> Stateful<Div> {
     let t = theme::calm();
     let (bg, fg, border): (Option<Rgba>, Rgba, Option<Rgba>) = match weight {
-        Weight::Solid => (Some(t.text), t.box_bg, None),
+        // Clay, as the main action is everywhere else in the app.
+        Weight::Solid => (Some(t.accent), rgb(0xffffff), None),
         Weight::Plain => (Some(t.box_bg), t.text, Some(t.line_strong)),
         Weight::Ghost => (None, t.text2, None),
         Weight::Danger => (None, t.del, None),
