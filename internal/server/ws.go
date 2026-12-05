@@ -28,6 +28,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{"*"}, // same-origin PWA; tailnet is the perimeter
+		// Opening a session sends its whole backlog, a megabyte or more of JSON for
+		// a long one, and over a tailnet from a laptop that transfer was a real
+		// part of the wait. Per-message deflate shrinks it several-fold. Without
+		// context takeover, so an idle socket holds no compressor: a phone that
+		// keeps a tab open for hours should not pin a megabyte for it. A client
+		// that does not offer the extension simply gets plain frames.
+		CompressionMode: websocket.CompressionNoContextTakeover,
 	})
 	if err != nil {
 		return
