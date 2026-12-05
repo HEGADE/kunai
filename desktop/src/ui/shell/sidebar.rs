@@ -18,18 +18,8 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
     svg().path(icon(name)).size(px(size)).flex_none().text_color(color)
 }
 
-/// The avatar's grey (`.who .av2`).
-const AVATAR_BG: u32 = 0xe2ddd2;
 /// A row's hover, and the active nav item's fill.
 pub(super) const HOVER: u32 = 0xf4f2ee;
-
-fn initial() -> String {
-    std::env::var("USER")
-        .ok()
-        .and_then(|u| u.chars().next())
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "K".into())
-}
 
 impl Shell {
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -234,103 +224,96 @@ impl Shell {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)))
     }
 
-    /// The account footer: machine, account and its 5-hour quota. Opens the
-    /// account and machine switcher.
+    /// The footer: which account new work runs on and how much of its quota
+    /// is gone, and (only when there is more than one machine, or this one
+    /// cannot be reached) which machine. The whole strip opens the account
+    /// card (account.rs). No initial in a circle: it named nothing, and the
+    /// account's own mark says which account it is.
     fn account(&self, rail: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
-        let avatar = div()
-            .size(px(30.))
-            .flex_none()
-            .rounded_full()
-            .bg(rgb(AVATAR_BG))
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(13.))
-            .text_color(t.text2)
-            .child(initial());
+        let account = self.current_account();
+        let mark = crate::ui::brand::mark(self.brand_for(&account), if rail { 18. } else { 16. });
         let open = cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx));
         if rail {
             return div()
                 .id("account")
+                .size(px(40.))
+                .rounded(px(10.))
                 .flex()
+                .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(avatar)
+                .hover(|s| s.bg(theme::calm().sunk))
+                .child(mark)
                 .on_click(open)
                 .into_any_element();
         }
-        let line2 = if self.offline.is_some() {
+        let quota = self.quotas.get(&account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
+        let session = quota.and_then(|u| u.session.as_ref()).map(|w| w.percent);
+        let fleet = self.machine_labels().len() > 1 && self.fixture_rows.is_none();
+        let offline = self.offline.is_some();
+        let second: Option<(String, gpui::Rgba)> = if offline {
             let base = self.view_client.base();
             let host = base.split("://").nth(1).unwrap_or(base);
-            format!("offline \u{b7} {host}")
+            Some((format!("offline \u{b7} {host}"), t.ask))
+        } else if fleet {
+            Some((self.machine_name(), t.text3))
         } else {
-            let account = self.current_account();
-            let quota = self.quotas.get(&account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
-            match quota.and_then(|u| u.session.as_ref()) {
-                Some(w) => format!("{account} \u{b7} {}% of 5h", w.percent.round() as i64),
-                None => account,
-            }
+            None
         };
         div()
             .id("account")
             .flex_none()
+            .mt(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(10.))
             .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(8.))
-            .pt(px(12.))
-            .pb(px(8.))
-            .border_t_1()
-            .border_color(t.line)
+            .flex_col()
+            .gap(px(3.))
             .cursor_pointer()
-            .child(avatar)
+            .hover(|s| s.bg(theme::calm().sunk))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(mark)
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .line_height(px(17.))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(self.machine_name()),
+                            .child(account),
                     )
-                    .child(
+                    // The 5-hour window, as the card draws it: a bar is read at
+                    // a glance, "1% of 5h" has to be read.
+                    .children(session.map(|p| {
+                        let w = 44.;
+                        let f = (p / 100.).clamp(0., 1.) as f32;
+                        let fill = if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.text2 };
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(5.))
-                            .min_w_0()
-                            .when(self.offline.is_none(), |d| d.child(crate::ui::brand::mark(self.brand_for(&self.current_account()), 12.)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(px(12.))
-                                    .text_color(if self.offline.is_some() { t.ask } else { t.text3 })
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(line2),
-                            ),
-                    ),
+                            .gap(px(6.))
+                            .child(div().w(px(w)).h(px(4.)).rounded(px(2.)).bg(t.line).child(div().h_full().w(px(w * f)).rounded(px(2.)).bg(fill)))
+                            .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(format!("{}%", p.round() as i64)))
+                    })),
             )
-            .child(
+            .children(second.map(|(s, c)| {
                 div()
-                    .size(px(26.))
-                    .rounded(px(7.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(|s| s.bg(theme::calm().sunk))
-                    .child(ico("caret-up-down", 16., t.text3)),
-            )
+                    .pl(px(24.))
+                    .text_size(px(12.))
+                    .text_color(c)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(s)
+            }))
             .on_click(open)
             .into_any_element()
     }
