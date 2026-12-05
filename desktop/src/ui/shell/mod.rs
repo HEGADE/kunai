@@ -9,6 +9,7 @@
 // shell feeds them view models and turns their events into commands.
 
 mod forms;
+mod account;
 mod agenttrace;
 mod fleet;
 mod notify;

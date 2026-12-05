@@ -887,74 +887,7 @@ impl Shell {
         crate::ui::addmachine::open(&self.home_server, hooks, window, cx);
     }
 
-    /// "41% of 5h · 12% weekly", or why there is no number.
-    fn quota_line(&self, cli: &str) -> Option<String> {
-        if let Some(model) = self.stats.provider_models.get(cli) {
-            let q = self.quotas.get(cli).and_then(|u| u.session.as_ref().map(|w| format!(" \u{b7} {}% used", w.percent.round() as i64)));
-            return Some(format!("{model}{}", q.unwrap_or_default()));
-        }
-        let u = self.quotas.get(cli)?;
-        let mut parts = Vec::new();
-        if let Some(w) = &u.session {
-            parts.push(format!("{}% of 5h", w.percent.round() as i64));
-        }
-        if let Some(w) = &u.weekly {
-            parts.push(format!("{}% weekly", w.percent.round() as i64));
-        }
-        if parts.is_empty() && !u.unavailable.is_empty() {
-            parts.push(u.unavailable.clone());
-        }
-        (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
-    }
-
-    fn render_account(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.current_account();
-        let in_session = self.screen == Screen::Session && self.open.is_some();
-        let mut p = panel(300.).child(heading(if in_session { "Account for this session" } else { "Account for new sessions" }));
-        if in_session && self.stats.clis.len() > 1 {
-            p = p.child(note("Switches the account and resumes here. The new account re-reads the conversation once."));
-        }
-        if self.stats.clis.is_empty() {
-            p = p.child(note("This machine reports no accounts yet."));
-        }
-        for (i, cli) in self.stats.clis.clone().into_iter().enumerate() {
-            let on = cli == current;
-            let hint = self.quota_line(&cli);
-            let lead = crate::ui::brand::mark(self.brand_for(&cli), 16.).into_any_element();
-            p = p.child(item_led(SharedString::from(format!("acct-{i}")), Some(lead), cli.clone(), hint, on, false).on_click(cx.listener(
-                move |this, _: &ClickEvent, w, cx| {
-                    this.close_overlay(w, cx);
-                    this.choose_account(cli.clone(), cx);
-                },
-            )));
-        }
-        p = p.child(sep()).child(heading("Machine"));
-        for (i, (key, label, hint)) in self.machine_entries().into_iter().enumerate() {
-            let on = key == self.target;
-            p = p.child(item(SharedString::from(format!("mach-{i}")), label, Some(hint), on, false).on_click(cx.listener(
-                move |this, _: &ClickEvent, w, cx| {
-                    this.close_overlay(w, cx);
-                    if this.fixture_rows.is_some() {
-                        return toast::info(cx, "Not connected to a server", None);
-                    }
-                    this.set_target(key.clone(), cx);
-                },
-            )));
-        }
-        p = p.child(
-            item("mach-add", "Add a machine", Some("Install kunai on another computer over SSH".into()), false, false).on_click(cx.listener(
-                |this, _: &ClickEvent, w, cx| {
-                    this.close_overlay(w, cx);
-                    this.open_add_machine(w, cx);
-                },
-            )),
-        );
-        p.child(sep()).child(
-            item("acct-settings", "Accounts and settings", Some("Add an account, providers, the machine".into()), false, false).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx)),
-            ),
-        )
-    }
+    // The account card is account.rs.
 
     // --- the new-session screen's pickers ---
 
