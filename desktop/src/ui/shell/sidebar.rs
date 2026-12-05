@@ -1,7 +1,7 @@
-// The Calm sidebar: open (268px, wordmark, nav, Pinned, Working and Recent)
-// and closed (a 56px rail of icons centred vertically, the toggle on top, you
-// at the bottom). Sizes are the mockup's CSS (calm-base.html) in pixels. What
-// goes in which section is api::sidebar's to decide (the web's rules).
+// The Calm sidebar, open: 268px, wordmark, nav, Pinned, Working and Recent.
+// Closed it folds into the rail (rail.rs). Sizes are the mockup's CSS
+// (calm-base.html) in pixels. What goes in which section is api::sidebar's to
+// decide (the web's rules).
 
 use super::tint::{self, Tint, square};
 use super::{Screen, Shell, lights_inset, no_drag, now_ms};
@@ -28,10 +28,6 @@ const CARD: u32 = 0xfaf8f5;
 const CARD_HOVER: u32 = 0xfdfcfa;
 
 impl Shell {
-    pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.collapsed { self.render_rail(window, cx) } else { self.render_open_sidebar(window, cx) }
-    }
-
     pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         no_drag(div().id("toggle-sidebar"))
@@ -46,7 +42,7 @@ impl Shell {
             .child(ico("sidebar-simple", 18., t.text2))
     }
 
-    fn render_open_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_open_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let sb = self.sidebar_model();
         let needs = self.needs_you().len();
@@ -164,7 +160,7 @@ impl Shell {
             .child(header)
             .child(nav)
             .child(list)
-            .child(self.account(false, cx))
+            .child(self.account(cx))
             .into_any_element()
     }
 
@@ -231,27 +227,12 @@ impl Shell {
     /// cannot be reached) which machine. The whole strip opens the account
     /// card (account.rs). No initial in a circle: it named nothing, and the
     /// account's own mark says which account it is.
-    fn account(&self, rail: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn account(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let account = self.current_account();
-        let mark = crate::ui::brand::mark(self.brand_for(&account), if rail { 18. } else { 16. });
+        let mark = crate::ui::brand::mark(self.brand_for(&account), 16.);
         let open = cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx));
-        if rail {
-            return div()
-                .id("account")
-                .size(px(40.))
-                .rounded(px(10.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(HOVER)))
-                .child(mark)
-                .on_click(open)
-                .into_any_element();
-        }
-        let quota = self.quotas.get(&account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
-        let session = quota.and_then(|u| u.session.as_ref()).map(|w| w.percent);
+        let session = self.session_quota(&account);
         let fleet = self.machine_labels().len() > 1 && self.fixture_rows.is_none();
         let offline = self.offline.is_some();
         // One line that reads as a sentence, "Claude on linux": two loose words
@@ -268,7 +249,6 @@ impl Shell {
         // runs, how much of the 5-hour window is gone, and that as a thin bar
         // under it, so the number has a shape too.
         let frac = session.map(|p| (p / 100.).clamp(0., 1.) as f32);
-        let warm = |f: f32| if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.accent };
         let line = div()
             .flex()
             .items_center()
@@ -312,108 +292,31 @@ impl Shell {
                     .mx(px(2.))
                     .h(px(3.))
                     .rounded(px(2.))
-                    .bg(rgb(0xece8e1))
-                    .child(div().h_full().w(gpui::relative(f.max(0.02))).rounded(px(2.)).bg(warm(f)))
+                    .bg(rgb(QUOTA_TRACK))
+                    .child(div().h_full().w(gpui::relative(f.max(0.02))).rounded(px(2.)).bg(quota_color(f)))
             }))
             .on_click(open)
             .into_any_element()
     }
 
-    fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let needs = !self.needs_you().is_empty();
-        let screen = self.screen;
-        let item = |id: &'static str, child: AnyElement, active: bool| {
-            div()
-                .id(id)
-                .size(px(40.))
-                .rounded(px(10.))
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .when(active, |d| d.bg(rgb(SELECTED)))
-                .hover(|s| s.bg(rgb(HOVER)))
-                .child(child)
-        };
-        let new = div()
-            .size(px(28.))
-            .rounded_full()
-            .bg(t.accent)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ico("plus", 14., rgb(0xffffff)));
-        let bell = div().relative().child(ico("bell", 18., t.text2)).when(needs, |d| {
-            // `.nav a.ask::after`: an 8px dot ringed in the canvas colour.
-            d.child(div().absolute().top(px(-3.)).right(px(-3.)).size(px(12.)).rounded_full().bg(t.ask).border_2().border_color(t.canvas))
-        });
-        let nav = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(1.))
-            .child(
-                item("rail-new", new.into_any_element(), false)
-                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx))),
-            )
-            .child(
-                item("rail-search", ico("magnifying-glass", 18., t.text2).into_any_element(), false)
-                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(Search), cx))),
-            )
-            .child(item("rail-needs", bell.into_any_element(), false).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                let y = f32::from(ev.position().y);
-                this.open_needs(point(px(60.), px(y - 10.)), cx)
-            })))
-            .child(item("rail-sessions", ico("chat-circle-text", 18., t.text2).into_any_element(), false).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    this.collapsed = false;
-                    cx.notify();
-                },
-            )))
-            .child(
-                item("rail-reviews", ico("eye", 18., t.text2).into_any_element(), screen == Screen::Reviews)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Reviews, cx))),
-            )
-            .child(
-                item("rail-usage", ico("chart-bar", 18., t.text2).into_any_element(), screen == Screen::Usage)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
-            )
-            .child(
-                item("rail-settings", ico("gear-six", 18., t.text2).into_any_element(), self.settings_open())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
-            );
-
-        div()
-            .w(px(56.))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .py(px(12.))
-            // On a Mac the window buttons are wider than the rail, so they get
-            // a strip of their own above it, and the strip drags the window.
-            .child(
-                self.drag_area(div().id("rail-top"), cx)
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    // Closed, the toggle lives in the top bar beside the
-                    // window buttons; this strip only keeps the icons clear of
-                    // the chrome (and of the buttons on a Mac).
-                    .h(px(if lights_inset(window) > 0. { 44. } else { 30. })),
-            )
-            .child(nav)
-            .child(self.account(true, cx))
-            .into_any_element()
+    /// How much of `account`'s 5-hour window is gone, in percent, if known.
+    pub(super) fn session_quota(&self, account: &str) -> Option<f64> {
+        let quota = self.quotas.get(account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
+        quota.and_then(|u| u.session.as_ref()).map(|w| w.percent)
     }
 }
 
-fn shortcut(key: &str) -> String {
+/// The quota bar's empty track, under the open card and the rail's mark.
+pub(super) const QUOTA_TRACK: u32 = 0xece8e1;
+
+/// The quota bar's fill for a fraction used: clay, warming to amber and then
+/// the ask colour as the window runs out.
+pub(super) fn quota_color(f: f32) -> Rgba {
+    let t = theme::calm();
+    if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.accent }
+}
+
+pub(super) fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") { format!("\u{2318}{key}") } else { format!("Ctrl+{key}") }
 }
 
@@ -441,24 +344,26 @@ fn nav_item(
         .child(icon)
         .child(label)
         .children(hint.map(|h| div().ml_auto().text_size(px(12.)).text_color(t.text3).child(h)))
-        .children(count.map(|c| {
-            div()
-                .ml_auto()
-                .h(px(18.))
-                .min_w(px(18.))
-                .px(px(6.))
-                .rounded(px(9.))
-                // A count is the one loud thing in the nav, in the same warm red
-                // as its square.
-                .bg(rgb(0xef6a4c))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
-                .child(c)
-        }))
+        .children(count.map(|c| count_badge(c).ml_auto()))
+}
+
+/// The red count on Needs you, in the open nav and on the rail.
+pub(super) fn count_badge(c: String) -> gpui::Div {
+    div()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(6.))
+        .rounded(px(9.))
+        // A count is the one loud thing in the nav, in the same warm red
+        // as its square.
+        .bg(rgb(0xef6a4c))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0xffffff))
+        .child(c)
 }
 
 /// A section of the list (Pinned, Working), set like a machine's label:
