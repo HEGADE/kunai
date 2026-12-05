@@ -1,16 +1,17 @@
-// The Calm sidebar: open (268px, wordmark, nav, Working and Recent) and closed
-// (a 56px rail of icons centred vertically, the toggle on top, you at the
-// bottom). Sizes are the mockup's CSS (calm-base.html) in pixels.
+// The Calm sidebar: open (268px, wordmark, nav, Pinned, Working and Recent)
+// and closed (a 56px rail of icons centred vertically, the toggle on top, you
+// at the bottom). Sizes are the mockup's CSS (calm-base.html) in pixels. What
+// goes in which section is api::sidebar's to decide (the web's rules).
 
-use super::{Shell, lights_inset, no_drag, now_ms};
+use super::{Screen, Shell, lights_inset, no_drag, now_ms};
 use crate::api::chat::clock;
 use crate::app::{NewSession, Search, ToggleSidebar};
 use crate::assets::icon;
 use crate::model::{SessionState, SessionSummary};
 use crate::theme::{self, Theme};
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, Rgba, SharedString, Window, div, prelude::*, px, rgb,
-    svg,
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Rgba, SharedString, Window,
+    div, point, prelude::*, px, rgb, svg,
 };
 
 pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
@@ -19,6 +20,8 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
 
 /// The avatar's grey (`.who .av2`).
 const AVATAR_BG: u32 = 0xe2ddd2;
+/// A row's hover, and the active nav item's fill.
+const HOVER: u32 = 0xf4f2ee;
 
 fn initial() -> String {
     std::env::var("USER")
@@ -49,9 +52,10 @@ impl Shell {
 
     fn render_open_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
-        let (working, recent) = self.rows();
-        let needs = working.iter().filter(|r| r.state == SessionState::AwaitingPermission).count();
+        let sb = self.sidebar_model();
+        let needs = self.needs_you().len();
         let selected = self.selected.clone();
+        let screen = self.screen;
 
         // The header is the window's title bar on this side: it drags the
         // window, and on a Mac the window buttons sit at its start.
@@ -63,13 +67,7 @@ impl Shell {
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                div()
-                    .font_family(theme::SERIF)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(21.))
-                    .child("kunai"),
-            )
+            .child(div().font_family(theme::SERIF).font_weight(FontWeight::MEDIUM).text_size(px(21.)).child("kunai"))
             .child(self.toggle_button(cx));
 
         let new_icon = div()
@@ -87,40 +85,94 @@ impl Shell {
             .gap(px(1.))
             .mt(px(10.))
             .mb(px(6.))
-            .child(nav_item("nav-new", new_icon.into_any_element(), "New session", Some(shortcut("N")), None).on_click(
-                cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx)),
-            ))
             .child(
-                nav_item("nav-search", ico("magnifying-glass", 18., t.text2).into_any_element(), "Search", Some(shortcut("K")), None)
+                nav_item("nav-new", new_icon.into_any_element(), "New session", Some(shortcut("N")), None, screen == Screen::Home)
+                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx))),
+            )
+            .child(
+                nav_item("nav-search", ico("magnifying-glass", 18., t.text2).into_any_element(), "Search", Some(shortcut("K")), None, false)
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(Search), cx))),
             )
             .child(
-                nav_item(
-                    "nav-needs",
-                    ico("bell", 18., t.text2).into_any_element(),
-                    "Needs you",
-                    None,
-                    (needs > 0).then(|| needs.to_string()),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_needs_you(cx))),
+                nav_item("nav-needs", ico("bell", 18., t.text2).into_any_element(), "Needs you", None, (needs > 0).then(|| needs.to_string()), false)
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let y = f32::from(ev.position().y);
+                        this.open_needs(point(px(262.), px(y - 10.)), cx)
+                    })),
             )
-            .child(nav_item("nav-reviews", ico("eye", 18., t.text2).into_any_element(), "Reviews", None, None))
-            .child(nav_item("nav-usage", ico("chart-bar", 18., t.text2).into_any_element(), "Usage", None, None));
+            .child(
+                nav_item("nav-reviews", ico("eye", 18., t.text2).into_any_element(), "Reviews", None, None, screen == Screen::Reviews)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Reviews, cx))),
+            )
+            .child(
+                nav_item("nav-usage", ico("chart-bar", 18., t.text2).into_any_element(), "Usage", None, None, screen == Screen::Usage)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
+            )
+            .child(
+                nav_item("nav-settings", ico("gear-six", 18., t.text2).into_any_element(), "Settings", None, None, screen == Screen::Settings)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx))),
+            );
 
         let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
-        if !working.is_empty() {
-            list = list.child(group_label("Working"));
-            for row in working {
+        if !sb.pinned.is_empty() {
+            list = list.child(group_label("Pinned".into(), false));
+            for row in sb.pinned {
                 let on = selected.as_deref() == Some(&*row.id);
                 list = list.child(self.session_row(row, on, cx));
             }
         }
-        if !recent.is_empty() {
-            list = list.child(group_label("Recent"));
-            for row in recent {
+        if !sb.working.is_empty() {
+            list = list.child(group_label("Working".into(), false));
+            for row in sb.working {
                 let on = selected.as_deref() == Some(&*row.id);
                 list = list.child(self.session_row(row, on, cx));
             }
+        }
+        if !sb.groups.is_empty() {
+            list = list.child(group_label("Recent".into(), false));
+            // A single group needs no heading: a one-project machine looks as
+            // it always did.
+            let headings = sb.groups.len() > 1;
+            for g in sb.groups {
+                if headings {
+                    list = list.child(folder_label(g.label.clone(), g.named));
+                }
+                for row in g.rows {
+                    let on = selected.as_deref() == Some(&*row.id);
+                    list = list.child(self.session_row(row, on, cx));
+                }
+            }
+        }
+        if sb.more || !self.history.is_empty() || self.fixture_rows.is_some() {
+            let label = match sb.hidden_groups {
+                0 => "View all sessions \u{2192}".to_string(),
+                1 => "View all sessions \u{b7} 1 more folder \u{2192}".to_string(),
+                n => format!("View all sessions \u{b7} {n} more folders \u{2192}"),
+            };
+            list = list.child(
+                div()
+                    .id("view-all")
+                    .flex_none()
+                    .mt(px(6.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .text_size(px(13.))
+                    .text_color(t.text3)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)).text_color(theme::calm().text2))
+                    .child(label)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(true, window, cx))),
+            );
+        }
+        if self.live.is_empty() && self.history.is_empty() && self.fixture_rows.is_none() && self.offline.is_none() {
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .pt(px(18.))
+                    .child(div().text_size(px(13.5)).child("No sessions yet"))
+                    .child(div().text_size(px(12.5)).text_color(t.text3).child("Start one in any project directory on your machine.")),
+            );
         }
 
         div()
@@ -135,7 +187,7 @@ impl Shell {
             .child(header)
             .child(nav)
             .child(list)
-            .child(self.account(false))
+            .child(self.account(false, cx))
             .into_any_element()
     }
 
@@ -144,6 +196,8 @@ impl Shell {
         let status = row_status(&row, &t);
         let id = SharedString::from(format!("row-{}", row.id));
         let title = row.title.clone();
+        let rid = row.id.to_string();
+        let ended = row.state == SessionState::Ended;
         div()
             .id(id)
             .flex_none()
@@ -156,20 +210,32 @@ impl Shell {
             .text_size(px(14.))
             .cursor_pointer()
             .when(on, |d| d.bg(t.sunk))
-            .when(!on, |d| d.hover(|s| s.bg(rgb(0xf4f2ee))))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+            .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when(ended, |d| d.text_color(t.text2))
+                    .child(title),
+            )
             .children(status)
+            // Right-click offers the same actions as the web's row menu.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(&rid, ev.position, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)))
     }
 
-    fn open_needs_you(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.needs_you().into_iter().next() {
-            self.select_row(&row, cx);
-        }
-    }
-
-    /// The account footer: machine, account and its 5-hour quota.
-    fn account(&self, rail: bool) -> impl IntoElement {
+    /// The account footer: machine, account and its 5-hour quota. Opens the
+    /// account and machine switcher.
+    fn account(&self, rail: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let avatar = div()
             .size(px(30.))
@@ -183,26 +249,31 @@ impl Shell {
             .text_size(px(13.))
             .text_color(t.text2)
             .child(initial());
+        let open = cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx));
         if rail {
-            return div().flex().justify_center().child(avatar);
+            return div()
+                .id("account")
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .child(avatar)
+                .on_click(open)
+                .into_any_element();
         }
         let line2 = if self.offline.is_some() {
             let base = self.client.as_ref().map(|c| c.base()).unwrap_or("");
             let host = base.split("://").nth(1).unwrap_or(base);
             format!("offline \u{b7} {host}")
         } else {
-            let usage = self.usage.as_ref();
-            let account = usage
-                .map(|u| u.cli.clone())
-                .filter(|c| !c.is_empty())
-                .or_else(|| self.stats.clis.first().cloned())
-                .unwrap_or_else(|| "Claude".into());
-            match usage.and_then(|u| u.session.as_ref()) {
+            let account = self.current_account();
+            let quota = self.quotas.get(&account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
+            match quota.and_then(|u| u.session.as_ref()) {
                 Some(w) => format!("{account} \u{b7} {}% of 5h", w.percent.round() as i64),
                 None => account,
             }
         };
         div()
+            .id("account")
             .flex_none()
             .flex()
             .items_center()
@@ -212,6 +283,7 @@ impl Shell {
             .pb(px(8.))
             .border_t_1()
             .border_color(t.line)
+            .cursor_pointer()
             .child(avatar)
             .child(
                 div()
@@ -239,13 +311,25 @@ impl Shell {
                             .child(line2),
                     ),
             )
-            .child(ico("caret-up-down", 16., t.text3))
+            .child(
+                div()
+                    .size(px(26.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(theme::calm().sunk))
+                    .child(ico("caret-up-down", 16., t.text3)),
+            )
+            .on_click(open)
+            .into_any_element()
     }
 
     fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let needs = !self.needs_you().is_empty();
-        let item = |id: &'static str, child: AnyElement| {
+        let screen = self.screen;
+        let item = |id: &'static str, child: AnyElement, active: bool| {
             div()
                 .id(id)
                 .size(px(40.))
@@ -255,6 +339,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .when(active, |d| d.bg(theme::calm().sunk))
                 .hover(|s| s.bg(theme::calm().sunk))
                 .child(child)
         };
@@ -266,48 +351,45 @@ impl Shell {
             .items_center()
             .justify_center()
             .child(ico("plus", 14., rgb(0xffffff)));
-        let bell = div()
-            .relative()
-            .child(ico("bell", 18., t.text2))
-            .when(needs, |d| {
-                // `.nav a.ask::after`: an 8px dot ringed in the canvas colour.
-                d.child(
-                    div()
-                        .absolute()
-                        .top(px(-3.))
-                        .right(px(-3.))
-                        .size(px(12.))
-                        .rounded_full()
-                        .bg(t.ask)
-                        .border_2()
-                        .border_color(t.canvas),
-                )
-            });
+        let bell = div().relative().child(ico("bell", 18., t.text2)).when(needs, |d| {
+            // `.nav a.ask::after`: an 8px dot ringed in the canvas colour.
+            d.child(div().absolute().top(px(-3.)).right(px(-3.)).size(px(12.)).rounded_full().bg(t.ask).border_2().border_color(t.canvas))
+        });
         let nav = div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(1.))
-            .child(item("rail-new", new.into_any_element()).on_click(
-                cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx)),
-            ))
             .child(
-                item("rail-search", ico("magnifying-glass", 18., t.text2).into_any_element())
+                item("rail-new", new.into_any_element(), false)
+                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx))),
+            )
+            .child(
+                item("rail-search", ico("magnifying-glass", 18., t.text2).into_any_element(), false)
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(Search), cx))),
             )
+            .child(item("rail-needs", bell.into_any_element(), false).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                let y = f32::from(ev.position().y);
+                this.open_needs(point(px(60.), px(y - 10.)), cx)
+            })))
+            .child(item("rail-sessions", ico("chat-circle-text", 18., t.text2).into_any_element(), false).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.collapsed = false;
+                    cx.notify();
+                },
+            )))
             .child(
-                item("rail-needs", bell.into_any_element())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_needs_you(cx))),
+                item("rail-reviews", ico("eye", 18., t.text2).into_any_element(), screen == Screen::Reviews)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Reviews, cx))),
             )
             .child(
-                item("rail-sessions", ico("chat-circle-text", 18., t.text2).into_any_element())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.collapsed = false;
-                        cx.notify();
-                    })),
+                item("rail-usage", ico("chart-bar", 18., t.text2).into_any_element(), screen == Screen::Usage)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
             )
-            .child(item("rail-reviews", ico("eye", 18., t.text2).into_any_element()))
-            .child(item("rail-usage", ico("chart-bar", 18., t.text2).into_any_element()));
+            .child(
+                item("rail-settings", ico("gear-six", 18., t.text2).into_any_element(), screen == Screen::Settings)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx))),
+            );
 
         div()
             .w(px(56.))
@@ -330,7 +412,7 @@ impl Shell {
                     .child(div().h(px(40.)).flex().items_center().child(self.toggle_button(cx))),
             )
             .child(nav)
-            .child(self.account(true))
+            .child(self.account(true, cx))
             .into_any_element()
     }
 }
@@ -345,6 +427,7 @@ fn nav_item(
     label: &'static str,
     hint: Option<String>,
     count: Option<String>,
+    active: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let t = theme::calm();
     div()
@@ -357,7 +440,8 @@ fn nav_item(
         .gap(px(11.))
         .text_size(px(14.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0xf4f2ee)))
+        .when(active, |d| d.bg(t.sunk).font_weight(FontWeight::MEDIUM))
+        .when(!active, |d| d.hover(|s| s.bg(rgb(HOVER))))
         .child(icon)
         .child(label)
         .children(hint.map(|h| div().ml_auto().text_size(px(12.)).text_color(t.text3).child(h)))
@@ -379,7 +463,7 @@ fn nav_item(
         }))
 }
 
-fn group_label(label: &'static str) -> impl IntoElement {
+fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
     div()
         .flex_none()
         .pt(px(16.))
@@ -391,21 +475,44 @@ fn group_label(label: &'static str) -> impl IntoElement {
         .child(label)
 }
 
+/// A codebase heading inside Recent: mono, because a folder name is data. A
+/// workspace somebody named gets a small mark so chosen and derived headings
+/// can be told apart.
+fn folder_label(label: String, named: bool) -> impl IntoElement {
+    let t = theme::calm();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pt(px(10.))
+        .px(px(10.))
+        .pb(px(3.))
+        .child(if named { ico("stack", 12., t.text3).into_any_element() } else { ico("folder-simple", 12., t.text3).into_any_element() })
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .text_size(px(11.5))
+                .text_color(t.text3)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(label),
+        )
+}
+
 /// A row's right side: a blue clock while running, amber "Needs you", or a
-/// quiet note.
+/// quiet note (agents still at work, a loop's count, how long ago).
 fn row_status(row: &SessionSummary, t: &Theme) -> Option<gpui::Div> {
     let (text, color, weight): (String, Rgba, FontWeight) = match row.state {
         SessionState::Running => {
             let text = match row.turn_started_ms {
                 Some(start) => clock(now_ms() - start),
-                None => row.note.clone()?,
+                None => row.note.clone().unwrap_or_else(|| "Working".into()),
             };
             (text, t.run, FontWeight::NORMAL)
         }
-        SessionState::AwaitingPermission => {
-            (row.note.clone().unwrap_or_else(|| "Needs you".into()), t.ask, FontWeight::MEDIUM)
-        }
-        SessionState::Starting => (row.note.clone().unwrap_or_else(|| "Starting".into()), t.text3, FontWeight::NORMAL),
+        SessionState::AwaitingPermission => (row.note.clone().unwrap_or_else(|| "Needs you".into()), t.ask, FontWeight::MEDIUM),
         _ => (row.note.clone()?, t.text3, FontWeight::NORMAL),
     };
     Some(div().flex_none().ml_auto().text_size(px(12.)).font_weight(weight).text_color(color).child(text))

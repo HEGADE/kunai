@@ -136,9 +136,26 @@ pub struct Command {
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mode: String,
+    // add_project: the folder to hand the session
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    // start_loop: the loop's task and limits (session.LoopConfig)
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_config: Option<Value>,
 }
 
 impl Command {
+    /// Hands another codebase to the session (the web's ChatConnection.addProject).
+    pub fn add_project(path: impl Into<String>) -> Self {
+        Command { t: "add_project".into(), path: path.into(), ..Default::default() }
+    }
+    /// Starts a self-prompting run: {prompt, promise, max_iters, max_usd}.
+    pub fn start_loop(config: Value) -> Self {
+        Command { t: "start_loop".into(), loop_config: Some(config), ..Default::default() }
+    }
+    pub fn stop_loop() -> Self {
+        Command { t: "stop_loop".into(), ..Default::default() }
+    }
     pub fn prompt(text: impl Into<String>) -> Self {
         Command { t: "prompt".into(), text: text.into(), ..Default::default() }
     }
@@ -191,6 +208,9 @@ pub struct Meta {
     pub project: String,
     pub branch: String,
     pub review: bool,
+    /// How many codebases the session holds (more than one makes naming its
+    /// workspace worth offering).
+    pub projects: i64,
 }
 
 /// GET /api/history: a past session (a transcript on disk).
@@ -217,6 +237,8 @@ pub struct Stats {
     pub hostname: String,
     pub clis: Vec<String>,
     pub model_versions: std::collections::HashMap<String, String>,
+    /// Provider name -> the model it serves ("Codex" -> "gpt-5.4").
+    pub provider_models: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -253,6 +275,9 @@ pub struct CreateSession {
     pub resume: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub cli: String,
+    /// A worktree made by POST /api/worktrees; the server makes it the cwd.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub worktree: String,
 }
 
 #[cfg(test)]
