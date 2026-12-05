@@ -54,6 +54,9 @@ fn first_line(s: &str) -> String {
 impl Shell {
     /// The shortcut: open the panel, or close it if it is open.
     pub fn toggle_quick(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
+            eprintln!("kunai: toggle quick (open: {})", self.quick.is_some());
+        }
         if self.quick.is_some() {
             return self.close_quick(cx);
         }
@@ -80,8 +83,15 @@ impl Shell {
                 let s = shell.clone();
                 cx.new(|cx| {
                     // Clicking anywhere else puts it away, as a launcher does.
+                    // Only once it has actually held focus: a shortcut's own
+                    // key release moves focus about on some systems, and
+                    // reading that as "clicked elsewhere" closed the panel
+                    // the instant it opened.
+                    let mut held = false;
                     cx.observe_window_activation(window, move |_, window, cx| {
-                        if !window.is_window_active() {
+                        if window.is_window_active() {
+                            held = true;
+                        } else if held {
                             let _ = s.update(cx, |this, cx| this.close_quick(cx));
                         }
                     })
@@ -104,6 +114,9 @@ impl Shell {
 
     pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.quick.take() else { return };
+        if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
+            eprintln!("kunai: close quick");
+        }
         // Connections opened only for the panel go with it.
         for id in host.attached {
             if !self.tabs.contains(&id) {

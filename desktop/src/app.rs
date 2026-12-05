@@ -132,6 +132,29 @@ pub fn run() {
             |window, cx| cx.new(|cx| Shell::new(opts, window, cx)),
         )
         .expect("open the main window");
+        // The quick panel's shortcut from anywhere on the computer. If the
+        // system will not give it to us (another app holds it), the app still
+        // opens; the panel is still on the in-app keys, and Settings says why.
+        let shortcut = crate::config::load().quick_shortcut;
+        if let Some(ks) = crate::hotkey::as_keystroke(&shortcut) {
+            // Answered by our own windows too, the panel included (see as_keystroke).
+            // Bound once at startup, so leaking the one string is the honest
+            // way to give the binding the lifetime it asks for.
+            let ks: &'static str = Box::leak(ks.into_boxed_str());
+            cx.bind_keys([KeyBinding::new(ks, ToggleQuick, None)]);
+        }
+        let main = window;
+        let installed = crate::hotkey::install(
+            &shortcut,
+            move |cx| {
+                let _ = main.update(cx, |shell, _, cx| shell.toggle_quick(cx));
+            },
+            cx,
+        );
+        if let Err(e) = installed {
+            eprintln!("kunai: the quick panel shortcut {shortcut} is not available: {e}");
+            crate::hotkey::set_error(Some(e));
+        }
         if let Some(script) = DRIVE.get() {
             crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);
         }

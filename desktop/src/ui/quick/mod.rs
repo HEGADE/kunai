@@ -825,6 +825,8 @@ impl Render for QuickPanel {
                     cx.emit(QuickEvent::OpenInApp(id));
                 }
             }))
+            // The shortcut that opened the panel closes it again.
+            .on_action(cx.listener(|_, _: &crate::app::ToggleQuick, _, cx| cx.emit(QuickEvent::Dismiss)))
             .on_action(cx.listener(|this, _: &Allow, _, cx| this.answer(true, cx)))
             .on_action(cx.listener(|this, _: &Deny, _, cx| this.answer(false, cx)))
             .on_action(cx.listener(|this, _: &StopTurn, _, cx| {

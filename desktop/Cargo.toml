@@ -36,6 +36,7 @@ unicode-segmentation = "1.10"
 # Calendar days in the local time zone, for the Usage screen (already in the
 # tree through GPUI).
 jiff = "0.2"
+global-hotkey = "0.11"
 
 # On a Mac the Metal shaders are compiled when the app starts rather than at
 # build time, so building needs only the Command Line Tools, not the whole of
@@ -61,3 +62,8 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Only for examples/xpress.rs, which presses a key at the X server so the
+# global shortcut can be checked on a display nobody can type on.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
