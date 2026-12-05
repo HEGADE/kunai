@@ -1023,10 +1023,20 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Name string `json:"name"`
+		// Model is what to run once there, for a client whose model menu lists
+		// every provider's models: picking one in another provider's group is a
+		// move AND a model, and as two requests the second raced the first
+		// respawn's hello and lost. A provider model is pinned onto the provider
+		// (as /provider-model does); a Claude tier becomes the spawn model.
+		Model string `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
+	}
+	req.Model = strings.TrimSpace(req.Model)
+	if p := s.providerNamed(req.Name); p != nil && req.Model != "" && !strings.EqualFold(p.Name, sess.Meta().CLI) {
+		s.pinProviderModel(p, req.Model)
 	}
 	// Resolved strictly: the name IS the request here, so an unknown one has to
 	// say so. resolveCLI would hand back the default account, which then compares
@@ -1060,7 +1070,11 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	restarted, err := s.switchSessionToAccount(ctx, sess, target)
+	spawn := ""
+	if !isProxyProfile(target) && isClaudeTierModel(req.Model) {
+		spawn = req.Model
+	}
+	restarted, err := s.switchSessionToAccountModel(ctx, sess, target, spawn)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1075,6 +1089,13 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 // (handleSetAccount) and auto-failover (failover.go). Callers are responsible for
 // any sign-in/provider-readiness preflight; this performs the move and respawn.
 func (s *Server) switchSessionToAccount(ctx context.Context, sess *session.Session, target CLIProfile) (*session.Session, error) {
+	return s.switchSessionToAccountModel(ctx, sess, target, "")
+}
+
+// switchSessionToAccountModel is switchSessionToAccount with the Claude model to
+// spawn under; "" keeps the usual rule (carry the model over, or reset a
+// provider model to the default tier).
+func (s *Server) switchSessionToAccountModel(ctx context.Context, sess *session.Session, target CLIProfile, spawnModel string) (*session.Session, error) {
 	id := sess.Meta().ID
 	// cid is the CLI-assigned id once a turn has happened; before that the
 	// transcript (if any) lives under the handle id.
@@ -1092,6 +1113,9 @@ func (s *Server) switchSessionToAccount(ctx context.Context, sess *session.Sessi
 	// model carried into a Claude account), so the picker shows a real tier and the
 	// CLI spawns with a slot it understands.
 	model := s.switchModelFor(target, sess.Meta().Model)
+	if spawnModel != "" {
+		model = spawnModel
+	}
 	restarted, err := s.mgr.RestartWithAccountModel(ctx, id, target.Name, target.Bin, target.effectiveEnv(), model, loadTranscriptTurns)
 	if err != nil {
 		return nil, err
