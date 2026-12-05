@@ -14,6 +14,7 @@
 //
 // Files:
 //   mod.rs        state, plumbing, which tab is up and what it loads
+//   controls.rs   inputs, drop-downs and row menus; one flow open at a time
 //   panel.rs      the frame: header, tabs, the machine card, the body
 //   look.rs       the panel's colours and geometry; rows.rs its pieces
 //   accounts.rs   Claude accounts, the account a session starts on, failover;
@@ -33,6 +34,7 @@ mod accounts;
 mod app;
 mod channels;
 pub mod clock;
+mod controls;
 mod look;
 mod machines;
 mod network;
@@ -47,8 +49,7 @@ pub mod widgets;
 use crate::api::Client;
 use crate::api::settings::{Api, MachineInfo, MachineStats, Req, ThermalConfig, req};
 use crate::ui::shell::input::{InputEvent, TextInput};
-use gpui::{AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Window, prelude::*};
-use std::rc::Rc;
+use gpui::{App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Window, prelude::*};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -146,6 +147,9 @@ pub struct SettingsView {
     focus: FocusHandle,
     /// Set while drawing when a field drawn this frame has the keyboard.
     focus_drawn: std::cell::Cell<bool>,
+    /// A field to give the keyboard at the next draw, for a flow started
+    /// from a menu pick, which has no window to focus it with.
+    focus_next: Option<Entity<TextInput>>,
     inputs: Inputs,
     mach: machines::State,
     acc: accounts::State,
@@ -188,6 +192,8 @@ impl SettingsView {
         Self::on_enter(&inputs.provider_code, cx, |this, cx| this.finish_provider_login(cx));
         Self::on_enter(&inputs.provider_key, cx, |this, cx| this.save_keyed_provider(cx));
         Self::on_enter(&inputs.channel_token, cx, |this, cx| this.connect_channel(cx));
+        // Enter in the first PIN moves on to typing it again.
+        Self::on_enter(&inputs.pin, cx, |this, _| this.focus_next = Some(this.inputs.pin_again.clone()));
         Self::on_enter(&inputs.pin_again, cx, |this, cx| this.save_pin(cx));
         Self::on_enter(&inputs.app_key, cx, |this, cx| this.save_app(cx));
         // Typing re-renders the rows that judge the text (the PIN rule, the
@@ -209,10 +215,17 @@ impl SettingsView {
             &inputs.sched_offset,
             &inputs.sched_at,
         ] {
-            cx.subscribe(i, |_, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Changed) {
-                    cx.notify();
+            // A field answers Escape itself, so the shell never sees it: the
+            // field passes it on here, where it cancels the open flow first
+            // and closes the panel only when nothing was open.
+            cx.subscribe(i, |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Changed => cx.notify(),
+                InputEvent::Cancel => {
+                    if !this.dismiss(cx) {
+                        cx.emit(SettingsEvent::Close);
+                    }
                 }
+                _ => {}
             })
             .detach();
         }
@@ -245,6 +258,7 @@ impl SettingsView {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             focus_drawn: Default::default(),
+            focus_next: None,
             inputs,
             mach: Default::default(),
             acc: Default::default(),
@@ -310,34 +324,6 @@ impl SettingsView {
         .detach();
     }
 
-    // ---- flows ------------------------------------------------------------
-
-    fn any_flow_open(&self) -> bool {
-        self.acc.step != accounts::Step::Idle
-            || self.prov.step != providers::Step::Idle
-            || self.chan.connecting.is_some()
-            || self.net.editing
-            || self.sched.form.is_some()
-            || self.gh.show_key
-            || self.mach.adding_open
-    }
-
-    /// One flow open at a time: everything half done is put away (a sign-in
-    /// half done is cancelled on the server, as the web's reset does) before
-    /// another starts.
-    fn close_flows(&mut self, cx: &mut Context<Self>) {
-        self.reset_account_flow(cx);
-        self.reset_provider_flow(cx);
-        self.chan.connecting = None;
-        Self::set_text(&self.inputs.channel_token, "", cx);
-        self.cancel_pin(cx);
-        self.sched.form = None;
-        self.gh.show_key = false;
-        self.gh.error = None;
-        self.mach.adding_open = false;
-        self.menu = None;
-    }
-
     // ---- plumbing ---------------------------------------------------------
 
     /// Runs `work` off the UI thread and hands its result to `done`.
@@ -386,115 +372,6 @@ impl SettingsView {
         input.update(cx, |i, cx| i.focus(window, cx));
     }
 
-    /// An input in its box, its focus ring drawn when it has the keyboard.
-    fn field(&self, input: &Entity<TextInput>, window: &Window, cx: &App) -> gpui::Div {
-        let i = input.read(cx);
-        let focused = i.focus_handle(cx).is_focused(window);
-        if focused {
-            self.focus_drawn.set(true);
-        }
-        rows::input_box(input.clone(), focused, i.is_mono())
-    }
-
-    /// Whether one of the panel's fields has the keyboard.
-    fn field_focused(&self, window: &Window, cx: &App) -> bool {
-        let i = &self.inputs;
-        [
-            &i.machine_label,
-            &i.machine_url,
-            &i.account_name,
-            &i.account_code,
-            &i.provider_code,
-            &i.provider_key,
-            &i.channel_token,
-            &i.app_id,
-            &i.app_key,
-            &i.pin,
-            &i.pin_again,
-            &i.sched_prompt,
-            &i.sched_cwd,
-            &i.sched_offset,
-            &i.sched_at,
-        ]
-        .into_iter()
-        .any(|e| e.read(cx).focus_handle(cx).is_focused(window))
-    }
-
-    /// An input that sits in a row's column the way a drop-down does: its box
-    /// starts left of the column's text edge so its text lands on that edge.
-    fn col_field(&self, input: &Entity<TextInput>, window: &Window, cx: &App) -> gpui::Div {
-        use gpui::{Styled, px};
-        self.field(input, window, cx).ml(px(-look::COL_TEXT)).w(px(look::COL_W)).pl(px(look::COL_TEXT)).h(px(look::CONTROL_H))
-    }
-
-    /// A callback for a widget that picks a value, routed back into the view.
-    fn pick(&self, cx: &mut Context<Self>, f: impl Fn(&mut Self, String, &mut Context<Self>) + 'static) -> impl Fn(String, &mut Window, &mut App) + Clone + 'static {
-        let f = Rc::new(f);
-        let weak = cx.weak_entity();
-        move |v, _w, cx| {
-            let f = f.clone();
-            let _ = weak.update(cx, |this, cx| {
-                this.menu = None;
-                f(this, v, cx);
-                cx.notify();
-            });
-        }
-    }
-
-    fn toggle_menu(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.menu.as_deref() == Some(key) {
-            self.menu = None;
-        } else if self.menu_closed.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < Duration::from_millis(250)) {
-            // The click that closed it from outside was on this opener.
-        } else {
-            self.menu = Some(key.to_string());
-        }
-        cx.notify();
-    }
-
-    fn close_menu(&self, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) + 'static {
-        let weak = cx.weak_entity();
-        move |_w, cx| {
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(k) = this.menu.take() {
-                    this.menu_closed = Some((k, Instant::now()));
-                }
-                cx.notify();
-            });
-        }
-    }
-
-    /// A drop-down in a row's column, bound to a menu key.
-    fn dropdown(
-        &self,
-        key: &str,
-        value: impl Into<SharedString>,
-        entries: Vec<rows::Item>,
-        current: &str,
-        enabled: bool,
-        cx: &mut Context<Self>,
-        on_pick: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let open = self.menu.as_deref() == Some(key);
-        let k = key.to_string();
-        let mut d = rows::dropdown(SharedString::from(format!("pick-{key}")), value, open, enabled, cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx)));
-        if open {
-            let pick = self.pick(cx, on_pick);
-            let close = self.close_menu(cx);
-            d = d.child(rows::menu(key, entries, current, look::CONTROL_H + 4., false, pick, close));
-        }
-        d.into_any_element()
-    }
-
-    /// A menu hanging from a row (its other actions), drawn when open.
-    fn row_menu(&self, key: &str, entries: Vec<rows::Item>, cx: &mut Context<Self>, on_pick: impl Fn(&mut Self, String, &mut Context<Self>) + 'static) -> Option<AnyElement> {
-        if self.menu.as_deref() != Some(key) {
-            return None;
-        }
-        let pick = self.pick(cx, on_pick);
-        let close = self.close_menu(cx);
-        Some(rows::menu(key, entries, "", look::ROW_H - 4., true, pick, close).into_any_element())
-    }
 
     pub(crate) fn sel(&self) -> Option<&Machine> {
         let by_pick = self.picked.as_ref().and_then(|id| self.machines.iter().find(|m| &m.info.id == id));

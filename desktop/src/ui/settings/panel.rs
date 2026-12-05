@@ -213,6 +213,9 @@ impl Render for SettingsView {
         let l = look();
         let header = self.render_header(cx).into_any_element();
         let tabs = self.render_tabs(window, cx).into_any_element();
+        if let Some(input) = self.focus_next.take() {
+            Self::focus(&input, window, cx);
+        }
         self.focus_drawn.set(false);
         let body = self.render_body(window, cx);
         // A field that had the keyboard can vanish under it (a flow moving to

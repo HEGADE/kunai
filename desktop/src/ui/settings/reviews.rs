@@ -91,7 +91,17 @@ impl SettingsView {
     fn choose_key(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this key".into()) });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let paths = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                // No picker on this system: say so, since pasting still works.
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |_, cx| {
+                        crate::ui::shell::toast::error(cx, "Could not open the file picker", Some(format!("{e:#}. Paste the key instead.")))
+                    });
+                    return;
+                }
+                _ => return,
+            };
             let Some(path) = paths.first().cloned() else { return };
             let read = cx.background_spawn(async move { std::fs::read_to_string(&path) }).await;
             let _ = this.update(cx, |this, cx| match read {

@@ -159,6 +159,7 @@ impl SettingsView {
         self.prov.flow_error = None;
         self.prov.step = Step::Key;
         Self::set_text(&self.inputs.provider_key, "", cx);
+        self.focus_next = Some(self.inputs.provider_key.clone());
         cx.notify();
     }
 
@@ -398,13 +399,19 @@ impl SettingsView {
             let mine: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| pr.kind == kind).collect();
             let active = self.prov.active == Some(kref) && self.prov.step != Step::Type;
             if mine.is_empty() || (active && self.prov.editing.is_empty()) {
-                let status = if active { rows::value("Signing in\u{2026}") } else { rows::quiet("Not added") };
+                // A sign-in in flight says so; a key being typed is not yet anything.
+                let status = match (active, self.prov.step) {
+                    (true, Step::Key) if self.prov.busy => rows::value("Adding\u{2026}"),
+                    (true, Step::Key) => rows::quiet("Not added"),
+                    (true, _) => rows::value("Signing in\u{2026}"),
+                    _ => rows::quiet("Not added"),
+                };
                 let idle = self.prov.step == Step::Idle;
                 let el = rows::row(first)
                     .id(SharedString::from(format!("provider-kind-{id}")))
                     .child(rows::icon_cell(div().opacity(0.8).child(brand::mark(brand_of_kind(&kind, &name, ""), 14.))))
                     .child(rows::label(name.clone()))
-                    .child(rows::col().child(if active && self.prov.step == Step::Key { rows::value("Adding\u{2026}") } else { status }))
+                    .child(rows::col().child(status))
                     .when(idle && mine.is_empty(), |d| {
                         d.cursor_pointer().hover(|s| s.bg(look().flow_bg)).on_click(cx.listener(move |this, _, _, cx| this.start_kind(kref, cx)))
                     });
