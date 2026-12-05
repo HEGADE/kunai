@@ -36,6 +36,11 @@ type Rate struct {
 	// both bill a cached input token at a tenth, and xAI bills it at 0.15 ($0.30
 	// against $2.00). A single hardcoded 0.1 under-priced every Grok read.
 	CacheRead float64 `json:"cache_read,omitempty"`
+	// CacheWrite is the multiplier on In for a token written to the cache, for a
+	// provider without Anthropic's write premium. Zero means the Anthropic tiers
+	// (1.25x for five minutes, 2x for an hour). z.ai bills a written token as
+	// ordinary input and lists cache storage as free, so its rows say 1.
+	CacheWrite float64 `json:"cache_write,omitempty"`
 }
 
 // Cache multipliers on the input rate. A 5-minute cache WRITE costs 1.25x input
@@ -64,6 +69,7 @@ func (r Rate) cacheRead() float64 {
 //   - Anthropic, platform.claude.com/pricing
 //   - OpenAI, developers.openai.com/api/docs/pricing (checked 2026-08-08)
 //   - xAI, docs.x.ai/docs/models (checked 2026-08-08)
+//   - z.ai, docs.z.ai/guides/overview/pricing (checked 2026-12-05)
 //
 // The non-Anthropic rows are the sub-200k/272k context tier, which is the one a
 // coding session almost always sits in; both providers charge more above it, so
@@ -101,6 +107,19 @@ var builtin = map[string]Rate{
 	// page reports the counterfactual, so it is priced at what the same tokens
 	// would have cost on the API -- exactly as a Claude subscription's are.
 	"grok-4.5": {In: 2, Out: 6, CacheRead: 0.15},
+
+	// z.ai, for a GLM provider (docs.z.ai/guides/overview/pricing, checked
+	// 2026-12-05). z.ai lists a cached-input PRICE rather than a discount, so the
+	// multiplier is that price over the input price, which is why it is not a
+	// round number. Only the models a coding plan runs are listed: a bare "glm-5"
+	// row would prefix-match glm-5-turbo, which has no published rate, and price
+	// it at a neighbour's, which is the one thing this table must never do.
+	"glm-5.4":        {In: 1.4, Out: 4.4, CacheRead: 0.26 / 1.4, CacheWrite: 1},
+	"glm-5.3":        {In: 1.4, Out: 4.4, CacheRead: 0.26 / 1.4, CacheWrite: 1},
+	"glm-5.3-flash":  {In: 0.15, Out: 0.50, CacheRead: 0.03 / 0.15, CacheWrite: 1},
+	"glm-5.3-flashx": {In: 0.37, Out: 1.25, CacheRead: 0.075 / 0.37, CacheWrite: 1},
+	"glm-5.2":        {In: 1.4, Out: 4.4, CacheRead: 0.26 / 1.4, CacheWrite: 1},
+	"glm-5.1":        {In: 1.4, Out: 4.4, CacheRead: 0.26 / 1.4, CacheWrite: 1},
 }
 
 // Table is the rate table in force: the built-in prices, with a machine's own
@@ -173,9 +192,13 @@ func (t *Table) Cost(model string, tk Tokens) (cost float64, priced bool) {
 	if !ok {
 		return 0, false
 	}
+	w5, w1 := cacheWrite5mMult, cacheWrite1hMult
+	if r.CacheWrite > 0 {
+		w5, w1 = r.CacheWrite, r.CacheWrite
+	}
 	in := float64(tk.Input) +
-		float64(tk.CacheWrite5m)*cacheWrite5mMult +
-		float64(tk.CacheWrite1h)*cacheWrite1hMult +
+		float64(tk.CacheWrite5m)*w5 +
+		float64(tk.CacheWrite1h)*w1 +
 		float64(tk.CacheRead)*r.cacheRead()
 	return (in*r.In + float64(tk.Output)*r.Out) / 1e6, true
 }
@@ -206,6 +229,8 @@ func Agent(model string) string {
 		return "Grok"
 	case strings.HasPrefix(m, "kimi"), strings.HasPrefix(m, "moonshot"):
 		return "Kimi"
+	case strings.HasPrefix(m, "glm"):
+		return "GLM"
 	default:
 		return "Other"
 	}

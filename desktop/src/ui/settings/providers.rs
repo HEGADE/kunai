@@ -6,12 +6,23 @@
 //
 // What kunai does with the login (its own proxy, or the downloaded sidecar) is
 // deliberately not said: it is the server's business and has changed before.
+//
+// GLM (z.ai) is the other shape: no sign-in, only an API key pasted into a
+// masked field and a model per slot. The server says which kinds take a key
+// and what their models and defaults are (/api/providers/kinds), so this
+// screen and the web's cannot disagree. Once saved the key never comes back:
+// a row says only that one is set, and editing without retyping keeps it.
 
 use super::{SettingsView, fail};
 use super::widgets::{self, Weight, button, card, row};
-use crate::api::settings::{Api, LoginStart, LoginStatus, Provider, req};
+use crate::api::settings::{Api, LoginStart, LoginStatus, Provider, ProviderKind, req};
 use crate::theme;
+use crate::ui::brand::{self, Brand};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use std::collections::HashMap;
+
+/// The slots a keyed provider maps, in the order they are shown.
+const SLOTS: [(&str, &str); 3] = [("opus", "Opus slot"), ("sonnet", "Sonnet slot"), ("haiku", "Haiku slot")];
 
 /// A provider kind kunai can sign into; `pfx` narrows the model list to its
 /// own models.
@@ -36,6 +47,8 @@ pub enum Step {
     Link,
     Model,
     Saving,
+    /// A keyed provider (GLM): the key and the model per slot.
+    Key,
 }
 
 #[derive(Default)]
@@ -55,6 +68,33 @@ pub struct State {
     copied: bool,
     epoch: u64,
     polling: bool,
+    /// The kinds set up with a pasted key, as the server lists them.
+    kinds: Vec<ProviderKind>,
+    /// Which of `kinds` the Key step is for.
+    keyed: Option<usize>,
+    /// The provider being edited; empty when adding one.
+    editing: String,
+    /// slot -> model for the Key step.
+    slots: HashMap<String, String>,
+}
+
+/// The mark for a provider row or kind card, by the kind the server names.
+fn brand_of_kind(kind: &str, name: &str, model: &str) -> Brand {
+    brand::brand_of(name, (!kind.is_empty()).then_some(kind), (!model.is_empty()).then_some(model))
+}
+
+/// The slots a keyed provider starts with: its saved mapping over the kind's
+/// defaults, so a slot the saved provider never set still has a model.
+pub fn slots_for(kind: &ProviderKind, saved: Option<&HashMap<String, String>>) -> HashMap<String, String> {
+    let mut out = kind.defaults.clone();
+    if let Some(saved) = saved {
+        for (slot, model) in saved {
+            if !model.is_empty() {
+                out.insert(slot.clone(), model.clone());
+            }
+        }
+    }
+    out
 }
 
 /// A display name nothing else on the machine has, so a second Codex does
@@ -86,6 +126,54 @@ impl SettingsView {
                 Err(e) => this.prov.error = Some(e.to_string()),
             }
         });
+        // An older server has no keyed kinds: the screen offers the sign-in
+        // kinds only, rather than a GLM card that cannot be saved.
+        self.call(req::provider_kinds(), cx, |this, res: anyhow::Result<Vec<ProviderKind>>, _| {
+            this.prov.kinds = res.unwrap_or_default();
+        });
+    }
+
+    /// The Key step for a keyed kind: a new provider, or `existing` to edit.
+    fn begin_keyed(&mut self, ix: usize, existing: Option<&Provider>, cx: &mut Context<Self>) {
+        let Some(kind) = self.prov.kinds.get(ix) else { return };
+        self.prov.slots = slots_for(kind, existing.map(|p| &p.models));
+        self.prov.editing = existing.map(|p| p.name.clone()).unwrap_or_default();
+        self.prov.keyed = Some(ix);
+        self.prov.flow_error = None;
+        self.prov.step = Step::Key;
+        Self::set_text(&self.inputs.provider_key, "", cx);
+        cx.notify();
+    }
+
+    pub(super) fn save_keyed_provider(&mut self, cx: &mut Context<Self>) {
+        if self.prov.step != Step::Key || self.prov.busy {
+            return;
+        }
+        let Some(kind) = self.prov.keyed.and_then(|i| self.prov.kinds.get(i)).cloned() else { return };
+        let key = self.text(&self.inputs.provider_key, cx).trim().to_string();
+        let editing = self.prov.editing.clone();
+        if key.is_empty() && editing.is_empty() {
+            self.prov.flow_error = Some(format!("Paste the API key from your {} account first.", kind.name));
+            return cx.notify();
+        }
+        let taken: Vec<String> = self.prov.list.iter().map(|p| p.name.clone()).collect();
+        let name = if editing.is_empty() { unique_name(&kind.name, &taken) } else { editing.clone() };
+        self.prov.busy = true;
+        self.prov.flow_error = None;
+        let r = req::save_keyed_provider(&name, &kind.id, &key, &self.prov.slots);
+        self.call(r, cx, move |this, res: anyhow::Result<serde_json::Value>, cx| match res {
+            Ok(_) => {
+                this.reset_provider_flow(cx);
+                this.load_providers(cx);
+                this.reload_stats(cx);
+                let title = if editing.is_empty() { format!("{name} added") } else { format!("{name} saved") };
+                crate::ui::shell::toast::success(cx, title, Some("The key stays on this machine.".into()));
+            }
+            Err(e) => {
+                this.prov.busy = false;
+                this.prov.flow_error = Some(e.to_string());
+            }
+        });
     }
 
     pub(super) fn reset_provider_flow(&mut self, cx: &mut Context<Self>) {
@@ -107,7 +195,12 @@ impl SettingsView {
         p.models.clear();
         p.chosen.clear();
         p.copied = false;
+        p.keyed = None;
+        p.editing.clear();
+        p.slots.clear();
         Self::set_text(&self.inputs.provider_code, "", cx);
+        // The key is not left sitting in a hidden field.
+        Self::set_text(&self.inputs.provider_key, "", cx);
     }
 
     /// Step 1 -> 2: a kind is picked and its login starts.
@@ -254,10 +347,22 @@ impl SettingsView {
         for (i, pr) in p.list.iter().enumerate() {
             let name = pr.name.clone();
             let model = pr.model();
+            let keyed = p.kinds.iter().position(|k| k.id == pr.kind);
+            // A keyed provider says whether its key is there, never what it is.
+            let sub = keyed.map(|_| SharedString::from(if pr.has_token { "API key saved" } else { "No API key: edit to add one" }));
+            let edit = keyed.map(|k| {
+                let pr = pr.clone();
+                button(SharedString::from(format!("edit-provider-{i}")), "Edit", Weight::Ghost, true, cx.listener(move |this, _, _, cx| {
+                    this.reset_provider_flow(cx);
+                    this.begin_keyed(k, Some(&pr), cx);
+                }))
+            });
             list = list.child(
                 row(i == 0)
-                    .child(widgets::label(pr.name.clone(), None))
+                    .child(brand::mark(brand_of_kind(&pr.kind, &pr.name, &model), 16.))
+                    .child(widgets::label(pr.name.clone(), sub))
                     .when(!model.is_empty(), |d| d.child(widgets::mono_text(model)))
+                    .children(edit)
                     .child(button(
                         SharedString::from(format!("remove-provider-{i}")),
                         "Remove",
@@ -274,7 +379,10 @@ impl SettingsView {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme::calm().canvas))
                     .child(div().size(px(22.)).rounded_full().bg(t.sunk).flex().items_center().justify_center().child(widgets::ico("plus", 13., t.text2)))
-                    .child(widgets::label("Add provider", Some("Sign in to Codex, Grok or Kimi".into())))
+                    .child(widgets::label(
+                        "Add provider",
+                        Some(if p.kinds.is_empty() { "Sign in to Codex, Grok or Kimi" } else { "Sign in to Codex, Grok or Kimi, or paste a GLM key" }.into()),
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.prov.step = Step::Type;
                         cx.notify();
@@ -318,9 +426,30 @@ impl SettingsView {
                             .gap(px(2.))
                             .when(busy && p.picked == Some(i), |d| d.bg(t.sunk))
                             .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().canvas)))
+                            .child(div().mb(px(6.)).child(brand::mark(brand_of_kind(k.id, k.name, ""), 18.)))
                             .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(k.name))
                             .child(widgets::sub_text(k.hint))
                             .on_click(cx.listener(move |this, _, _, cx| this.begin_provider(i, cx))),
+                    );
+                }
+                for (i, k) in p.kinds.iter().enumerate() {
+                    let busy = p.busy;
+                    kinds = kinds.child(
+                        div()
+                            .id(SharedString::from(format!("kind-{}", k.id)))
+                            .flex_1()
+                            .p(px(14.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(t.line_strong)
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().canvas)))
+                            .child(div().mb(px(6.)).child(brand::mark(brand_of_kind(&k.id, &k.name, ""), 18.)))
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(k.name.clone()))
+                            .child(widgets::sub_text(k.hint.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| this.begin_keyed(i, None, cx))),
                     );
                 }
                 flow = flow
@@ -401,6 +530,82 @@ impl SettingsView {
                         cx.listener(|this, _, _, cx| this.save_provider(cx)),
                     )));
             }
+            Step::Key => {
+                let Some(kind) = p.keyed.and_then(|i| p.kinds.get(i)).cloned() else { return flow };
+                let editing = p.editing.clone();
+                let busy = p.busy;
+                let typed = !self.text(&self.inputs.provider_key, cx).trim().is_empty();
+                let title = if editing.is_empty() { format!("Add {}", kind.name) } else { format!("Edit {editing}") };
+                let key_url = kind.key_url.clone();
+                flow = flow
+                    .child(
+                        div()
+                            .mb(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(brand::mark(brand_of_kind(&kind.id, &kind.name, ""), 18.))
+                            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(title)),
+                    )
+                    .child(div().text_size(px(13.5)).line_height(px(20.)).text_color(t.text2).max_w(px(600.)).child(format!(
+                        "The agent talks to {} directly with your API key, so nothing runs in between. The key stays on this machine and is never shown again.",
+                        kind.name
+                    )))
+                    .child(
+                        div()
+                            .mt(px(16.))
+                            .child(widgets::field_label("API key"))
+                            .child(self.inputs.provider_key.clone())
+                            .child(
+                                div()
+                                    .mt(px(6.))
+                                    .flex()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .child(widgets::sub_text(if editing.is_empty() {
+                                        "From your z.ai account's API keys page.".to_string()
+                                    } else {
+                                        "Leave it empty to keep the saved key.".to_string()
+                                    }))
+                                    .when(!key_url.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .id("provider-key-page")
+                                                .text_size(px(12.5))
+                                                .text_color(t.accent)
+                                                .cursor_pointer()
+                                                .hover(|s| s.underline())
+                                                .child("Open it")
+                                                .on_click(move |_, _, cx| cx.open_url(&key_url)),
+                                        )
+                                    }),
+                            ),
+                    );
+                // One picker per slot, side by side: the CLI decides which
+                // slot it spawns under, so each needs a model.
+                let mut pickers = div().mt(px(16.)).flex().gap(px(10.));
+                for (slot, label) in SLOTS {
+                    let current = self.prov.slots.get(slot).cloned().unwrap_or_default();
+                    let items: Vec<(String, String)> = kind.models.iter().map(|m| (m.clone(), m.clone())).collect();
+                    let s = slot.to_string();
+                    let picker = self.menu_field(&format!("glm-slot-{slot}"), current.clone(), items, &current, cx, move |this, v, _| {
+                        this.prov.slots.insert(s.clone(), v);
+                    });
+                    pickers = pickers.child(div().flex_1().min_w_0().child(widgets::field_label(label)).child(picker));
+                }
+                let can = !busy && (typed || !editing.is_empty());
+                flow = flow
+                    .child(pickers)
+                    .child(widgets::sub_text("A model ending in [1m] has the 1M-token context window; z.ai's defaults are filled in.").mt(px(8.)))
+                    .children(self.prov.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
+                    .child(div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(!busy, cx)).child(button(
+                        "provider-save-key",
+                        if busy { "Saving\u{2026}" } else if editing.is_empty() { "Add provider" } else { "Save" },
+                        Weight::Solid,
+                        can,
+                        cx.listener(|this, _, _, cx| this.save_keyed_provider(cx)),
+                    )));
+            }
             Step::Idle => {}
         }
         flow
@@ -416,6 +621,24 @@ mod tests {
         assert_eq!(unique_name("Codex", &[]), "Codex");
         assert_eq!(unique_name("Codex", &["codex".into()]), "Codex 2");
         assert_eq!(unique_name("Codex", &["Codex".into(), "Codex 2".into()]), "Codex 3");
+    }
+
+    // Editing keeps what was saved and fills any slot it never set from the
+    // kind's defaults, so every slot has a model.
+    #[test]
+    fn slots_start_from_the_saved_mapping_over_the_defaults() {
+        let kind = ProviderKind {
+            id: "glm".into(),
+            defaults: [("opus", "glm-5.4[1m]"), ("sonnet", "glm-5.4[1m]"), ("haiku", "glm-5.3-flash[1m]")]
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(slots_for(&kind, None)["haiku"], "glm-5.3-flash[1m]");
+        let saved: HashMap<String, String> = [("opus".to_string(), "glm-5.4".to_string()), ("haiku".to_string(), String::new())].into();
+        let s = slots_for(&kind, Some(&saved));
+        assert_eq!((s["opus"].as_str(), s["sonnet"].as_str(), s["haiku"].as_str()), ("glm-5.4", "glm-5.4[1m]", "glm-5.3-flash[1m]"));
     }
 
     #[test]

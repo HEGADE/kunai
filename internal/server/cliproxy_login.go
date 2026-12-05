@@ -348,6 +348,17 @@ func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	// Models come from whichever proxy the named provider actually uses: its own
 	// base_url when set, else the managed sidecar. Without a provider name, fall
 	// back to the managed sidecar (the zero-config default).
+	// A GLM provider is answered from the list z.ai documents rather than by
+	// asking z.ai: its Anthropic endpoint is not promised to serve a model list,
+	// and the pickers have to work before a key is even saved.
+	if r.URL.Query().Get("kind") == glmKind {
+		writeJSON(w, http.StatusOK, glmModels)
+		return
+	}
+	if p := s.providerNamed(r.URL.Query().Get("cli")); p != nil && providerKind(*p) == glmKind {
+		writeJSON(w, http.StatusOK, glmModels)
+		return
+	}
 	var base, key string
 	if p := s.providerNamed(r.URL.Query().Get("cli")); p != nil {
 		prof := s.providerProfile(*p)

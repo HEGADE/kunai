@@ -26,6 +26,15 @@
 // blue/violet pairing for Grok and Kimi collapses to dE 1.9 -- indistinguishable
 // -- which is why Kimi is magenta.
 //
+// GLM (z.ai) is a deep violet, #a030b0, found by searching the RGB cube against
+// the same validator rather than by eye. Added to the three that occur it moves
+// no worst pair (CVD still Codex<->Claude dE 9.4 deutan, normal vision still
+// Grok<->Codex dE 20.9), stays inside the lightness band and over the chroma
+// floor, and clears 3:1 on this canvas AND on the desktop app's cream one. The
+// obvious picks fail and are worth naming: an amber or ochre collapses onto
+// Claude's clay under deuteranopia (dE 0.8 to 3.0), and a blue-violet onto
+// Grok's blue (dE 1.9 to 3.3).
+//
 // Colour is never the only channel regardless: every segment carries a 2px gap in
 // the surface colour, every legend row states its own name, and the breakdown
 // table repeats every number in text.
@@ -44,6 +53,7 @@ const PALETTE: AgentColor[] = [
   { name: 'Codex', color: '#199e70' },
   { name: 'Grok', color: '#3987e5' },
   { name: 'Kimi', color: '#d55181' },
+  { name: 'GLM', color: '#a030b0' },
 ]
 
 // "Other" is the residual bucket the server puts an unrecognised model family in.

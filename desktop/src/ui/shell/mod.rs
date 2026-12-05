@@ -34,7 +34,8 @@ use crate::api::wire::{Command, CreateSession, HistoryEntry, Meta, Stats, Usage}
 use crate::app::{Dismiss, NewSession, Search, ToggleSidebar};
 use crate::model::{self, Conversation, SessionState, SessionSummary};
 use crate::theme;
-use crate::ui::composer::{Choices, Composer, ComposerEvent};
+use crate::ui::brand::{self, Brand};
+use crate::ui::composer::{Choices, Composer, ComposerEvent, ModelGroup};
 use crate::ui::conversation::{ConversationEvent, ConversationView};
 use crate::ui::reviews::{ReviewsEvent, ReviewsView};
 use crate::ui::settings::SettingsView;
@@ -94,6 +95,8 @@ struct HomeState {
     mode: String,
     /// The account or provider the session starts on; "" is the machine's default.
     cli: String,
+    /// The upstream model when `cli` is a provider; "" runs the one it runs now.
+    provider_model: String,
     /// Start in a worktree of its own rather than this checkout.
     worktree: bool,
     /// The branch a worktree is cut from; "" is the repository's default.
@@ -265,6 +268,7 @@ impl Shell {
                 effort: String::new(),
                 mode: String::new(),
                 cli: String::new(),
+                provider_model: String::new(),
                 worktree: false,
                 wt_base: String::new(),
                 is_repo: HashMap::new(),
@@ -604,27 +608,34 @@ impl Shell {
             debug_dump(&conv, open.status);
         }
         let (running, mut model_label, mut effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
+        let (open_id, family, open_effort, open_mode) = (
+            open.id.clone(),
+            crate::api::chat::model_family(&open.chat.model),
+            open.chat.effort.clone(),
+            open.chat.mode.clone(),
+        );
+        let account = self.live.iter().find(|m| m.id == open_id).map(|m| m.cli.clone()).unwrap_or_default();
+        let account = if account.is_empty() { self.default_account() } else { account };
         let mut choices = Choices {
-            models: self.model_choices(),
-            model: crate::api::chat::model_family(&open.chat.model),
-            effort: open.chat.effort.clone(),
-            mode: open.chat.mode.clone(),
+            groups: self.model_groups(&account, cx),
+            brand: self.brand_for(&account),
+            model: family,
+            effort: open_effort,
+            mode: open_mode,
             placeholder: "",
+            new_session: false,
             provider: false,
         };
         // On a provider the chip reads the real upstream model (gpt-5.5), not
         // the Claude slot it was spawned under, and the menu switches it.
-        if let Some((cli, current)) = self.provider_of(&open.id) {
-            let served = self.provider_served.get(&cli).cloned();
-            if served.is_none() {
-                self.fetch_provider_models(&cli, cx);
-            }
+        if let Some((_, current)) = self.provider_of(&open_id) {
+            // And the context meter divides by that model's window, not the
+            // slot's: a session spawned as "opus" on glm-5.4 has 200k, not 1M.
+            let window = crate::api::chat::context_window(&current);
+            conv.context_window = window;
+            conv.context = (conv.context_tokens > 0).then(|| (conv.context_tokens as f32 / window as f32).clamp(0.0, 1.0));
             model_label = current.clone();
             effort = None;
-            choices.models = net::provider_model_choices(&current, &served.unwrap_or_default())
-                .into_iter()
-                .map(|m| (m.clone(), m))
-                .collect();
             choices.model = current;
             choices.provider = true;
         }
@@ -653,6 +664,110 @@ impl Shell {
         self.call_for(&open_id, cx, { let n = name.clone(); move |c| c.provider_models(&n) }, move |this, res, cx| {
             this.provider_served.insert(name, res.unwrap_or_default());
             this.push_conversation(cx);
+            this.refresh_home_composer(cx);
+        });
+    }
+
+    /// Records the model a provider now runs, the server having just saved it.
+    /// Into the poller's copy too: every session poll re-adopts that copy as
+    /// the frame's stats, and until the next (slower) stats poll it still
+    /// named the old model, so the button flipped back to it a second later.
+    fn note_provider_model(&mut self, provider: &str, model: &str) {
+        self.stats.provider_models.insert(provider.to_string(), model.to_string());
+        if let Some(s) = self.lists.get_mut(&self.target).and_then(|l| l.stats.as_mut()) {
+            s.provider_models.insert(provider.to_string(), model.to_string());
+        }
+    }
+
+    /// The brand of an account or provider, by what the server says it is.
+    pub(super) fn brand_for(&self, cli: &str) -> Brand {
+        brand::brand_of(
+            cli,
+            self.stats.provider_kinds.get(cli).map(String::as_str),
+            self.stats.provider_models.get(cli).map(String::as_str),
+        )
+    }
+
+    /// The account a session runs on when it names none: the machine's first.
+    fn default_account(&self) -> String {
+        self.stats.clis.first().cloned().unwrap_or_default()
+    }
+
+    /// The first Claude account, as opposed to a provider: where a Claude
+    /// model picked from a provider session's menu moves it.
+    fn claude_account(&self) -> String {
+        self.stats.clis.iter().find(|c| !self.stats.provider_models.contains_key(*c)).cloned().unwrap_or_default()
+    }
+
+    /// The model menu, one group per provider the machine has configured, the
+    /// session's own (`on`) first. Claude lists its families; a provider lists
+    /// the models it serves, asked once per provider.
+    fn model_groups(&mut self, on: &str, cx: &mut Context<Self>) -> Vec<ModelGroup> {
+        let on_provider = self.stats.provider_models.contains_key(on);
+        let mut groups = vec![ModelGroup {
+            brand: Brand::Claude,
+            title: "Claude".into(),
+            account: self.claude_account(),
+            models: self.model_choices(),
+            current: !on_provider,
+        }];
+        // In the server's own order (accounts then providers), then any the
+        // list leaves out, so the menu does not reshuffle between polls.
+        let mut providers: Vec<String> =
+            self.stats.clis.iter().filter(|c| self.stats.provider_models.contains_key(*c)).cloned().collect();
+        let mut rest: Vec<String> = self.stats.provider_models.keys().filter(|k| !providers.contains(k)).cloned().collect();
+        rest.sort();
+        providers.extend(rest);
+        for p in providers {
+            let current = self.stats.provider_models.get(&p).cloned().unwrap_or_default();
+            let served = self.provider_served.get(&p).cloned();
+            if served.is_none() {
+                self.fetch_provider_models(&p, cx);
+            }
+            let models = net::provider_model_choices(&current, &served.unwrap_or_default()).into_iter().map(|m| (m.clone(), m)).collect();
+            groups.push(ModelGroup { brand: self.brand_for(&p), title: p.clone(), account: p.clone(), models, current: p == on });
+        }
+        groups.sort_by_key(|g| !g.current);
+        groups
+    }
+
+    /// A model from another provider's group: move the session there and run
+    /// that model, in ONE request. As a move followed by a model change, the
+    /// second step raced the first respawn: a set_model sent on the old socket
+    /// was answered by the new process's hello, which named the default tier,
+    /// so the button read Opus over a session running Haiku.
+    fn switch_model(&mut self, account: String, model: String, cx: &mut Context<Self>) {
+        let live = self.open.as_ref().and_then(|o| self.live.iter().find(|m| m.id == o.id)).map(|m| m.id.clone());
+        let Some(id) = live else {
+            return toast::error(
+                cx,
+                format!("Could not move to {account}"),
+                Some("This session has ended, so there is nothing to switch. Reopen it from Recent to carry on.".into()),
+            );
+        };
+        if account.is_empty() {
+            return toast::error(cx, "No Claude account on this machine", None);
+        }
+        let to_provider = self.stats.provider_models.contains_key(&account);
+        toast::info(cx, format!("Moving to {account}\u{2026}"), Some("The session restarts there; the conversation carries on.".into()));
+        let send = (account.clone(), model.clone());
+        self.call_for(&id.clone(), cx, move |c| c.set_account_model(&id, &send.0, &send.1), move |this, res, cx| match res {
+            Ok(meta) => {
+                if let Some(m) = this.live.iter_mut().find(|m| m.id == meta.id) {
+                    m.cli = account.clone();
+                }
+                // The provider now runs the model picked (the server saved it),
+                // so the button reads it before the next stats poll.
+                if to_provider {
+                    this.note_provider_model(&account, &model);
+                }
+                this.reattach(cx);
+                let label = if to_provider { model.clone() } else { crate::api::chat::model_label(&model, &this.stats.model_versions) };
+                toast::success(cx, format!("Now on {account}"), Some(label));
+                this.push_conversation(cx);
+                this.kick();
+            }
+            Err(e) => toast::error(cx, format!("Could not move to {account}"), Some(format!("{e:#}"))),
         });
     }
 
@@ -667,7 +782,7 @@ impl Shell {
         self.call_for(&id.clone(), cx, { let m = model.clone(); move |c| c.set_provider_model(&id, &m) }, move |this, res, cx| match res {
             Ok(meta) => {
                 if !meta.cli.is_empty() {
-                    this.stats.provider_models.insert(meta.cli.clone(), model.clone());
+                    this.note_provider_model(&meta.cli, &model);
                 }
                 this.reattach(cx);
                 toast::success(cx, format!("Now on {model}"), None);
@@ -687,18 +802,30 @@ impl Shell {
 
     /// The new-session box shows what the session will start with.
     fn refresh_home_composer(&mut self, cx: &mut Context<Self>) {
-        let label = crate::api::chat::model_label(&self.home.model, &self.stats.model_versions);
-        let effort = crate::ui::composer::effort_label(&self.home.effort);
-        let choices = Choices {
-            models: self.model_choices(),
+        let mut label = crate::api::chat::model_label(&self.home.model, &self.stats.model_versions);
+        let mut effort = crate::ui::composer::effort_label(&self.home.effort);
+        let account = if self.home.cli.is_empty() { self.default_account() } else { self.home.cli.clone() };
+        let mut choices = Choices {
+            groups: self.model_groups(&account, cx),
+            brand: self.brand_for(&account),
             model: self.home.model.clone(),
             effort: self.home.effort.clone(),
             mode: self.home.mode.clone(),
             placeholder: "Describe a task\u{2026}",
+            new_session: true,
             provider: false,
         };
         // Uploads from the new-session box go to the machine it starts on.
         let server = self.client_of(&self.target.clone()).map(|c| c.base().to_string());
+        // A new session on a provider starts on the model picked for it, else
+        // the one the provider runs now.
+        if let Some(runs) = self.stats.provider_models.get(&account) {
+            let model = if self.home.provider_model.is_empty() { runs.clone() } else { self.home.provider_model.clone() };
+            label = model.clone();
+            effort = None;
+            choices.model = model;
+            choices.provider = true;
+        }
         self.home_composer.update(cx, |c, cx| {
             c.set_state(false, label, effort, cx);
             c.set_choices(choices, cx);
@@ -737,6 +864,7 @@ impl Shell {
             ComposerEvent::SetModel(m) if self.open.as_ref().is_some_and(|o| self.provider_of(&o.id).is_some()) => {
                 self.set_provider_model(m.clone(), cx)
             }
+            ComposerEvent::SwitchModel { account, model } => self.switch_model(account.clone(), model.clone(), cx),
             ComposerEvent::SetModel(m) => {
                 self.send(Command::set_model(m.clone()));
                 if let Some(open) = self.open.as_mut() {
@@ -915,7 +1043,31 @@ impl Shell {
             // Files staged on the new-session box were uploaded to the machine
             // the session starts on, so they go with its first message.
             ComposerEvent::SendWith { text, attachments } => return self.start_from_home(text.clone(), attachments.clone(), cx),
-            ComposerEvent::SetModel(m) => return self.home_pick(|h| h.model = m.clone(), cx),
+            ComposerEvent::SetModel(m) => {
+                let account = if self.home.cli.is_empty() { self.default_account() } else { self.home.cli.clone() };
+                if self.stats.provider_models.contains_key(&account) {
+                    return self.home_pick(|h| h.provider_model = m.clone(), cx);
+                }
+                return self.home_pick(|h| h.model = m.clone(), cx);
+            }
+            // The new session starts on that provider or account instead.
+            ComposerEvent::SwitchModel { account, model } => {
+                let runs = self.stats.provider_models.get(account).cloned();
+                let (account, model) = (account.clone(), model.clone());
+                return self.home_pick(
+                    move |h| {
+                        h.cli = account;
+                        match runs {
+                            Some(runs) => h.provider_model = if runs == model { String::new() } else { model },
+                            None => {
+                                h.model = model;
+                                h.provider_model.clear();
+                            }
+                        }
+                    },
+                    cx,
+                );
+            }
             ComposerEvent::SetEffort(e) => return self.home_pick(|h| h.effort = e.clone(), cx),
             ComposerEvent::SetMode(m) => return self.home_pick(|h| h.mode = m.clone(), cx),
             ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
@@ -941,6 +1093,7 @@ impl Shell {
             effort: self.home.effort.clone(),
             mode: self.home.mode.clone(),
             cli: self.home.cli.clone(),
+            provider_model: self.home.provider_model.clone(),
             ..Default::default()
         };
         let first = if attachments.is_empty() { Command::prompt(text) } else { Command::prompt_with(text, attachments) };

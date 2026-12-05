@@ -110,6 +110,18 @@ pub(super) fn panel(w: f32) -> Div {
 
 /// A menu row: the label, an optional quieter hint under it, and a check.
 pub(super) fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, hint: Option<String>, check: bool, danger: bool) -> Stateful<Div> {
+    item_led(id, None, label, hint, check, danger)
+}
+
+/// An item with something before its words: the account switcher's brand marks.
+pub(super) fn item_led(
+    id: impl Into<SharedString>,
+    lead: Option<gpui::AnyElement>,
+    label: impl Into<SharedString>,
+    hint: Option<String>,
+    check: bool,
+    danger: bool,
+) -> Stateful<Div> {
     let t = theme::calm();
     div()
         .id(id.into())
@@ -121,6 +133,7 @@ pub(super) fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, 
         .rounded(px(8.))
         .cursor_pointer()
         .hover(|s| s.bg(theme::calm().sunk))
+        .children(lead)
         .child(
             div()
                 .flex_1()
@@ -882,7 +895,8 @@ impl Shell {
         for (i, cli) in self.stats.clis.clone().into_iter().enumerate() {
             let on = cli == current;
             let hint = self.quota_line(&cli);
-            p = p.child(item(SharedString::from(format!("acct-{i}")), cli.clone(), hint, on, false).on_click(cx.listener(
+            let lead = crate::ui::brand::mark(self.brand_for(&cli), 16.).into_any_element();
+            p = p.child(item_led(SharedString::from(format!("acct-{i}")), Some(lead), cli.clone(), hint, on, false).on_click(cx.listener(
                 move |this, _: &ClickEvent, w, cx| {
                     this.close_overlay(w, cx);
                     this.choose_account(cli.clone(), cx);

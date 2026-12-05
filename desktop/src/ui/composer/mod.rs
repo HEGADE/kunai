@@ -12,6 +12,7 @@ use crate::api::wire::Attachment;
 use crate::assets::icon;
 use crate::model::{Conversation, LoopRun};
 use crate::theme;
+use crate::ui::brand::{self, Brand};
 use extras::Staged;
 use field::{Field, FieldElement};
 use gpui::{
@@ -32,6 +33,9 @@ pub enum ComposerEvent {
     Stop,
     /// A model family from the model menu ("opus").
     SetModel(String),
+    /// A model from ANOTHER provider's group in the model menu: move the
+    /// session onto that account or provider, then run this model there.
+    SwitchModel { account: String, model: String },
     /// A reasoning effort from the model menu ("high").
     SetEffort(String),
     /// A permission mode from the settings menu ("acceptEdits").
@@ -47,8 +51,12 @@ pub enum ComposerEvent {
 /// in, because the model labels carry versions only the server knows.
 #[derive(Clone, Debug, Default)]
 pub struct Choices {
-    /// (family, label): ("opus", "Opus 5.5").
-    pub models: Vec<(String, String)>,
+    /// The model menu, one group per provider the machine has, headed by its
+    /// mark. The group the session is on lists (family or model id, label);
+    /// picking in another group moves the session there.
+    pub groups: Vec<ModelGroup>,
+    /// Whose mark sits on the model button.
+    pub brand: Brand,
     pub model: String,
     pub effort: String,
     /// Empty hides the settings menu's current mode (nothing known yet).
@@ -59,6 +67,23 @@ pub struct Choices {
     /// model ids it serves, and effort is not offered, since the provider's
     /// model never sees a Claude reasoning level.
     pub provider: bool,
+    /// The new-session box: no session yet, so a pick in another group only
+    /// chooses where it will start, and nothing is said to switch.
+    pub new_session: bool,
+}
+
+/// One provider's models in the model menu.
+#[derive(Clone, Debug, Default)]
+pub struct ModelGroup {
+    pub brand: Brand,
+    /// The heading: "Claude", or the provider's name ("GLM", "Codex").
+    pub title: String,
+    /// The account or provider a pick in this group moves the session to.
+    pub account: String,
+    /// (id, label): ("opus", "Opus 5.5") for Claude, ("glm-5.4", "glm-5.4") for a provider.
+    pub models: Vec<(String, String)>,
+    /// The session's own group: a pick here only changes the model.
+    pub current: bool,
 }
 
 /// "xhigh" -> "X-High"; None for "" (the server's default, shown as nothing).
@@ -309,7 +334,12 @@ impl Composer {
                     cx.notify();
                 }))
         };
+        // Scrolls rather than running off the window once a machine has
+        // several providers' models in it.
         let mut list = div()
+            .id("composer-menu")
+            .max_h(px(560.))
+            .overflow_y_scroll()
             .w(px(296.))
             .p(px(4.))
             .rounded(px(12.))
@@ -325,26 +355,77 @@ impl Composer {
                 cx.notify();
             }));
         match which {
-            Menu::Model if self.choices.provider => {
-                list = list.child(heading("Model served by this provider"));
-                for (id, label) in &self.choices.models {
-                    let on = self.choices.model == *id;
-                    list = list.child(row(format!("m-{id}"), label.clone(), "", on, ComposerEvent::SetModel(id.clone()), false));
-                }
-                if self.choices.models.is_empty() {
-                    list = list.child(div().px(px(10.)).py(px(6.)).text_size(px(13.)).text_color(t.text3).child("Loading models\u{2026}"));
-                }
-            }
             Menu::Model => {
-                list = list.child(heading("Model"));
-                for (id, label) in &self.choices.models {
-                    let on = self.choices.model == *id;
-                    list = list.child(row(format!("m-{id}"), label.clone(), "", on, ComposerEvent::SetModel(id.clone()), false));
+                // One provider: the menu reads as it always has. Several: a
+                // group each, headed by its mark, the session's own first.
+                let single = self.choices.groups.len() <= 1;
+                for (gi, g) in self.choices.groups.iter().enumerate() {
+                    if gi > 0 {
+                        list = list.child(div().my(px(4.)).mx(px(6.)).h(px(1.)).bg(t.line));
+                    }
+                    if single {
+                        list = list.child(heading(if self.choices.provider { "Model served by this provider" } else { "Model" }));
+                    } else {
+                        list = list.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .px(px(10.))
+                                .pt(px(8.))
+                                .pb(px(4.))
+                                .child(brand::mark(g.brand, 14.))
+                                .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(g.title.clone()))
+                                .when(!g.current && !self.choices.new_session, |d| {
+                                    d.child(div().text_size(px(11.5)).text_color(t.text3).child("switches the session"))
+                                }),
+                        );
+                    }
+                    for (id, label) in &g.models {
+                        let on = g.current && self.choices.model == *id;
+                        let ev = if g.current {
+                            ComposerEvent::SetModel(id.clone())
+                        } else {
+                            ComposerEvent::SwitchModel { account: g.account.clone(), model: id.clone() }
+                        };
+                        list = list.child(row(format!("m-{gi}-{id}"), label.clone(), "", on, ev, false));
+                    }
+                    if g.models.is_empty() {
+                        list = list.child(div().px(px(10.)).py(px(6.)).text_size(px(13.)).text_color(t.text3).child("Loading models\u{2026}"));
+                    }
                 }
-                list = list.child(div().my(px(4.)).mx(px(6.)).h(px(1.)).bg(t.line)).child(heading("Effort"));
-                for (id, label, hint) in EFFORTS {
-                    let on = self.choices.effort == id;
-                    list = list.child(row(format!("e-{id}"), label.into(), hint, on, ComposerEvent::SetEffort(id.into()), false));
+                // Effort is a Claude setting; a provider's model never sees it.
+                if !self.choices.provider {
+                    // One segmented row rather than five: effort is a dial, and
+                    // a list of five made the menu taller than a window could
+                    // show, cutting off its last choice.
+                    let mut seg = div().mx(px(6.)).mb(px(4.)).p(px(3.)).rounded(px(9.)).bg(t.sunk).flex().gap(px(2.));
+                    for (id, label, _) in EFFORTS {
+                        let on = self.choices.effort == id;
+                        let ev = ComposerEvent::SetEffort(id.into());
+                        seg = seg.child(
+                            div()
+                                .id(SharedString::from(format!("e-{id}")))
+                                .flex_1()
+                                .h(px(26.))
+                                .rounded(px(7.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .when(on, |d| d.bg(theme::calm().box_bg).text_color(theme::calm().text).shadow_sm())
+                                .when(!on, |d| d.text_color(theme::calm().text2).hover(|s| s.text_color(theme::calm().text)))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.menu = None;
+                                    cx.emit(ev.clone());
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    list = list.child(div().my(px(4.)).mx(px(6.)).h(px(1.)).bg(t.line)).child(heading("Effort")).child(seg);
                 }
             }
             Menu::Mode => {
@@ -853,6 +934,7 @@ impl Render for Composer {
             .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.text)
+            .child(brand::mark(self.choices.brand, 15.))
             .child(SharedString::from(self.model_label.clone()))
             .when_some(self.effort_label.clone(), |d, e| {
                 d.child(div().font_weight(FontWeight::NORMAL).text_color(t.text3).child(SharedString::from(e)))

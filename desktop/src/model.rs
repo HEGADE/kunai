@@ -36,6 +36,9 @@ pub struct SessionSummary {
     pub turn_started_ms: Option<i64>,
     /// Short label for a row's right side when not a clock: "4 of 20", "Tue".
     pub note: Option<String>,
+    /// The account or provider it runs on ("" is the machine's default), for
+    /// the brand mark beside the title.
+    pub account: String,
 }
 
 /// One open conversation.
@@ -438,6 +441,7 @@ pub fn fixture_sessions() -> Vec<SessionSummary> {
         state,
         turn_started_ms: None,
         note: note.map(Into::into),
+        account: String::new(),
     };
     vec![
         s("s1", "Ring buffer stops copying", SessionState::Running, Some("1:42")),

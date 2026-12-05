@@ -330,6 +330,12 @@ impl Client {
         self.fetch("POST", &format!("/api/sessions/{id}/account"), Some(json!({ "name": name })))
     }
 
+    /// The same move with the model to run once there, in one respawn: a
+    /// provider's model is saved onto the provider, a Claude tier is spawned.
+    pub fn set_account_model(&self, id: &str, name: &str, model: &str) -> Result<Meta> {
+        self.fetch("POST", &format!("/api/sessions/{id}/account"), Some(json!({ "name": name, "model": model })))
+    }
+
     /// POST /api/sessions/{id}/provider-model: which upstream model a
     /// provider session runs on. The server respawns the session (same id, the
     /// conversation resumes) and saves the provider's new model.
@@ -529,6 +535,18 @@ mod tests {
         assert!(req.starts_with("POST /api/sessions/s1/provider-model HTTP/1.1\r\n"), "{req}");
         let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
         assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "model": "gpt-5.4-mini" }));
+    }
+
+    // A pick in another provider's group is one request naming both.
+    #[test]
+    fn a_move_with_a_model_is_one_request() {
+        let (base, h) = serve_once(200, r#"{"id":"s1","cli":"GLM","state":"starting"}"#);
+        let meta = Client::new(&base).set_account_model("s1", "GLM", "glm-5.4").unwrap();
+        assert_eq!(meta.cli, "GLM");
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/sessions/s1/account HTTP/1.1\r\n"), "{req}");
+        let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "name": "GLM", "model": "glm-5.4" }));
     }
 
     #[test]

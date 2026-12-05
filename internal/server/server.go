@@ -423,6 +423,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("POST /api/sessions/{id}/provider-model", s.handleSetProviderModel)
 	mux.HandleFunc("GET /api/providers/models", s.handleProviderModels)
+	mux.HandleFunc("GET /api/providers/kinds", s.handleProviderKinds)
 	mux.HandleFunc("POST /api/providers/login/start", s.handleProviderLoginStart)
 	mux.HandleFunc("POST /api/providers/login/finish", s.handleProviderLoginFinish)
 	mux.HandleFunc("POST /api/providers/login/status", s.handleProviderLoginStatus)

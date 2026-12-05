@@ -76,6 +76,7 @@ pub fn live_row(m: &Meta, machine: &str) -> SessionSummary {
         state,
         turn_started_ms: (m.turn_started_at > 0).then_some(m.turn_started_at),
         note,
+        account: m.cli.clone(),
     }
 }
 
@@ -97,6 +98,7 @@ pub fn recent_row(h: &HistoryEntry, machine: &str, now_ms: i64) -> SessionSummar
         state: SessionState::Ended,
         turn_started_ms: None,
         note: parse_time_ms(&h.mtime).map(|t| short_ago(now_ms - t)).filter(|s| !s.is_empty()),
+        account: h.cli.clone(),
     }
 }
 

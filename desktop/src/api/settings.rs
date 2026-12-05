@@ -134,6 +134,17 @@ pub mod req {
             json!({ "name": name, "base_url": "", "token": "", "models": { "opus": model, "sonnet": model, "haiku": model } }),
         )
     }
+    /// The providers set up with a pasted key (GLM), with their models and
+    /// the model each slot takes unless the owner picks another.
+    pub fn provider_kinds() -> Req {
+        Req::get("/api/providers/kinds")
+    }
+    /// A provider set up with a pasted key. An empty key on an existing
+    /// provider keeps the saved one (the server never sends it back, so the
+    /// client has nothing to resend); the server fills in the endpoint.
+    pub fn save_keyed_provider(name: &str, kind: &str, key: &str, slots: &HashMap<String, String>) -> Req {
+        Req::post("/api/providers", json!({ "name": name, "kind": kind, "base_url": "", "token": key, "models": slots }))
+    }
     pub fn remove_provider(name: &str) -> Req {
         Req::delete(format!("/api/providers/{}", seg(name)))
     }
@@ -302,6 +313,22 @@ pub struct LoginStatus {
 pub struct Provider {
     pub name: String,
     pub models: HashMap<String, String>,
+    /// "glm", "codex", "grok", "kimi", or "" when the server cannot tell.
+    pub kind: String,
+    /// Whether a key is saved; the key itself is never sent back.
+    pub has_token: bool,
+}
+
+/// GET /api/providers/kinds: a provider set up with a pasted key.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProviderKind {
+    pub id: String,
+    pub name: String,
+    pub hint: String,
+    pub key_url: String,
+    pub models: Vec<String>,
+    pub defaults: HashMap<String, String>,
 }
 
 impl Provider {
@@ -740,6 +767,24 @@ mod tests {
             Some(json!({ "name": "Codex 2", "base_url": "", "token": "", "models": { "opus": "gpt-5.4", "sonnet": "gpt-5.4", "haiku": "gpt-5.4" } }))
         );
         assert_eq!(req::remove_provider("Grok").path, "/api/providers/Grok");
+        let slots: HashMap<String, String> = [("opus", "glm-5.4[1m]"), ("haiku", "glm-5.3-flash[1m]")]
+            .into_iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        let k = req::save_keyed_provider("GLM", "glm", "zk", &slots);
+        assert_eq!(
+            k.body,
+            Some(json!({ "name": "GLM", "kind": "glm", "base_url": "", "token": "zk", "models": { "opus": "glm-5.4[1m]", "haiku": "glm-5.3-flash[1m]" } }))
+        );
+        assert_eq!(req::provider_kinds().path, "/api/providers/kinds");
+    }
+
+    // The key is never sent back: a provider reads only whether one is set.
+    #[test]
+    fn a_provider_says_only_that_a_key_is_set() {
+        let p: Provider = serde_json::from_str(r#"{"name":"GLM","kind":"glm","has_token":true,"models":{"opus":"glm-5.4"}}"#).unwrap();
+        assert!(p.has_token);
+        assert_eq!((p.kind.as_str(), p.model()), ("glm", "glm-5.4".to_string()));
     }
 
     #[test]

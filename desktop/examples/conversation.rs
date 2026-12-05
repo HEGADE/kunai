@@ -182,15 +182,23 @@ fn main() {
                     c.set_state(running, model_label, effort, cx);
                     c.set_choices(
                         kunai_desktop::ui::composer::Choices {
-                            models: [("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5"), ("fable", "Fable 5.2")]
-                                .iter()
-                                .map(|(a, b)| (a.to_string(), b.to_string()))
-                                .collect(),
+                            groups: vec![kunai_desktop::ui::composer::ModelGroup {
+                                title: "Claude".into(),
+                                account: "Claude".into(),
+                                current: true,
+                                models: [("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5"), ("fable", "Fable 5.2")]
+                                    .iter()
+                                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                                    .collect(),
+                                ..Default::default()
+                            }],
+                            brand: Default::default(),
                             model: "opus".into(),
                             effort: "high".into(),
                             mode: mode.clone(),
                             placeholder: "",
                             provider: false,
+                            new_session: false,
                         },
                         cx,
                     );

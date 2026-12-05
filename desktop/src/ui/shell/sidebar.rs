@@ -210,6 +210,13 @@ impl Shell {
         let tag = (self.machine_filter.is_none() && elsewhere && !row.machine.is_empty()).then(|| {
             div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(row.machine.to_string())
         });
+        // Whose model the session runs on, said only where it differs: a row
+        // on another PROVIDER (Codex, Grok, GLM) carries that provider's mark.
+        // Another Claude account is still Claude, and the same logo down every
+        // row of a machine with several accounts said nothing at all.
+        let default = self.stats.clis.first().cloned().unwrap_or_else(|| "Claude".into());
+        let brand = self.brand_for(if row.account.is_empty() { &default } else { &row.account });
+        let mark = (brand != self.brand_for(&default)).then(|| crate::ui::brand::mark(brand, 14.));
         div()
             .id(id)
             .flex_none()
@@ -223,6 +230,7 @@ impl Shell {
             .cursor_pointer()
             .when(on, |d| d.bg(t.sunk))
             .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .children(mark)
             .child(
                 div()
                     .flex_1()
@@ -316,12 +324,21 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(if self.offline.is_some() { t.ask } else { t.text3 })
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(line2),
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .when(self.offline.is_none(), |d| d.child(crate::ui::brand::mark(self.brand_for(&self.current_account()), 12.)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(if self.offline.is_some() { t.ask } else { t.text3 })
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(line2),
+                            ),
                     ),
             )
             .child(

@@ -102,6 +102,7 @@ type Session struct {
 	turnFrom        Origin  // who started the turn now running; see origin.go
 	turnStartedAt   int64   // unix ms the running turn began; 0 when nothing runs
 	turnEndedAt     int64   // unix ms the last turn finished; 0 until one has
+	authReported    bool    // this turn already said its credentials were refused (authfail.go)
 	buf             *ring
 	subs            map[*Subscriber]struct{}
 	queue           []*queuedPrompt // prompts waiting for the running turn to end
@@ -445,6 +446,9 @@ func (s *Session) pump() {
 		case claude.EventTask:
 			s.updateAgents(func(b *agentBoard, now time.Time) bool { return b.apply(ev.Task, now) })
 
+		case claude.EventSystem:
+			s.onSystem(ev.Raw)
+
 		case claude.EventResult:
 			// Before the turn is announced as over, so the board never shows a
 			// foreground agent still running under a reply that has finished.
@@ -729,6 +733,7 @@ func (s *Session) startTurnLocked(q *queuedPrompt) uint64 {
 	// starts (a prompt, a drained queue entry, a loop iteration) and a second
 	// site would eventually be the one nobody updated.
 	s.turnStartedAt = time.Now().UnixMilli()
+	s.authReported = false
 	var userSeq uint64
 	if !q.silent {
 		s.lastPromptText = q.Text // remember it so failover can resend on another account

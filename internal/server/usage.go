@@ -382,6 +382,9 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			why = s.grokUC.reason()
 		}
+		if prov := s.providerNamed(p.Name); why == "" && prov != nil && providerKind(*prov) == glmKind {
+			why = glmUsageNote
+		}
 		if why == "" {
 			why = "usage not available for this provider"
 		}

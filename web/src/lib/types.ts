@@ -35,6 +35,7 @@ export interface Stats {
   rate_resets?: Record<string, number> // window -> unix seconds it resets
   clis?: string[] // Claude accounts a new session can pick (first is the default)
   provider_models?: Record<string, string> // provider name -> real model, to label a provider session truthfully
+  provider_kinds?: Record<string, string> // provider name -> "codex" | "grok" | "glm" | "kimi"
   model_versions?: Record<string, string> // Claude family -> newest version the CLI can serve (opus -> "5")
 }
 
@@ -73,8 +74,23 @@ export interface CLIProfile {
 export interface Provider {
   name: string
   base_url: string // ANTHROPIC_BASE_URL, e.g. http://127.0.0.1:8317
-  token: string // ANTHROPIC_AUTH_TOKEN (the proxy's key; often a dummy)
+  // ANTHROPIC_AUTH_TOKEN. Sent when saving, never received: the server answers
+  // with has_token instead, so a pasted key does not leave the machine again.
+  token?: string
   models?: Record<string, string> // slot (opus|sonnet|haiku) -> upstream model string
+  kind?: string // "glm" for z.ai; read off the model for the older kinds
+  has_token?: boolean
+}
+
+// A provider set up with a pasted key rather than a sign-in (GET /api/providers/kinds).
+export interface ProviderKindInfo {
+  id: string
+  name: string
+  hint: string
+  base_url: string
+  key_url: string
+  models: string[]
+  defaults: Record<string, string>
 }
 
 // The thermal safety guard's policy, mirroring the Go guardConfig.
