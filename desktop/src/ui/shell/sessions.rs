@@ -22,6 +22,9 @@ fn folder_key(machine: &str, label: &str) -> String {
     format!("f:{machine}/{label}")
 }
 
+/// Past sessions a folder shows before "N more". Live ones always show.
+const FOLDER_SHOWS: usize = 3;
+
 fn machine_key(machine: &str) -> String {
     format!("m:{machine}")
 }
@@ -108,13 +111,57 @@ impl Shell {
             let folded = self.folded.contains(&folder_key(machine, &g.label));
             list = list.child(self.folder_header(machine, g, folded, cx));
             if !folded {
+                // Live sessions always show; past ones up to FOLDER_SHOWS,
+                // then one quiet row that opens the rest here, in place.
+                let key = folder_key(machine, &g.label);
+                let open = self.expanded.contains(&key);
+                let mut past = 0;
+                let mut hidden = 0;
                 for row in g.rows.iter().cloned().map(strip) {
+                    let live = row.state != crate::model::SessionState::Ended;
+                    if !live {
+                        past += 1;
+                        if past > FOLDER_SHOWS && !open {
+                            hidden += 1;
+                            continue;
+                        }
+                    }
                     let on = selected.as_deref() == Some(&*row.id);
                     list = list.child(self.session_row(row, on, cx));
+                }
+                if hidden > 0 || (open && past > FOLDER_SHOWS) {
+                    list = list.child(self.more_row(key, hidden, open, cx));
                 }
             }
         }
         list
+    }
+
+    /// "4 more" under a folder's newest sessions, or "Show fewer" once open.
+    fn more_row(&self, key: String, hidden: usize, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::calm();
+        let label = if open { "Show fewer".to_string() } else { format!("{hidden} more") };
+        div()
+            .id(SharedString::from(format!("more-{key}")))
+            .flex_none()
+            .h(px(26.))
+            .pl(px(10.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.5))
+            .text_color(t.text3)
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER)).text_color(theme::calm().text2))
+            .child(ico(if open { "caret-up" } else { "caret-down" }, 10., t.text3))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.expanded.remove(&key) {
+                    this.expanded.insert(key.clone());
+                }
+                cx.notify();
+            }))
     }
 
     fn machine_header(&self, key: &str, label: &str, sb: &Sidebar, folded: bool, cx: &mut Context<Self>) -> impl IntoElement {

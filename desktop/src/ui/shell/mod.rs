@@ -161,6 +161,8 @@ pub struct Shell {
     machine_filter: Option<String>,
     /// Sidebar machines and folders the person folded away (sessions.rs).
     folded: std::collections::HashSet<String>,
+    /// Folders showing all their past sessions rather than the newest few.
+    expanded: std::collections::HashSet<String>,
     /// Quota per account, read when the account menu opens.
     quotas: HashMap<String, Usage>,
     /// Why the server cannot be reached, while it cannot.
@@ -252,6 +254,7 @@ impl Shell {
             target: String::new(),
             machine_filter: None,
             folded: crate::config::load().collapsed.into_iter().collect(),
+            expanded: Default::default(),
             quotas: HashMap::new(),
             offline: None,
             fixture_rows: None,

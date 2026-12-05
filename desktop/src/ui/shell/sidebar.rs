@@ -149,28 +149,8 @@ impl Shell {
                 }
             }
         }
-        if sb.more || !self.history.is_empty() || self.fixture_rows.is_some() {
-            let label = match sb.hidden_groups {
-                0 => "View all sessions \u{2192}".to_string(),
-                1 => "View all sessions \u{b7} 1 more folder \u{2192}".to_string(),
-                n => format!("View all sessions \u{b7} {n} more folders \u{2192}"),
-            };
-            list = list.child(
-                div()
-                    .id("view-all")
-                    .flex_none()
-                    .mt(px(6.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .text_color(t.text3)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)).text_color(theme::calm().text2))
-                    .child(label)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(true, window, cx))),
-            );
-        }
+        // No "View all sessions": no folder is hidden any more, each opens its
+        // older sessions in place, and everything older is in Search.
         if self.live.is_empty() && self.history.is_empty() && self.fixture_rows.is_none() && self.offline.is_none() {
             list = list.child(
                 div()

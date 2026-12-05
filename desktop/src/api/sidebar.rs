@@ -9,19 +9,19 @@
 //            prompt, so `starting` is never "working"; it would sit there
 //            claiming work forever.
 //   Recent   everything else that is live, then the newest RECENT_MAX past
-//            sessions, grouped under the codebase they belong to. A single
-//            group needs no heading, and at most QUIET_GROUP_MAX folders that
-//            hold only past work are shown; the rest is behind "View all
-//            sessions", which says how many folders it is holding back.
+//            sessions, grouped under the codebase they belong to. No folder
+//            is hidden: folders fold, and each shows its newest few with the
+//            rest one click away inside it (sessions.rs), so a link out to
+//            "View all sessions" for whatever did not fit is not needed.
+//            Older history than RECENT_MAX is in Search.
 
 use super::chat::{display_title, project_name};
 use super::wire::{HistoryEntry, Meta};
 use crate::model::{SessionState, SessionSummary};
 
-/// The web's RECENT_MAX: past sessions shown in the sidebar.
-pub const RECENT_MAX: usize = 8;
-/// The web's QUIET_GROUP_MAX: folders of only past work shown.
-pub const QUIET_GROUP_MAX: usize = 3;
+/// Past sessions the sidebar holds, across all folders. Each folder shows
+/// only its newest few at first (sessions.rs), so this can be generous.
+pub const RECENT_MAX: usize = 40;
 
 pub fn state_of(s: &str) -> SessionState {
     match s {
@@ -326,18 +326,6 @@ pub fn build(live: &[LiveRow], history: &[HistoryEntry], machine: &str, now_ms: 
             None => groups.push(Group { label, named, rows: vec![row], live, path }),
         }
     }
-    // A folder with something live in it is never hidden; only quiet ones count.
-    let mut quiet = 0;
-    let total = groups.len();
-    groups.retain(|g| {
-        if g.live {
-            return true;
-        }
-        quiet += 1;
-        quiet <= QUIET_GROUP_MAX
-    });
-    out.hidden_groups = total - groups.len();
-    out.more |= out.hidden_groups > 0;
     out.groups = groups;
     out
 }
@@ -458,7 +446,7 @@ mod tests {
 
     #[test]
     fn recent_is_capped_grouped_and_pins_lifted() {
-        let mut hist: Vec<HistoryEntry> = (0..12).map(|i| past(&format!("h{i}"), "/c/kunai")).collect();
+        let mut hist: Vec<HistoryEntry> = (0..RECENT_MAX + 4).map(|i| past(&format!("h{i}"), "/c/kunai")).collect();
         hist[2].pinned = true;
         hist.push(past("live", "/c/kunai"));
         let metas = vec![live("live", "idle", "/c/kunai")];
@@ -472,13 +460,13 @@ mod tests {
     }
 
     #[test]
-    fn quiet_folders_are_limited_but_live_ones_never_hidden() {
+    fn no_folder_is_hidden_and_live_ones_come_first() {
         let hist: Vec<HistoryEntry> = ["/p/a", "/p/b", "/p/c", "/p/d", "/p/e"].iter().enumerate().map(|(i, c)| past(&format!("h{i}"), c)).collect();
         let metas = vec![live("l", "idle", "/p/z")];
         let sb = build(&rows(&metas), &hist, "linux", 0);
         let labels: Vec<&str> = sb.groups.iter().map(|g| g.label.as_str()).collect();
-        assert_eq!(labels, ["z", "a", "b", "c"]);
-        assert_eq!(sb.hidden_groups, 2);
+        assert_eq!(labels, ["z", "a", "b", "c", "d", "e"]);
+        assert_eq!(sb.hidden_groups, 0);
     }
 
     #[test]
