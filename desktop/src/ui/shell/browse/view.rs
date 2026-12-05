@@ -285,8 +285,13 @@ impl Shell {
         let t = theme::calm();
         let chosen = b.chosen().map(|p| plan::leaf(&p)).unwrap_or_default();
         let already = b.already();
+        // While nothing can be added (a listing failed, or is still coming), the
+        // button names no folder: "Add empty" beside an error named one that was
+        // not on screen.
         let label = if already {
             "Already in this session".to_string()
+        } else if b.failure.is_some() || b.listing.is_none() || chosen.is_empty() {
+            if b.purpose == Purpose::AddProject { "Add".to_string() } else { "Start here".to_string() }
         } else if b.purpose == Purpose::AddProject {
             format!("Add {chosen}")
         } else {
