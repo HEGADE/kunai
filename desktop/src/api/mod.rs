@@ -18,6 +18,7 @@ pub mod chat;
 pub mod poller;
 pub mod rest;
 pub mod reviews;
+pub mod settings;
 pub mod sidebar;
 pub mod socket;
 pub mod usage;
