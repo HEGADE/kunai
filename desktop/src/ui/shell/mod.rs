@@ -216,6 +216,12 @@ impl Shell {
             cx.subscribe(&conversation, |this, _, ev: &ConversationEvent, cx| this.on_conversation(ev, cx)),
             // Toasts are raised from anywhere; the frame draws them.
             cx.observe_global::<toast::Toasts>(|_, cx| cx.notify()),
+            // "Add a machine" floats over every screen; whenever it opens,
+            // adds a machine or closes, the fleet is read again.
+            cx.observe_global::<crate::ui::addmachine::Sheet>(|this, cx| {
+                this.refresh_machines(cx);
+                cx.notify();
+            }),
         ];
         input::bind_keys(cx);
         let focus = cx.focus_handle();
@@ -1603,6 +1609,7 @@ impl Render for Shell {
             .child(self.render_screen(window, cx));
 
         let overlay = self.render_overlay(window, cx);
+        let add_machine = crate::ui::addmachine::render(cx);
         let toasts = toast::render(cx, 62.);
 
         div()
@@ -1635,11 +1642,12 @@ impl Render for Shell {
             .child(self.render_sidebar(window, cx))
             .child(main)
             .children(overlay)
+            .children(add_machine)
             .children(toasts)
     }
 }
 
 /// The scrim behind a dialog.
-pub(super) fn scrim_color() -> gpui::Rgba {
+pub(crate) fn scrim_color() -> gpui::Rgba {
     rgba(0x1f1e1c2e)
 }

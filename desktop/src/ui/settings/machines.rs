@@ -148,6 +148,24 @@ impl SettingsView {
         .detach();
     }
 
+    /// "Add a machine": install kunai on another computer over SSH. The sheet
+    /// floats over the app; once it has added the machine, the list here is
+    /// read again, and "Add a Claude account" lands on that machine's
+    /// Accounts section.
+    fn open_add_machine(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let (a, b) = (cx.weak_entity(), cx.weak_entity());
+        let hooks = crate::ui::addmachine::Hooks {
+            added: std::rc::Rc::new(move |_, cx| {
+                let _ = a.update(cx, |this, cx| this.load_machines(false, cx));
+            }),
+            add_account: std::rc::Rc::new(move |m, cx| {
+                let id = m.id.clone();
+                let _ = b.update(cx, |this, cx| this.open_accounts_for(&id, cx));
+            }),
+        };
+        crate::ui::addmachine::open(self.client.base(), hooks, window, cx);
+    }
+
     pub(super) fn add_machine(&mut self, cx: &mut Context<Self>) {
         let url = self.text(&self.inputs.machine_url, cx).trim().to_string();
         let label = self.text(&self.inputs.machine_label, cx).trim().to_string();
@@ -283,6 +301,13 @@ impl SettingsView {
                 .flex()
                 .gap(px(8.))
                 .child(button(
+                    "add-a-machine",
+                    "Add a machine",
+                    Weight::Solid,
+                    true,
+                    cx.listener(|this, _, window, cx| this.open_add_machine(window, cx)),
+                ))
+                .child(button(
                     "find-machines",
                     if self.mach.discovering { "Scanning the tailnet\u{2026}" } else { "Find machines" },
                     Weight::Plain,
@@ -323,7 +348,7 @@ impl SettingsView {
             );
         }
         out.child(widgets::note(
-            "Machines on your tailnet are found on their own. Adding by address is for one that discovery cannot see. Pick a machine to change its settings in the sections under its name.",
+            "Add a machine installs kunai on another computer over SSH. Machines on your tailnet that already run it are found on their own; adding by address is for one that discovery cannot see. Pick a machine to change its settings in the sections under its name.",
         ))
         .into_any_element()
     }

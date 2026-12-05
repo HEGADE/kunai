@@ -279,6 +279,19 @@ impl SettingsView {
         self.go(section, cx);
     }
 
+    /// Accounts for one machine, by its registry id: where "Add a machine"
+    /// sends somebody to sign an account in on the machine it just added.
+    /// The list is re-read, since that machine may be new to it.
+    pub fn open_accounts_for(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.leave_section(cx);
+        self.picked = Some(id.to_string());
+        self.clear_machine_state();
+        self.section = Section::Accounts;
+        self.menu = None;
+        self.load_machines(true, cx);
+        cx.notify();
+    }
+
     fn on_enter(input: &Entity<TextInput>, cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Context<Self>) + 'static) {
         cx.subscribe(input, move |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Submit) {

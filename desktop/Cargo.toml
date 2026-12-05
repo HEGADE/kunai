@@ -37,6 +37,15 @@ unicode-segmentation = "1.10"
 # tree through GPUI).
 jiff = "0.2"
 global-hotkey = "0.11"
+# "Add a machine": installing kunai on another machine over SSH. A pure-Rust
+# client, so a password works and nothing depends on the system's ssh or on a
+# helper to feed it one. Its crypto is ring (already in the tree through
+# rustls) rather than its default aws-lc, which needs a C toolchain step; the
+# features kept are the key types and ciphers real servers offer, plus
+# decrypting a passphrase-protected key. tokio is what russh runs on, on one
+# background thread per install.
+russh = { version = "0.66", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-dh", "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 
 # On a Mac the Metal shaders are compiled when the app starts rather than at
 # build time, so building needs only the Command Line Tools, not the whole of

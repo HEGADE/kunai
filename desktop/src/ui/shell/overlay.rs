@@ -864,6 +864,29 @@ impl Shell {
         self.refresh_machines(cx);
     }
 
+    /// "Add a machine", from the machine picker. Once it is added, signing an
+    /// account in on it is Settings > Accounts with that machine picked.
+    pub(super) fn open_add_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fixture_rows.is_some() {
+            return toast::info(cx, "Not connected to a server", None);
+        }
+        let weak = cx.weak_entity();
+        let hooks = crate::ui::addmachine::Hooks {
+            // The shell re-reads the fleet whenever the sheet changes.
+            added: std::rc::Rc::new(|_, _| {}),
+            add_account: std::rc::Rc::new(move |m, cx| {
+                let id = m.id.clone();
+                let _ = weak.update(cx, |this, cx| {
+                    this.show_screen(Screen::Settings, cx);
+                    if let Some(v) = this.settings_view.clone() {
+                        v.update(cx, |v, cx| v.open_accounts_for(&id, cx));
+                    }
+                });
+            }),
+        };
+        crate::ui::addmachine::open(&self.home_server, hooks, window, cx);
+    }
+
     /// "41% of 5h · 12% weekly", or why there is no number.
     fn quota_line(&self, cli: &str) -> Option<String> {
         if let Some(model) = self.stats.provider_models.get(cli) {
@@ -918,6 +941,14 @@ impl Shell {
                 },
             )));
         }
+        p = p.child(
+            item("mach-add", "Add a machine", Some("Install kunai on another computer over SSH".into()), false, false).on_click(cx.listener(
+                |this, _: &ClickEvent, w, cx| {
+                    this.close_overlay(w, cx);
+                    this.open_add_machine(w, cx);
+                },
+            )),
+        );
         p.child(sep()).child(
             item("acct-settings", "Accounts and settings", Some("Add an account, providers, the machine".into()), false, false).on_click(
                 cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx)),
