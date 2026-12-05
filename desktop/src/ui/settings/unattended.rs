@@ -110,7 +110,7 @@ impl SettingsView {
         });
     }
 
-    fn limit(label: &str, input: &Entity<super::input::TextInput>, unit: &str) -> impl IntoElement {
+    fn limit(label: &str, input: &Entity<crate::ui::shell::input::TextInput>, unit: &str) -> impl IntoElement {
         let t = theme::calm();
         div()
             .flex()

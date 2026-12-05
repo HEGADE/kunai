@@ -14,7 +14,7 @@ use super::widgets::{self, Dot, Weight, button, dot, row};
 use super::{SettingsView, fail};
 use crate::api::settings::{AccountInfo, Api, LoginStart, LoginStatus, req};
 use crate::theme;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Step {

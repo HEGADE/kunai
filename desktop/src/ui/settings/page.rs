@@ -260,7 +260,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Instant::now();
         let t = theme::calm();
-        let header = self.render_header(cx);
+        let header = self.render_header(cx).into_any_element();
         let (blocks, sections) = self.render_blocks(window, cx);
         let toc = self.render_toc(&sections, cx);
         // The contents list needs the page's width, which is known only once
@@ -278,7 +278,7 @@ impl Render for SettingsView {
             .items_center()
             .pt(px(32.))
             .pb(px(120.))
-            .on_scroll_wheel(cx.listener(|this, _, _, _| this.toc_pick = None))
+            .on_scroll(cx.listener(|this, _, _, _| this.toc_pick = None))
             .children(blocks);
         div()
             .id("settings")
