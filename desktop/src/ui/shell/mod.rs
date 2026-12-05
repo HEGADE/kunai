@@ -10,6 +10,7 @@
 
 mod actions;
 mod dock;
+mod browse;
 mod forms;
 mod account;
 mod agenttrace;

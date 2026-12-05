@@ -11,7 +11,7 @@
 
 use super::input::{InputEvent, TextInput};
 use super::sidebar::ico;
-use super::{Shell, forms, home, scrim_color, share, toast};
+use super::{Shell, browse, forms, home, scrim_color, share, toast};
 use crate::api::chat::project_name;
 use crate::api::wire::HistoryEntry;
 use crate::model::SessionState;
@@ -29,7 +29,7 @@ pub enum Overlay {
     Account { at: Point<Pixels> },
     Pick { which: home::Pick, at: Point<Pixels> },
     Share(share::ShareDialog),
-    Browse(forms::Browse),
+    Browse(browse::Browse),
     Loop(forms::LoopForm),
     Schedule(forms::ScheduleForm),
     /// What a subagent did, by the Agent call that started it.
