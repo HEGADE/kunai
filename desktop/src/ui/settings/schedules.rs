@@ -12,7 +12,7 @@
 // The form reads back what it will arm as a short expression before the
 // button, so what is being committed is checked before it is.
 
-use super::SettingsView;
+use super::{SettingsView, fail};
 use super::clock;
 use super::widgets::{self, Weight, button, card, row, segmented};
 use crate::api::settings::{HistoryEntry, Job, MachineStats, Target, Trigger, req};
@@ -219,7 +219,7 @@ impl SettingsView {
                     this.sched.form = None;
                     this.load_schedules(cx);
                 }
-                Err(e) => this.sched.error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not save the schedule", e),
             }
         });
     }
@@ -228,7 +228,7 @@ impl SettingsView {
         job.enabled = !job.enabled;
         self.call(req::replace_schedule(&job), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             if let Err(e) = res {
-                this.sched.error = Some(e.to_string());
+                fail(cx, "Could not change the schedule", e);
             }
             this.load_schedules(cx);
         });
@@ -240,7 +240,7 @@ impl SettingsView {
         }
         self.call(req::delete_schedule(&id), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             if let Err(e) = res {
-                this.sched.error = Some(e.to_string());
+                fail(cx, "Could not delete the schedule", e);
             }
             this.load_schedules(cx);
         });

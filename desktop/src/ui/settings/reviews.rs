@@ -12,7 +12,7 @@
 // The web also keeps "your handle" (who asked for a review) here; it lives in
 // the browser, and nothing in this app reads it yet, so it is not offered.
 
-use super::SettingsView;
+use super::{SettingsView, fail};
 use super::widgets::{self, Dot, Weight, button, card, dot, row};
 use crate::api::settings::{GitHubAppState, ReviewConfig, req};
 use crate::theme;
@@ -82,11 +82,11 @@ impl SettingsView {
     fn clear_app(&mut self, cx: &mut Context<Self>) {
         self.gh.busy = true;
         self.gh.error = None;
-        self.call(req::clear_github_app(), cx, |this, res: anyhow::Result<GitHubAppState>, _| {
+        self.call(req::clear_github_app(), cx, |this, res: anyhow::Result<GitHubAppState>, cx| {
             this.gh.busy = false;
             match res {
                 Ok(s) => this.gh.app = Some(s),
-                Err(e) => this.gh.error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not remove the App", e),
             }
         });
     }
@@ -99,12 +99,15 @@ impl SettingsView {
             self.gh.cfg.model = m;
         }
         let (cli, model) = (self.gh.cfg.cli.clone(), self.gh.cfg.model.clone());
-        self.call(req::set_review_config(&cli, &model), cx, |this, res: anyhow::Result<ReviewConfig>, _| match res {
+        self.call(req::set_review_config(&cli, &model), cx, |this, res: anyhow::Result<ReviewConfig>, cx| match res {
             Ok(c) => {
                 this.gh.cfg = c;
                 this.gh.saved = true;
             }
-            Err(e) => this.gh.error = Some(e.to_string()),
+            Err(e) => {
+                fail(cx, "Could not change what reviews run on", e);
+                this.load_reviews(cx);
+            }
         });
     }
 
@@ -228,10 +231,14 @@ impl SettingsView {
                             .when(app.configured, |d| {
                                 d.child(button("app-key-cancel", "Cancel", Weight::Ghost, true, cx.listener(|this, _, _, cx| {
                                     this.gh.show_key = false;
+                                    this.gh.error = None;
                                     cx.notify();
                                 })))
                             }),
-                    ),
+                    )
+                    // A refused pair is answered beside the two fields it is
+                    // about, while they are still there to correct.
+                    .children(self.gh.error.clone().map(widgets::bad_text)),
             );
         } else {
             c = c.child(
@@ -283,9 +290,6 @@ impl SettingsView {
             out = out.child(widgets::note(
                 "Reviews post as a bot rather than under your own account, which is what the App is for. Register one with pull requests read and write, contents read and metadata read, and leave webhooks off: kunai only ever calls out. Both fields are checked against GitHub before they are saved, so a mismatched pair is refused here rather than at your first review.",
             ));
-        }
-        if let Some(e) = &self.gh.error {
-            out = out.child(widgets::bad_text(e.clone()).mt(px(10.)));
         }
         if self.gh.saved {
             out = out.child(div().mt(px(10.)).text_size(px(12.5)).text_color(t.ok).child("Saved"));
