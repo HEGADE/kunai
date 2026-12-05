@@ -1043,6 +1043,7 @@ func (s *Session) Attach(afterSeq uint64) (hello AppEvent, backlog []AppEvent, s
 		Effort:        s.effort,
 		CLI:           s.cliName,
 		HighSeq:       s.seq,
+		TurnStartedAt: s.turnStartedAt,
 		FailoverState: failoverStateOf(s.failingOver),
 		ContextTokens: s.contextTokens,
 		HistBefore:    s.histBefore,

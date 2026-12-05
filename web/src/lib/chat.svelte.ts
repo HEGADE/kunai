@@ -327,6 +327,9 @@ export class ChatConnection {
         if (ev.state) {
           this.sessionState = ev.state
           this.heard = true
+          // The hello is the whole truth about the turn now: its real start, not
+          // the moment this tab attached (which read "Working 0:00" on every open).
+          this.turnStartedAt = ev.state === 'idle' ? 0 : ev.turn_started_at || this.turnStartedAt || Date.now()
         }
         if (ev.mode) this.mode = ev.mode as PermissionMode
         if (ev.effort) this.effort = ev.effort
@@ -493,6 +496,10 @@ export class ChatConnection {
         void this.refreshCheckpoints()
         break
       case 'state':
+        // A replayed state is history: the hello already said what the session
+        // is doing now. Applying the backlog's idle and running in turn flipped
+        // the sidebar dot back and forth on every open and restarted the clock.
+        if (ev.seq && ev.seq <= this.highSeq) break
         if (ev.state) {
           // The turn clock, kept beside the state it belongs to. An open tab
           // learns a turn started the instant the socket says so, while the

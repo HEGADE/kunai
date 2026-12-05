@@ -24,17 +24,21 @@ type AppEvent struct {
 	// that sees a different epoch than the one it holds must reset its last-seen seq
 	// and rebuild: the new process numbers its events from 1 again, so anything the
 	// client kept would swallow the whole conversation as already-seen.
-	Epoch   string     `json:"epoch,omitempty"`
-	Cwd     string     `json:"cwd,omitempty"`
-	Model   string     `json:"model,omitempty"`
-	Title   string     `json:"title,omitempty"`
-	State   string     `json:"state,omitempty"`
-	Mode    string     `json:"mode,omitempty"`   // permission mode
-	Effort  string     `json:"effort,omitempty"` // reasoning effort (hello)
-	CLI     string     `json:"cli,omitempty"`    // which Claude account this session runs on (hello)
-	HighSeq uint64     `json:"high_seq,omitempty"`
-	Pending []AppEvent `json:"pending,omitempty"` // unresolved permission asks
-	Queued  []AppEvent `json:"queued,omitempty"`  // prompts waiting for the current turn
+	Epoch   string `json:"epoch,omitempty"`
+	Cwd     string `json:"cwd,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Title   string `json:"title,omitempty"`
+	State   string `json:"state,omitempty"`
+	Mode    string `json:"mode,omitempty"`   // permission mode
+	Effort  string `json:"effort,omitempty"` // reasoning effort (hello)
+	CLI     string `json:"cli,omitempty"`    // which Claude account this session runs on (hello)
+	HighSeq uint64 `json:"high_seq,omitempty"`
+	// TurnStartedAt (hello) is when the running turn began, unix ms; 0 when idle.
+	// Without it a client attaching mid-turn could only start the clock at the
+	// moment it attached, so every open read "Working 0:00".
+	TurnStartedAt int64      `json:"turn_started_at,omitempty"`
+	Pending       []AppEvent `json:"pending,omitempty"` // unresolved permission asks
+	Queued        []AppEvent `json:"queued,omitempty"`  // prompts waiting for the current turn
 	// "hello": transcript byte offset where older-than-seed history begins. The
 	// client pages it in on reverse scroll; 0 means nothing older to fetch.
 	HistBefore int64 `json:"hist_before,omitempty"`
