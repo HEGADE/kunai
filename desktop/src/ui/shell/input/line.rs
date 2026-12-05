@@ -212,12 +212,17 @@ impl Element for LineElement {
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let Some(line) = pre.line.take() else { return };
         let scroll = pre.scroll;
+        // A field you are not in shows its text, not a selection left over
+        // from set_text: a highlight there reads as something chosen.
+        let focused = focus.is_focused(window);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if let Some(sel) = pre.selection.take() {
+            if focused
+                && let Some(sel) = pre.selection.take()
+            {
                 window.paint_quad(sel);
             }
             let _ = line.paint(point(bounds.left() - scroll, bounds.top()), window.line_height(), gpui::TextAlign::Left, None, window, cx);
-            if focus.is_focused(window)
+            if focused
                 && let Some(c) = pre.cursor.take()
             {
                 window.paint_quad(c);

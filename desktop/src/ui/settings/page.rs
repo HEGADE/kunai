@@ -267,17 +267,17 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Instant::now();
         let t = theme::calm();
-        // Only a sectioned page has contents to list; when it does and the
-        // window has room, the column moves left to make space for the list,
-        // and the tabs move with it so their edges stay the column's.
-        let sectioned = self.page == Page::Machine && self.sel().is_some_and(|m| m.online);
-        let toc_room = sectioned && self.has_toc_room();
+        // When the window has room for the contents list, the column moves
+        // left to make space for it, on EVERY page: a page without contents
+        // keeps the same column, so the tabs never shift under the pointer
+        // when you move between them.
+        let toc_room = self.has_toc_room();
         let header = self.render_header(toc_room, cx).into_any_element();
         let (blocks, sections) = self.render_blocks(window, cx);
         let toc = self.render_toc(&sections, toc_room, cx);
-        // The contents list needs the page's width, which is known only once
+        // The column and the list need the page's width, which is known only once
         // the page has been laid out: draw again once it is.
-        if !sections.is_empty() && self.scroll.bounds().size.width <= px(0.) {
+        if self.scroll.bounds().size.width <= px(0.) {
             window.request_animation_frame();
         }
         let page = div()
