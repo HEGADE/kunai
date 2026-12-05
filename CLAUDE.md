@@ -2526,6 +2526,28 @@ workspace and is not part of the Go build or the release workflow yet.
   own binary) prints what it would do here and changes nothing, and
   `KUNAI_DESKTOP_SERVER_SHEET=offer|busy|running|failed|...` shows each state
   of the sheet without touching anything.
+  **The sheet is the approved "U · Three questions" design**
+  (`.claude/quick-spec/U1.png`), and its words are load-bearing: the first
+  version said "Run kunai from the app" over a table of an IP address, a data
+  path and `~/.kunai/old-server`, and the owner called it unclear and ugly.
+  The person it speaks to never ran install.sh by name, so the server is
+  "the background part of kunai", the install.sh copy is "the Terminal
+  install", and **no address, path, "server" or "install.sh" is on its
+  face**. It answers three questions (what is moving, what stays the same,
+  what will I notice), and the precise detail lives in `--server-check` and,
+  on a failure, behind Details. The card is centred on the page beside the
+  sidebar and dims only the page, as the design does. Two claims on it are
+  kept true rather than assumed. "Phone link OK" appears only when the
+  public URL answered as the app's server from this Mac after the move (a
+  look, never a step: a phone link that is slow is reported, not undone),
+  and the footer's "Settings > App > Undo" names a real row: Settings > App
+  > Background service shows where kunai runs from and, while
+  `~/.kunai/old-server` holds a copy nothing has replaced (`system::kept`),
+  offers "Move back to the Terminal install". Moving back
+  (`handover::back_plan`) is the handover reversed and runs through the SAME
+  runner with its own undo records, so a move back that fails puts the app's
+  server back; it never returns a kept file over one installed since. Done
+  offers the same Undo at once.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app; a signed, notarised app bundle (needed
   for desktop notifications on macOS); the motion pass beyond arrivals, Copy

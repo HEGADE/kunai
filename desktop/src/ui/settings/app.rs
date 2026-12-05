@@ -1,7 +1,8 @@
 // The App tab: this computer's app rather than any one kunai machine, so it
 // has no machine card. The quick panel's shortcut (set by pressing it rather
 // than by spelling it, and switched off and on), the machines this app talks
-// to (machines.rs), and About.
+// to (machines.rs), where kunai's background part runs from (with Undo once
+// it has moved into the app), and About.
 
 use super::look::look;
 use super::rows;
@@ -84,7 +85,10 @@ impl SettingsView {
     }
 
     pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![self.render_quick(window, cx), self.render_fleet(window, cx), self.render_about(cx)]
+        let mut out = vec![self.render_quick(window, cx), self.render_fleet(window, cx)];
+        out.extend(render_background(cx));
+        out.push(self.render_about(cx));
+        out
     }
 
     fn render_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -167,6 +171,50 @@ impl SettingsView {
         rows::section("Quick panel", None, div().flex().flex_col().child(rows::group().child(shortcut_row).child(switch_row)).child(note))
             .into_any_element()
     }
+}
+
+/// Background service: where the part of kunai that runs the sessions runs
+/// from, and the way back or in. Only on a Mac where the app looks after it
+/// (the launch check fills it in; a development build has none). Its Undo row
+/// is what the server sheet's footer points at.
+fn render_background(cx: &gpui::App) -> Option<AnyElement> {
+    use crate::ui::serversetup::{self as ss, RunsFrom};
+    let runs = ss::runs_from(cx)?;
+    let (dot, word, action, note) = match &runs {
+        RunsFrom::App { kept } => (
+            rows::Dot::On,
+            "This app",
+            None,
+            if kept.is_some() {
+                "The part of kunai that runs your sessions. The Terminal install was kept when it moved in, so Undo can put it back."
+            } else {
+                "The part of kunai that runs your sessions. It updates whenever the app does."
+            },
+        ),
+        RunsFrom::Terminal => (
+            rows::Dot::Off,
+            "The Terminal",
+            Some(rows::link("bg-move-in", "Move in", |_, _, cx| ss::offer_again(cx)).into_any_element()),
+            "The part of kunai that runs your sessions. Moved into this app, it updates whenever the app does.",
+        ),
+        RunsFrom::Off => (
+            rows::Dot::Warn,
+            "Switched off",
+            Some(rows::link("bg-login-items", "Open", |_, _, _| crate::local::appservice::open_login_items()).into_any_element()),
+            "It is off in System Settings > General > Login Items, so nothing runs your sessions.",
+        ),
+    };
+    let [d, v] = rows::status(dot, word);
+    let first = rows::row(true).child(rows::label("Runs from")).child(rows::col().child(d).child(v).children(action.map(|a| div().ml_auto().child(a))));
+    let mut group = rows::group().child(first);
+    if matches!(runs, RunsFrom::App { kept: Some(_) }) {
+        group = group.child(
+            rows::row(false)
+                .child(rows::label("Undo"))
+                .child(rows::link("bg-move-back", "Move back to the Terminal install", |_, _, cx| ss::confirm_back(cx))),
+        );
+    }
+    Some(rows::section("Background service", None, div().flex().flex_col().child(group).child(rows::note(note, None))).into_any_element())
 }
 
 #[cfg(test)]

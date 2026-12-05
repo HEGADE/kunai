@@ -1650,7 +1650,8 @@ impl Render for Shell {
         let dock = self.render_dock(window, cx);
         let overlay = self.render_overlay(window, cx);
         let add_machine = crate::ui::addmachine::render(cx);
-        let server_setup = crate::ui::serversetup::render(cx);
+        let page_left = if self.collapsed { rail::RAIL_W } else { sidebar::SIDEBAR_W };
+        let server_setup = crate::ui::serversetup::render(page_left, cx);
         let toasts = toast::render(cx, 62.);
 
         div()

@@ -16,6 +16,8 @@ struct Fake {
     bootout_noisy: bool,
     /// bootout does nothing at all.
     bootout_stuck: bool,
+    /// bootstrap of the old service is refused.
+    bootstrap_fails: bool,
     calls: Vec<String>,
     pauses: u32,
 }
@@ -37,6 +39,7 @@ impl Fake {
             register_fails: false,
             bootout_noisy: false,
             bootout_stuck: false,
+            bootstrap_fails: false,
             calls: Vec::new(),
             pauses: 0,
         }
@@ -80,6 +83,7 @@ impl Sys for Fake {
                 self.old_running = false;
                 if self.bootout_noisy { Err("Boot-out failed: 5: Input/output error".into()) } else { Ok(()) }
             }
+            ["bootstrap", ..] if self.bootstrap_fails => Err("Bootstrap failed: 5: Input/output error".into()),
             ["bootstrap", "gui/501", p] if self.files.contains_key(Path::new(p)) && self.has("/Users/me/.local/bin/kunai") => {
                 self.loaded.insert(OLD.into());
                 self.old_running = true;
@@ -285,4 +289,88 @@ fn a_first_install_that_fails_leaves_nothing_behind() {
 fn only_the_apps_server_counts_as_ready() {
     assert!(is_app_answer(r#"{"kunai_version":"x","updated_by":"app","kunai_uptime_sec":1}"#));
     assert!(!is_app_answer(r#"{"kunai_version":"x"}"#));
+}
+
+/// What a handover that worked left in the old-server folder.
+fn kept() -> Kept {
+    Kept {
+        old: tailnet(),
+        plist: PathBuf::from("/Users/me/.kunai/old-server/com.kunai.agent.plist"),
+        bin: PathBuf::from("/Users/me/.kunai/old-server/kunai"),
+    }
+}
+
+/// A Mac that has moved kunai into the app.
+fn moved_in() -> Fake {
+    let mut m = Fake::mac();
+    run(&plan(), &mut m, |_| {}).unwrap();
+    m.calls.clear();
+    m
+}
+
+#[test]
+fn the_move_back_plan_is_the_handover_reversed() {
+    let lines: Vec<String> = back_plan(&kept(), &test_paths()).iter().map(Step::describe).collect();
+    assert_eq!(
+        lines,
+        [
+            "unregister dev.kunai.server (the app's background agent)",
+            "wait up to 15s for http://127.0.0.1:8443/api/stats to stop answering",
+            "mv /Users/me/.kunai/old-server/com.kunai.agent.plist /Users/me/Library/LaunchAgents/com.kunai.agent.plist",
+            "mv /Users/me/.kunai/old-server/kunai /Users/me/.local/bin/kunai",
+            "launchctl bootstrap gui/501 /Users/me/Library/LaunchAgents/com.kunai.agent.plist",
+            "wait up to 30s for http://127.0.0.1:8443/api/stats to answer as the Terminal install",
+        ]
+    );
+    let phases: Vec<Phase> = back_plan(&kept(), &test_paths()).iter().map(Step::phase).collect();
+    assert!(phases.windows(2).all(|w| w[0] <= w[1]), "phases only move forward");
+}
+
+#[test]
+fn moving_back_puts_the_terminal_install_back() {
+    let mut m = moved_in();
+    run(&back_plan(&kept(), &test_paths()), &mut m, |_| {}).unwrap();
+    assert!(!m.ours && m.old_running && m.loaded.contains(OLD));
+    assert!(m.has("/Users/me/.local/bin/kunai") && m.has("/Users/me/Library/LaunchAgents/com.kunai.agent.plist"));
+    assert!(!m.has("/Users/me/.kunai/old-server/kunai") && !m.has("/Users/me/.kunai/old-server/com.kunai.agent.plist"));
+    assert_eq!(m.files[Path::new("/Users/me/.kunai/push/vapid.json")], b"keys");
+    // And it can move in again, the same way as the first time.
+    run(&plan(), &mut m, |_| {}).unwrap();
+    assert!(m.ours && !m.old_running);
+}
+
+#[test]
+fn a_move_back_never_replaces_something_installed_since() {
+    let mut m = moved_in();
+    m.files.insert(PathBuf::from("/Users/me/Library/LaunchAgents/com.kunai.agent.plist"), b"a new install".to_vec());
+    let err = run(&back_plan(&kept(), &test_paths()), &mut m, |_| {}).unwrap_err();
+    assert!(err.why.contains("is there again"), "{}", err.why);
+    assert!(err.undo_failed.is_empty(), "{:?}", err.undo_failed);
+    // The app's server is back, nothing was moved, the new file is untouched.
+    assert!(m.ours);
+    assert_eq!(m.files[Path::new("/Users/me/Library/LaunchAgents/com.kunai.agent.plist")], b"a new install");
+    assert!(m.has("/Users/me/.kunai/old-server/kunai"));
+}
+
+#[test]
+fn a_move_back_the_system_refuses_puts_the_app_back() {
+    let mut m = moved_in();
+    m.bootstrap_fails = true;
+    let err = run(&back_plan(&kept(), &test_paths()), &mut m, |_| {}).unwrap_err();
+    assert!(err.why.contains("would not start"), "{}", err.why);
+    assert!(err.undo_failed.is_empty(), "{:?}", err.undo_failed);
+    assert!(m.ours && !m.old_running);
+    assert!(m.has("/Users/me/.kunai/old-server/kunai") && m.has("/Users/me/.kunai/old-server/com.kunai.agent.plist"));
+    assert!(!m.has("/Users/me/.local/bin/kunai"));
+    assert_eq!(m.calls.last().map(String::as_str), Some("register"));
+}
+
+#[test]
+fn the_newest_kept_copy_is_the_one_with_the_highest_number() {
+    let have = ["/k/kunai", "/k/kunai.1", "/k/kunai.2"];
+    let has = |p: &Path| have.iter().any(|h| Path::new(h) == p);
+    assert_eq!(newest(Path::new("/k/kunai"), has), Some(PathBuf::from("/k/kunai.2")));
+    assert_eq!(newest(Path::new("/k/other"), has), None);
+    let only_numbered = |p: &Path| p == Path::new("/k/kunai.1");
+    assert_eq!(newest(Path::new("/k/kunai"), only_numbered), Some(PathBuf::from("/k/kunai.1")));
 }

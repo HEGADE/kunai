@@ -37,6 +37,22 @@ pub fn get(url: &str) -> Option<String> {
     res.body_mut().read_to_string().ok()
 }
 
+/// Whether `url` answers as the app's server within `secs`: the phone link's
+/// check once kunai has moved in, read from this Mac over the same address
+/// the phone uses. Read-only.
+pub fn answers_as_app(url: &str, secs: u32) -> bool {
+    let until = Instant::now() + Duration::from_secs(secs.into());
+    loop {
+        if get(url).is_some_and(|b| handover::is_app_answer(&b)) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn launchctl(args: &[&str]) -> Result<(), String> {
     let out = Command::new(LAUNCHCTL).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -150,6 +166,22 @@ pub fn existing_options(paths: &Paths) -> Option<ServerOptions> {
     serde_json::from_slice(&std::fs::read(paths.options()).ok()?).ok()
 }
 
+/// What a handover kept, when moving back to it is still possible: the kept
+/// service file reads, its binary is there, and nothing has been installed
+/// in their old places since (install.sh run again, say), which a move back
+/// would otherwise have to replace.
+pub fn kept(paths: &Paths) -> Option<handover::Kept> {
+    let dir = paths.old_dir();
+    let plist = handover::newest(&dir.join(format!("{OLD_LABEL}.plist")), Path::is_file)?;
+    let old = Legacy::parse(&read_plist(&plist).ok()?).ok()?;
+    let program = Path::new(&old.program);
+    if paths.old_plist().exists() || program.exists() {
+        return None;
+    }
+    let bin = handover::newest(&dir.join(program.file_name()?), Path::is_file)?;
+    Some(handover::Kept { old, plist, bin })
+}
+
 /// The steps for a situation, or none when there is nothing to do.
 pub fn plan_for(situation: &Situation, probe: &Probe, paths: &Paths) -> Vec<handover::Step> {
     match situation {
@@ -198,6 +230,16 @@ pub fn report(paths: &Paths) -> String {
                 out.push_str(&format!("       {l}\n"));
             }
         }
+    }
+    match kept(paths) {
+        Some(k) => {
+            line(&mut out, "old copy", format!("{} (Settings > App > Undo moves back to it)", paths.tilde(&paths.old_dir())));
+            for (i, st) in handover::back_plan(&k, paths).iter().enumerate() {
+                out.push_str(&format!("  {}. {}\n", i + 1, st.describe()));
+            }
+        }
+        None if paths.old_dir().is_dir() => line(&mut out, "old copy", format!("{}, but nothing there to move back to", paths.tilde(&paths.old_dir()))),
+        None => {}
     }
     out
 }

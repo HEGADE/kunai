@@ -23,6 +23,8 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
 // step lighter and the selected one lighter still, so neither sinks into it.
 pub(super) const HOVER: u32 = 0xf8f6f2;
 pub(super) const SELECTED: u32 = 0xfdfcfa;
+/// The open sidebar's width.
+pub(super) const SIDEBAR_W: f32 = 268.;
 /// The account card at the foot of the sidebar, and its hover.
 const CARD: u32 = 0xfaf8f5;
 const CARD_HOVER: u32 = 0xfdfcfa;
@@ -147,7 +149,7 @@ impl Shell {
         }
 
         div()
-            .w(px(268.))
+            .w(px(SIDEBAR_W))
             .flex_none()
             .h_full()
             .flex()

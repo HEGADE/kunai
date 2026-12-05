@@ -15,6 +15,12 @@
 // and if anything fails: unregister ours, move the files back, bootstrap the
 // old service, restore the options file, and say why.
 //
+// Moving back afterwards (Settings > App, or Undo on the sheet) is the same
+// kind of list the other way round (back_plan): unregister ours, wait for it
+// to stop, return the kept files to where they came from, bootstrap the old
+// service and wait for it to answer. It runs through the same runner, so a
+// move back that fails puts the app's server back as it was.
+//
 // ~/.kunai and ~/.claude are otherwise untouched: the data stays where it is
 // and the new server is pointed at the same place.
 
@@ -35,26 +41,45 @@ pub enum Step {
     Move { from: PathBuf, to: PathBuf },
     Register,
     WaitReady { url: String, secs: u32, log: String },
+    // Moving back.
+    Unregister,
+    /// A kept file back where it came from; never over something there now.
+    Return { from: PathBuf, to: PathBuf },
+    Bootstrap { domain: String, target: String, plist: PathBuf },
+    /// The old server answering again (and not the app's).
+    WaitOld { url: String, secs: u32, log: String },
 }
 
-/// The four things a person is shown happening.
+/// The things a person is shown happening. Check is not a step of its own:
+/// it is the look at the phone link once the handover has worked, which
+/// changes nothing and so is never undone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
     Carry,
     Stop,
-    Keep,
     Start,
+    Check,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 4] = [Phase::Carry, Phase::Stop, Phase::Keep, Phase::Start];
+    pub const ALL: [Phase; 4] = [Phase::Carry, Phase::Stop, Phase::Start, Phase::Check];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Phase::Carry => "Carry its settings over",
-            Phase::Stop => "Stop the old server",
-            Phase::Keep => "Move it to ~/.kunai/old-server",
-            Phase::Start => "Start kunai from the app",
+    /// Its line on the sheet, still to come or under way, and once done.
+    /// `back` is the move back to the Terminal install.
+    pub fn label(self, done: bool, back: bool) -> &'static str {
+        match (self, done, back) {
+            (Phase::Carry, false, _) => "Saving your settings",
+            (Phase::Carry, true, _) => "Saved your settings",
+            (Phase::Stop, false, false) => "Stopping the old kunai",
+            (Phase::Stop, true, false) => "Stopped the old kunai",
+            (Phase::Start, false, false) => "Starting kunai inside the app",
+            (Phase::Start, true, false) => "Started kunai inside the app",
+            (Phase::Stop, false, true) => "Stopping kunai inside the app",
+            (Phase::Stop, true, true) => "Stopped kunai inside the app",
+            (Phase::Start, false, true) => "Starting the Terminal install",
+            (Phase::Start, true, true) => "Started the Terminal install",
+            (Phase::Check, false, _) => "Checking your phone link",
+            (Phase::Check, true, _) => "Checked your phone link",
         }
     }
 }
@@ -63,9 +88,11 @@ impl Step {
     pub fn phase(&self) -> Phase {
         match self {
             Step::WriteOptions { .. } => Phase::Carry,
-            Step::Bootout { .. } | Step::WaitStopped { .. } => Phase::Stop,
-            Step::Move { .. } => Phase::Keep,
+            // Setting the old copy aside is part of stopping it.
+            Step::Bootout { .. } | Step::WaitStopped { .. } | Step::Move { .. } => Phase::Stop,
             Step::Register | Step::WaitReady { .. } => Phase::Start,
+            Step::Unregister | Step::Return { .. } => Phase::Stop,
+            Step::Bootstrap { .. } | Step::WaitOld { .. } => Phase::Start,
         }
     }
 
@@ -78,6 +105,10 @@ impl Step {
             Step::Move { from, to } => format!("mv {} {}", from.display(), to.display()),
             Step::Register => format!("register {} (the app's background agent) and start it", super::LABEL),
             Step::WaitReady { url, secs, .. } => format!("wait up to {secs}s for {url} to answer as the app's server"),
+            Step::Unregister => format!("unregister {} (the app's background agent)", super::LABEL),
+            Step::Return { from, to } => format!("mv {} {}", from.display(), to.display()),
+            Step::Bootstrap { domain, plist, .. } => format!("launchctl bootstrap {domain} {}", plist.display()),
+            Step::WaitOld { url, secs, .. } => format!("wait up to {secs}s for {url} to answer as the Terminal install"),
         }
     }
 }
@@ -99,6 +130,40 @@ pub fn handover_plan(old: &Legacy, loaded: bool, paths: &Paths) -> Vec<Step> {
     steps.push(Step::Register);
     steps.push(Step::WaitReady { url: stats_url(port), secs: READY_SECS, log: paths.tilde(Path::new(&opts.log)) });
     steps
+}
+
+/// What a handover kept in ~/.kunai/old-server, which moving back returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The kept service file, read: where its program goes back to.
+    pub old: Legacy,
+    /// The kept service file and binary, in the old-server folder.
+    pub plist: PathBuf,
+    pub bin: PathBuf,
+}
+
+/// The newest of `base`, `base.1`, `base.2`... that exists: an earlier
+/// handover's copy keeps the plain name and a later one takes a number.
+pub fn newest(base: &Path, mut exists: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
+    std::iter::once(base.to_path_buf())
+        .chain((1..100).map(|n| PathBuf::from(format!("{}.{n}", base.display()))))
+        .filter(|p| exists(p))
+        .last()
+}
+
+/// Moving back to the kept install.sh server: ours stopped and unregistered,
+/// the kept files returned, the old service started and answering.
+pub fn back_plan(k: &Kept, paths: &Paths) -> Vec<Step> {
+    let port = k.old.port();
+    let log = k.old.carried(paths).log;
+    vec![
+        Step::Unregister,
+        Step::WaitStopped { url: stats_url(port), secs: STOP_SECS },
+        Step::Return { from: k.plist.clone(), to: paths.old_plist() },
+        Step::Return { from: k.bin.clone(), to: PathBuf::from(&k.old.program) },
+        Step::Bootstrap { domain: paths.domain(), target: paths.service_target(OLD_LABEL), plist: paths.old_plist() },
+        Step::WaitOld { url: stats_url(port), secs: READY_SECS, log: paths.tilde(Path::new(&log)) },
+    ]
 }
 
 /// A first install. An options file already there (an earlier copy of the
@@ -141,6 +206,8 @@ enum Undo {
     MoveBack { now: PathBuf, was: PathBuf },
     Bootstrap { domain: String, plist: PathBuf },
     Unregister,
+    Register,
+    Bootout { target: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,6 +276,30 @@ fn apply(step: &Step, sys: &mut dyn Sys, undo: &mut Vec<Undo>) -> Result<(), Str
                 return Err(format!("kunai did not start from the app within {secs} seconds (its log is {log})"));
             }
         }
+        Step::Unregister => {
+            sys.unregister().map_err(|e| format!("could not unregister the app's server: {e}"))?;
+            undo.push(Undo::Register);
+        }
+        Step::Return { from, to } => {
+            if sys.exists(to) {
+                return Err(format!("{} is there again, so the kept copy was not put back over it", to.display()));
+            }
+            sys.rename(from, to).map_err(|e| format!("could not move {} back: {e}", from.display()))?;
+            undo.push(Undo::MoveBack { now: to.clone(), was: from.clone() });
+        }
+        Step::Bootstrap { domain, target, plist } => {
+            let p = plist.display().to_string();
+            let res = sys.launchctl(&["bootstrap", domain, &p]);
+            if !sys.loaded(target) {
+                return Err(format!("the Terminal install would not start: {}", res.err().unwrap_or_else(|| "it is not loaded".into())));
+            }
+            undo.push(Undo::Bootout { target: target.clone() });
+        }
+        Step::WaitOld { url, secs, log } => {
+            if !wait(sys, *secs, |sys| sys.stats(url).is_some_and(|b| !is_app_answer(&b))) {
+                return Err(format!("the Terminal install did not answer within {secs} seconds (its log is {log})"));
+            }
+        }
     }
     Ok(())
 }
@@ -237,6 +328,10 @@ fn rollback(undo: Vec<Undo>, sys: &mut dyn Sys) -> Vec<String> {
     for u in undo.into_iter().rev() {
         let res = match &u {
             Undo::Unregister => sys.unregister().map_err(|e| format!("could not unregister the app's server: {e}")),
+            Undo::Register => sys.register().map_err(|e| format!("could not start the app's server again: {e}")),
+            Undo::Bootout { target } => {
+                sys.launchctl(&["bootout", target]).map_err(|e| format!("could not stop the Terminal install (launchctl bootout {target}): {e}"))
+            }
             Undo::MoveBack { now, was } => {
                 sys.rename(now, was).map_err(|e| format!("could not move {} back to {}: {e}", now.display(), was.display()))
             }

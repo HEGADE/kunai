@@ -174,7 +174,10 @@ pub fn run() {
         // kunai's own server on this Mac: start it, or offer to take over an
         // earlier install. Only from the app bundle, and only against the
         // default server (an explicit --server is somebody else's choice).
-        if !opts_fixture && server_is_default {
+        // A preview of its sheet (KUNAI_DESKTOP_SERVER_SHEET) changes nothing,
+        // so it shows over the fixture too.
+        let preview = std::env::var_os("KUNAI_DESKTOP_SERVER_SHEET").is_some();
+        if preview || (!opts_fixture && server_is_default) {
             crate::ui::serversetup::check_on_launch(cx);
         }
         if let Some(script) = DRIVE.get() {
