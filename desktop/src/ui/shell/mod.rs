@@ -967,7 +967,8 @@ impl Shell {
                 // The open session's socket knows more than the poll: its state
                 // is a cycle fresher, and only it knows about a running loop.
                 if let Some(o) = self.open.as_ref().filter(|o| o.id == m.id && o.chat.heard) {
-                    if m.title.trim().is_empty() {
+                    // Untitled everywhere stays called by its folder, as the web does.
+                    if m.title.trim().is_empty() && !o.chat.title.trim().is_empty() {
                         row.title = o.chat.display_title();
                     }
                     row.state = crate::api::sidebar::state_of(&o.chat.state);

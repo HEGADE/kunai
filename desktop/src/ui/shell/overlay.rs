@@ -180,6 +180,7 @@ pub(super) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .when(primary, |d| d.bg(if enabled { t.text } else { t.text3 }).text_color(rgb(0xffffff)))
         .when(!primary, |d| d.border_1().border_color(t.line_strong).bg(t.box_bg).text_color(if enabled { t.text } else { t.text3 }))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
+        .child(label.into())
 }
 
 /// A panel floated at a point of the window, kept on screen.

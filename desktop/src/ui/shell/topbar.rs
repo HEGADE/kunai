@@ -28,14 +28,20 @@ impl Shell {
         let Some(open) = &self.open else { return (String::new(), None, None) };
         let chat = &open.chat;
         let meta = self.live.iter().find(|m| m.id == open.id);
-        let title = match meta.map(|m| m.title.trim()).filter(|t| !t.is_empty()) {
-            Some(t) if chat.title.trim().is_empty() => t.to_string(),
-            _ => chat.display_title(),
-        };
         let project = meta
             .and_then(|m| [m.repo.as_str(), m.project.as_str(), m.cwd.as_str()].into_iter().find(|p| !p.is_empty()))
             .and_then(project_name)
             .or_else(|| project_name(&chat.cwd));
+        // An untitled session is called by its folder, as the sidebar calls it,
+        // and the folder is then not repeated beside it.
+        let (title, project) = match meta.map(|m| m.title.trim()).filter(|t| !t.is_empty()) {
+            Some(t) if chat.title.trim().is_empty() => (t.to_string(), project),
+            _ if !chat.title.trim().is_empty() => (chat.display_title(), project),
+            _ => match project {
+                Some(p) => (p, None),
+                None => (chat.display_title(), None),
+            },
+        };
         // Only states worth trusting are named: a resumed session reports
         // `starting` until its first prompt, so naming it would claim work
         // that is not happening.
