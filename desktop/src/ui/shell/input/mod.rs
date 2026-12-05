@@ -230,6 +230,13 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Replaces the text with the cursor after it, so typing carries on from
+    /// it (a path being edited, a first character typed elsewhere).
+    pub fn set_text_end(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_text(text, cx);
+        self.move_to(self.content.len(), cx);
+    }
+
     pub fn set_placeholder(&mut self, p: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = p.into();
         cx.notify();

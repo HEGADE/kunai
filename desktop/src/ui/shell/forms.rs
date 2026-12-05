@@ -1,10 +1,8 @@
-// The frame's small forms: choosing a folder (AddProject.svelte, and the
-// new-session screen's "Choose a folder"), running a prompt in a loop
-// (LoopSheet.svelte) and scheduling one for later (ScheduleAfter.svelte).
-// Same words as the web; drawn as Calm dialogs.
+// The frame's small forms: running a prompt in a loop (LoopSheet.svelte) and
+// scheduling one for later (ScheduleAfter.svelte). Same words as the web;
+// drawn as Calm dialogs. Choosing a folder has grown its own module (browse/).
 
 use super::input::{InputEvent, TextInput};
-use super::net::Listing;
 use super::overlay::{Overlay, button, field, panel};
 use super::sidebar::ico;
 use super::{Shell, toast};
@@ -12,20 +10,6 @@ use crate::api::wire::Command;
 use crate::theme;
 use gpui::{ClickEvent, Context, Div, Entity, FontWeight, IntoElement, SharedString, Subscription, Window, div, prelude::*, px};
 use serde_json::json;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// The folder a new session starts in.
-    NewSession,
-    /// Another codebase for the open session.
-    AddProject,
-}
-
-pub struct Browse {
-    pub purpose: Purpose,
-    pub listing: Option<Listing>,
-    pub err: Option<String>,
-}
 
 pub struct LoopForm {
     pub task: Entity<TextInput>,
@@ -49,15 +33,6 @@ pub struct ScheduleForm {
 /// The schedule's "when" choices: (label, hours from now; 0 = after the reset).
 const WHENS: [(&str, i64); 4] = [("After the 5-hour reset", 0), ("In 1 hour", 1), ("In 3 hours", 3), ("In 24 hours", 24)];
 
-fn parent(path: &str) -> String {
-    let p = path.trim_end_matches('/');
-    match p.rfind('/') {
-        Some(0) => "/".into(),
-        Some(i) => p[..i].into(),
-        None => String::new(),
-    }
-}
-
 /// Unix milliseconds as an RFC 3339 time in UTC, which the scheduler reads.
 pub fn iso_utc(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
@@ -77,15 +52,24 @@ pub fn iso_utc(ms: i64) -> String {
 
 /// The dialog's frame: a title with a close button, then the body.
 fn sheet(title: &'static str, lede: &'static str, cx: &mut Context<Shell>) -> Div {
+    sheet_with(480., title, None, lede, cx)
+}
+
+/// The same frame at another width, with a quieter aside after the title
+/// (the folder picker's "on linux").
+pub(super) fn sheet_with(w: f32, title: &'static str, aside: Option<String>, lede: &'static str, cx: &mut Context<Shell>) -> Div {
     let t = theme::calm();
-    panel(480.)
+    panel(w)
         .p(px(16.))
         .gap(px(10.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title))
+                .gap(px(8.))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title))
+                .children(aside.map(|a| div().text_size(px(14.)).text_color(t.text3).child(a)))
+                .child(div().flex_1())
                 .child(
                     div()
                         .id("sheet-x")
@@ -137,133 +121,6 @@ fn stepper(id: &'static str, value: String, unit: &'static str, on_less: impl Fn
 }
 
 impl Shell {
-    // --- choosing a folder ---
-
-    pub(super) fn open_browse(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
-        // Start beside the folder already in play: the next one is usually a sibling.
-        let start = match purpose {
-            Purpose::NewSession => self.home.project.as_deref().map(parent).unwrap_or_default(),
-            Purpose::AddProject => self.open.as_ref().map(|o| parent(&o.chat.cwd)).unwrap_or_default(),
-        };
-        self.set_overlay(Overlay::Browse(Browse { purpose, listing: None, err: None }), cx);
-        self.browse_to(start, cx);
-    }
-
-    fn browse_to(&mut self, path: String, cx: &mut Context<Self>) {
-        self.call(cx, move |c| c.browse(&path), |this, res, _| {
-            if let Some(Overlay::Browse(b)) = this.overlay.as_mut() {
-                match res {
-                    Ok(l) => {
-                        b.listing = Some(l);
-                        b.err = None;
-                    }
-                    Err(e) => b.err = Some(format!("{e:#}")),
-                }
-            }
-        });
-    }
-
-    fn browse_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::Browse(b)) = self.overlay.as_ref() else { return };
-        let Some(path) = b.listing.as_ref().map(|l| l.path.clone()) else { return };
-        let purpose = b.purpose;
-        self.close_overlay(window, cx);
-        match purpose {
-            Purpose::NewSession => self.set_home_project(path, cx),
-            Purpose::AddProject => {
-                self.send(Command::add_project(path.clone()));
-                toast::success(cx, "Project added", Some(path));
-            }
-        }
-    }
-
-    pub(super) fn render_browse(&self, b: &Browse, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        let (title, lede) = match b.purpose {
-            Purpose::NewSession => ("Choose a folder", "The new session starts in this folder."),
-            Purpose::AddProject => ("Add a project", "Claude gets its layout and path for context. Nothing is read until it needs it."),
-        };
-        let already = b.purpose == Purpose::AddProject
-            && b.listing.as_ref().is_some_and(|l| self.open.as_ref().is_some_and(|o| o.chat.cwd == l.path));
-        let mut crumbs = div().flex().flex_wrap().items_center().font_family(theme::MONO).text_size(px(12.5)).text_color(t.text2);
-        let mut list = div().id("browse-list").h(px(300.)).overflow_y_scroll().flex().flex_col().border_1().border_color(t.line).rounded(px(9.)).p(px(4.));
-        let row = |id: String, icon: &'static str, label: String| {
-            div()
-                .id(SharedString::from(id))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
-                .child(ico(icon, 15., t.text3))
-                .child(div().flex_1().min_w_0().text_size(px(13.5)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
-        };
-        if let Some(err) = &b.err {
-            list = list.child(div().p(px(8.)).text_size(px(13.)).text_color(t.del).child(err.clone()));
-        }
-        match &b.listing {
-            None if b.err.is_none() => list = list.child(div().p(px(8.)).text_size(px(13.)).text_color(t.text3).child("Reading the folder\u{2026}")),
-            None => {}
-            Some(l) => {
-                crumbs = crumbs.child(
-                    div().id("crumb-root").cursor_pointer().child("/").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse_to("/".into(), cx))),
-                );
-                let mut acc = String::new();
-                let parts: Vec<&str> = l.path.split('/').filter(|p| !p.is_empty()).collect();
-                for (i, part) in parts.iter().enumerate() {
-                    acc.push('/');
-                    acc.push_str(part);
-                    let leaf = i + 1 == parts.len();
-                    let go = acc.clone();
-                    if i > 0 {
-                        crumbs = crumbs.child(div().px(px(2.)).child("/"));
-                    }
-                    crumbs = crumbs.child(
-                        div()
-                            .id(SharedString::from(format!("crumb-{i}")))
-                            .when(leaf, |d| d.text_color(t.text).font_weight(FontWeight::MEDIUM))
-                            .when(!leaf, |d| d.cursor_pointer().hover(|s| s.text_color(theme::calm().text)))
-                            .child(part.to_string())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.browse_to(go.clone(), cx))),
-                    );
-                }
-                if !l.parent.is_empty() && l.parent != l.path {
-                    let up = l.parent.clone();
-                    list = list.child(row("up".into(), "arrow-elbow-down-left", "Up a level".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.browse_to(up.clone(), cx))));
-                }
-                let dirs: Vec<_> = l.entries.iter().filter(|e| e.dir).collect();
-                if dirs.is_empty() {
-                    list = list.child(div().p(px(8.)).text_size(px(13.)).text_color(t.text3).child("No folders here. Go up a level, or pick this one."));
-                }
-                for (i, d) in dirs.into_iter().enumerate() {
-                    let go = if d.path.is_empty() { format!("{}/{}", l.path.trim_end_matches('/'), d.name) } else { d.path.clone() };
-                    list = list.child(row(format!("dir-{i}"), "folder-simple", d.name.clone()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.browse_to(go.clone(), cx))));
-                }
-            }
-        }
-        let leaf = b.listing.as_ref().and_then(|l| crate::api::chat::project_name(&l.path)).unwrap_or_default();
-        let label = if already {
-            "Already in this session".to_string()
-        } else if b.purpose == Purpose::AddProject {
-            format!("Add {leaf}")
-        } else {
-            format!("Start in {leaf}")
-        };
-        let enabled = b.listing.is_some() && !already;
-        sheet(title, lede, cx).child(crumbs).child(list).child(
-            div().flex().justify_end().gap(px(6.)).child(button("browse-cancel", "Cancel", false, true).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_overlay(w, cx)))).child(
-                button("browse-pick", label, true, enabled).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    if enabled {
-                        this.browse_pick(w, cx);
-                    }
-                })),
-            ),
-        )
-    }
-
     // --- running in a loop ---
 
     pub(super) fn open_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,7 +400,5 @@ mod tests {
     fn iso_times() {
         assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_utc(1_796_407_430_418), "2026-12-04T18:03:50Z");
-        assert_eq!(parent("/home/me/kunai/"), "/home/me");
-        assert_eq!(parent("/home"), "/");
     }
 }
