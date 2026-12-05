@@ -26,6 +26,7 @@
 //   clock.rs      dates
 
 mod accounts;
+mod app;
 mod channels;
 pub mod clock;
 pub mod input;
@@ -58,6 +59,8 @@ pub enum Section {
     Network,
     Unattended,
     Reviews,
+    /// The desktop app itself on this computer (app.rs).
+    App,
 }
 
 impl Section {
@@ -74,6 +77,7 @@ impl Section {
             Section::Network => "Network",
             Section::Unattended => "Unattended",
             Section::Reviews => "GitHub",
+            Section::App => "This app",
         }
     }
 
@@ -89,6 +93,7 @@ impl Section {
             Section::Network => "Who on your network can reach this machine, and how they prove it.",
             Section::Unattended => "What this machine may do while nobody is watching it.",
             Section::Reviews => "The GitHub App this machine posts pull request reviews as.",
+            Section::App => "The desktop app on this computer: how you reach it from anywhere.",
         }
     }
 
@@ -102,6 +107,7 @@ impl Section {
             Section::Network => "globe-simple",
             Section::Unattended => "moon",
             Section::Reviews => "list-checks",
+            Section::App => "sliders-horizontal",
         }
     }
 }
@@ -159,6 +165,7 @@ pub struct SettingsView {
     net: network::State,
     unatt: unattended::State,
     gh: reviews::State,
+    app: app::State,
 }
 
 impl SettingsView {
@@ -255,6 +262,7 @@ impl SettingsView {
             net: Default::default(),
             unatt: Default::default(),
             gh: Default::default(),
+            app: Default::default(),
         }
     }
 
@@ -444,6 +452,7 @@ impl SettingsView {
             Section::Network => self.load_network(cx),
             Section::Unattended => self.sync_limits(cx),
             Section::Reviews => self.load_reviews(cx),
+            Section::App => {}
         }
     }
 
@@ -533,6 +542,11 @@ impl SettingsView {
             .flex_col()
             .gap(px(1.))
             .child(div().px(px(10.)).pb(px(6.)).font_family(theme::SERIF).text_size(px(26.)).child("Settings"))
+            // This computer first: it is the one thing here that is not a
+            // kunai machine, and it never depends on one being reachable.
+            .child(group("This computer"))
+            .child(self.rail_link(Section::App, None, cx))
+            .child(div().h(px(10.)))
             .child(group("Fleet"))
             .child(self.rail_link(Section::Machines, Some(self.machines.len().max(1).to_string()), cx));
         if let Some(m) = self.sel() {
@@ -599,6 +613,9 @@ impl SettingsView {
         if self.section == Section::Machines {
             return self.render_machines(cx);
         }
+        if self.section == Section::App {
+            return self.render_app(window, cx);
+        }
         let Some(m) = self.sel() else {
             let msg = if self.machines_loaded { "No machines yet." } else { "Reading the machine\u{2026}" };
             return widgets::note(msg).into_any_element();
@@ -607,7 +624,7 @@ impl SettingsView {
             return widgets::note(format!("{} is offline. Nothing here can be changed until it is back.", m.info.label)).into_any_element();
         }
         match self.section {
-            Section::Machines => unreachable!(),
+            Section::Machines | Section::App => unreachable!(),
             Section::Accounts => self.render_accounts(window, cx),
             Section::Providers => self.render_providers(cx),
             Section::Channels => self.render_channels(cx),
