@@ -59,7 +59,16 @@ type HistoryEntry struct {
 // claudeRoot is the transcripts folder for a Claude config dir. An empty configDir
 // means the default account (~/.claude); a named account points CLAUDE_CONFIG_DIR
 // (or its profile Dir) somewhere else, and its transcripts live under that.
+//
+// The default account is the one the CLI picks when kunai sets nothing, and the
+// CLI inherits kunai's own environment: if kunai was started with
+// CLAUDE_CONFIG_DIR set, the default account's transcripts are written there,
+// not to ~/.claude. Reading ~/.claude regardless meant a resumed session showed
+// no history at all while the CLI carried on with the whole conversation.
 func claudeRoot(configDir string) string {
+	if configDir == "" {
+		configDir = os.Getenv("CLAUDE_CONFIG_DIR")
+	}
 	if configDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
