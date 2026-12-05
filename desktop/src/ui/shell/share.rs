@@ -105,7 +105,7 @@ impl Shell {
             cx,
         );
         let sid = id.to_string();
-        self.call(cx, move |c| Ok((c.get_share(&sid)?, c.funnel().ok())), |this, res, _| {
+        self.call_for(&self.share_sid(), cx, move |c| Ok((c.get_share(&sid)?, c.funnel().ok())), |this, res, _| {
             if let Some(Overlay::Share(s)) = this.overlay.as_mut() {
                 match res {
                     Ok((share, funnel)) => {
@@ -119,6 +119,14 @@ impl Shell {
                 }
             }
         });
+    }
+
+    /// The session the dialog is about, whose machine every call goes to.
+    fn share_sid(&self) -> String {
+        match self.overlay.as_ref() {
+            Some(Overlay::Share(s)) => s.id.clone(),
+            _ => self.open_id(),
+        }
     }
 
     fn share_mut(&mut self) -> Option<&mut ShareDialog> {
@@ -166,7 +174,7 @@ impl Shell {
             "mode": if can_prompt && s.unattended { "acceptEdits" } else { "" },
             "max_turns": 0,
         });
-        self.call(cx, move |c| Ok((c.create_share(spec)?, c.funnel().ok())), |this, res, cx| {
+        self.call_for(&self.share_sid(), cx, move |c| Ok((c.create_share(spec)?, c.funnel().ok())), |this, res, cx| {
             let (share, funnel) = match res {
                 Ok((s, f)) => (Ok(Some(s)), f),
                 Err(e) => (Err(e), None),
@@ -188,7 +196,7 @@ impl Shell {
         }
         let (token, code) = (share.token.clone(), pending.code.clone());
         s.busy = true;
-        self.call(cx, move |c| c.approve_share(&token, &code).map(Some), |this, res, cx| this.share_landed(res, cx));
+        self.call_for(&self.share_sid(), cx, move |c| c.approve_share(&token, &code).map(Some), |this, res, cx| this.share_landed(res, cx));
     }
 
     fn share_deny(&mut self, unpair: bool, cx: &mut Context<Self>) {
@@ -196,7 +204,7 @@ impl Shell {
         let Some(Some(share)) = s.share.as_ref() else { return };
         let token = share.token.clone();
         s.busy = true;
-        self.call(cx, move |c| c.deny_share(&token, unpair).map(Some), |this, res, cx| this.share_landed(res, cx));
+        self.call_for(&self.share_sid(), cx, move |c| c.deny_share(&token, unpair).map(Some), |this, res, cx| this.share_landed(res, cx));
     }
 
     /// Stopping is asking for a state, so it ends in that state: the dialog
@@ -211,7 +219,7 @@ impl Shell {
         let (token, id) = (share.token.clone(), s.id.clone());
         self.close_overlay(window, cx);
         self.shared = Some((id, false));
-        self.call(cx, move |c| c.revoke_share(&token), |_, res, cx| match res {
+        self.call_for(&self.share_sid(), cx, move |c| c.revoke_share(&token), |_, res, cx| match res {
             Ok(()) => toast::success(cx, "Stopped sharing", Some("The link no longer opens anything.".into())),
             Err(e) => toast::error(cx, "Could not stop sharing", Some(format!("{e:#}"))),
         });
@@ -221,7 +229,7 @@ impl Shell {
         let Some(s) = self.share_mut() else { return };
         s.busy = true;
         let id = s.id.clone();
-        self.call(cx, move |c| Ok((c.open_funnel(port)?, c.get_share(&id)?)), |this, res, cx| match res {
+        self.call_for(&self.share_sid(), cx, move |c| Ok((c.open_funnel(port)?, c.get_share(&id)?)), |this, res, cx| match res {
             Ok((f, share)) => {
                 if let Some(s) = this.share_mut() {
                     s.funnel = Some(f);

@@ -118,6 +118,10 @@ pub struct ChatState {
     thinking: String,
     tool_results: HashMap<String, ToolResult>,
     agents: Vec<BoardEntry>,
+    /// What each subagent did, by the Agent call that started it (its
+    /// `parent_tool_use_id`): its own model calls, and the words it is writing.
+    nested: HashMap<String, Vec<AppBlock>>,
+    nested_stream: HashMap<String, String>,
     queued: Vec<(String, String)>,
     pub state: String,
     /// Whether a state has actually been heard (hello or a state frame), as
@@ -162,6 +166,8 @@ impl ChatState {
             thinking: String::new(),
             tool_results: HashMap::new(),
             agents: Vec::new(),
+            nested: HashMap::new(),
+            nested_stream: HashMap::new(),
             queued: Vec::new(),
             state: "starting".into(),
             heard: false,
@@ -219,6 +225,8 @@ impl ChatState {
         self.thinking.clear();
         self.tool_results.clear();
         self.agents.clear();
+        self.nested.clear();
+        self.nested_stream.clear();
         self.queued.clear();
         self.pending.clear();
         self.error = None;
@@ -389,6 +397,8 @@ impl ChatState {
                 // A subagent's tokens belong to its card, not the main answer.
                 if ev.parent_tool_use_id.is_empty() {
                     self.streaming.push_str(&ev.text);
+                } else {
+                    self.nested_stream.entry(ev.parent_tool_use_id).or_default().push_str(&ev.text);
                 }
             }
             "thinking" => {
@@ -398,6 +408,10 @@ impl ChatState {
             }
             "assistant" => {
                 if !ev.parent_tool_use_id.is_empty() {
+                    // A nested frame is the subagent's own model call: filed
+                    // under the Agent call that started it, for its trace.
+                    self.nested_stream.remove(&ev.parent_tool_use_id);
+                    self.nested.entry(ev.parent_tool_use_id).or_default().extend(ev.blocks);
                     return self.check_ready();
                 }
                 let key = self.key();
@@ -685,6 +699,7 @@ impl ChatState {
                 elapsed_ms: e.info.elapsed_ms.max(0) as u64
                     + if e.info.running { e.received.elapsed().as_millis() as u64 } else { 0 },
                 running: e.info.running,
+                tool_use_id: e.info.tool_use_id.as_str().into(),
             })
             .collect();
 
@@ -782,6 +797,36 @@ impl ChatState {
             return (format!("{doing} {}", s.target).trim().to_string(), settled, done);
         }
         (if self.streaming.is_empty() { "Thinking" } else { "Writing" }.into(), false, 0)
+    }
+
+    /// What the subagent started by Agent call `tool_use_id` did, for its
+    /// trace; None once the agent is not on the board any more and nothing
+    /// was recorded for it.
+    pub fn agent_trace(&self, tool_use_id: &str) -> Option<crate::model::AgentTrace> {
+        use crate::model::{AgentTrace, TraceRow};
+        let entry = self.agents.iter().find(|e| e.info.tool_use_id == tool_use_id);
+        let blocks = self.nested.get(tool_use_id);
+        if entry.is_none() && blocks.is_none() {
+            return None;
+        }
+        let rows = blocks
+            .into_iter()
+            .flatten()
+            .filter_map(|b| match b.kind.as_str() {
+                "tool_use" => Some(TraceRow::Step(self.step(&b.name, b.input.as_ref().unwrap_or(&Value::Null), &b.id))),
+                "text" if !b.text.trim().is_empty() => Some(TraceRow::Text(b.text.clone())),
+                _ => None,
+            })
+            .collect();
+        Some(AgentTrace {
+            title: entry.map(|e| e.info.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Agent".into()),
+            running: entry.is_some_and(|e| e.info.running),
+            elapsed_ms: entry
+                .map(|e| e.info.elapsed_ms.max(0) as u64 + if e.info.running { e.received.elapsed().as_millis() as u64 } else { 0 })
+                .unwrap_or(0),
+            rows,
+            streaming: self.nested_stream.get(tool_use_id).cloned().unwrap_or_default(),
+        })
     }
 
     fn step(&self, name: &str, input: &Value, id: &str) -> Step {
@@ -1323,6 +1368,25 @@ mod tests {
     // header sat over two rows. A finished agent lingers only briefly after
     // THIS device saw it finish, and one already done when the session was
     // opened is never shown, as on the web.
+    #[test]
+    fn a_subagents_frames_are_its_trace_not_the_reply() {
+        let mut c = ChatState::new("s");
+        c.apply(ev(r#"{"seq":1,"t":"hello","high_seq":0,"state":"running",
+            "agents":[{"id":"a","tool_use_id":"tu1","title":"Find callers","running":true}]}"#), 0);
+        c.apply(ev(r#"{"seq":2,"t":"delta","text":"Look","parent_tool_use_id":"tu1"}"#), 0);
+        assert_eq!(c.agent_trace("tu1").unwrap().streaming, "Look");
+        c.apply(ev(r#"{"seq":3,"t":"assistant","parent_tool_use_id":"tu1","blocks":[
+            {"type":"text","text":"Looking."},{"type":"tool_use","id":"n1","name":"Grep","input":{"pattern":"since("}}]}"#), 0);
+        let tr = c.agent_trace("tu1").unwrap();
+        assert_eq!(tr.title, "Find callers");
+        assert!(tr.running && tr.streaming.is_empty());
+        assert!(matches!(&tr.rows[0], crate::model::TraceRow::Text(t) if t == "Looking."));
+        assert!(matches!(&tr.rows[1], crate::model::TraceRow::Step(s) if s.tool == "Grep"));
+        // None of it reached the main conversation.
+        assert!(c.conversation(0, &HashMap::new()).turns.iter().all(|t| t.blocks.is_empty()));
+        assert!(c.agent_trace("nobody").is_none());
+    }
+
     #[test]
     fn finished_agents_linger_briefly_and_old_ones_never_show() {
         let shown = |c: &ChatState| c.conversation(0, &HashMap::new()).agents.iter().map(|a| a.id.to_string()).collect::<Vec<_>>();

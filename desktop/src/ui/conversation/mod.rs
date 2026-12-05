@@ -54,6 +54,9 @@ pub enum ConversationEvent {
     Error(String, Option<String>),
     /// Something that went right and is worth a line ("Saved", the path).
     Notice(String, Option<String>),
+    /// A subagent on the agents card was clicked: show what it did (its
+    /// trace), by the Agent call that started it.
+    OpenAgent(Id),
 }
 
 actions!(kunai_conversation, [CopySelection]);
@@ -572,7 +575,9 @@ impl ConversationView {
             },
             RowKind::Agents => div()
                 .pl(px(GUTTER))
-                .child(parts::agents_card(&self.conversation.agents, self.running_extra_ms(), &t))
+                .child(parts::agents_card(&self.conversation.agents, self.running_extra_ms(), &t, |id| {
+                    Box::new(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| cx.emit(ConversationEvent::OpenAgent(id.clone()))))
+                }))
                 .into_any_element(),
             RowKind::Queued(qi) => match self.conversation.queued.get(qi) {
                 Some(q) => self.render_queued(qi, q.id.clone(), &q.text, &t, cx),

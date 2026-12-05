@@ -33,6 +33,8 @@ pub enum Overlay {
     Browse(forms::Browse),
     Loop(forms::LoopForm),
     Schedule(forms::ScheduleForm),
+    /// What a subagent did, by the Agent call that started it.
+    Agent { tool_use_id: String },
 }
 
 pub struct Palette {
@@ -54,6 +56,8 @@ pub enum MenuMode {
     Rename,
     Workspace,
     ConfirmDelete,
+    /// Choosing how long to park it.
+    Snooze,
 }
 
 pub struct RowMenu {
@@ -75,6 +79,8 @@ pub struct Target {
     pub cwd: String,
     pub branch: String,
     pub cli: String,
+    /// Parked on the snoozed shelf until (unix ms); 0 for not.
+    pub snoozed_until: i64,
 }
 
 /// One palette result.
@@ -200,7 +206,10 @@ fn folder_of(path: &str) -> String {
 impl Shell {
     pub(super) fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let o = self.overlay.as_ref()?;
-        let modal = matches!(o, Overlay::Palette(_) | Overlay::Share(_) | Overlay::Browse(_) | Overlay::Loop(_) | Overlay::Schedule(_));
+        let modal = matches!(
+            o,
+            Overlay::Palette(_) | Overlay::Share(_) | Overlay::Browse(_) | Overlay::Loop(_) | Overlay::Schedule(_) | Overlay::Agent { .. }
+        );
         let content = match o {
             Overlay::Palette(p) => dialog(self.render_palette(p, cx)),
             Overlay::Menu(m) => float(m.at, Anchor::TopLeft, self.render_row_menu(m, cx)),
@@ -213,6 +222,7 @@ impl Shell {
             Overlay::Browse(b) => dialog(self.render_browse(b, cx)),
             Overlay::Loop(l) => dialog(self.render_loop(l, cx)),
             Overlay::Schedule(s) => dialog(self.render_schedule(s, cx)),
+            Overlay::Agent { tool_use_id } => dialog(self.render_agent_trace(tool_use_id, cx)),
         };
         let _ = window;
         Some(
@@ -246,6 +256,7 @@ impl Shell {
                 cwd: "/home/me/coding/kunai".into(),
                 branch: "main".into(),
                 cli: "work".into(),
+                snoozed_until: 0,
             });
         }
         if let Some(m) = self.live.iter().find(|m| m.id == id) {
@@ -260,6 +271,7 @@ impl Shell {
                 cwd: m.cwd.clone(),
                 branch: m.branch.clone(),
                 cli: m.cli.clone(),
+                snoozed_until: m.snoozed_until,
             });
         }
         let h = self.history.iter().find(|h| h.id == id).cloned().or_else(|| self.overlay_history().into_iter().find(|h| h.id == id))?;
@@ -273,6 +285,7 @@ impl Shell {
             cwd: h.cwd.clone(),
             branch: h.branch.clone(),
             cli: h.cli.clone(),
+            snoozed_until: h.snoozed_until,
         })
     }
 
@@ -592,6 +605,23 @@ impl Shell {
                             })),
                         ),
                 ),
+            MenuMode::Snooze => {
+                // Resolved when the menu opens, not when the row mounted. A
+                // snoozed session still comes back early the moment it needs you.
+                let mut p = panel(232.).child(
+                    div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(t.text3).child("Snooze until"),
+                );
+                for (i, (label, until)) in crate::api::sidebar::snooze_presets(&jiff::Zoned::now()).into_iter().enumerate() {
+                    let id = target.id.clone();
+                    p = p.child(item(SharedString::from(format!("m-sn-{i}")), label, None, false, false).on_click(cx.listener(
+                        move |this, _: &ClickEvent, w, cx| {
+                            this.close_overlay(w, cx);
+                            this.set_snooze(&id, until, cx);
+                        },
+                    )));
+                }
+                p.child(div().px(px(10.)).pt(px(4.)).pb(px(6.)).text_size(px(12.)).text_color(t.text3).child("It comes back early if it needs you."))
+            }
             MenuMode::Menu => {
                 let id = target.id.clone();
                 let at = m.at;
@@ -605,6 +635,23 @@ impl Shell {
                         }
                     })),
                 );
+                // While it is parked the menu offers to wake it instead.
+                p = if target.snoozed_until > 0 {
+                    p.child(item("m-snooze", "Wake", None, false, false).on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _: &ClickEvent, w, cx| {
+                            this.close_overlay(w, cx);
+                            this.set_snooze(&id, 0, cx);
+                        }
+                    })))
+                } else {
+                    p.child(item("m-snooze", "Snooze\u{2026}", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(Overlay::Menu(m)) = this.overlay.as_mut() {
+                            m.mode = MenuMode::Snooze;
+                        }
+                        cx.notify();
+                    })))
+                };
                 p = p.child(item("m-rename", "Rename", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(false, w, cx))));
                 if target.projects > 1 || !target.workspace.is_empty() {
                     let label = if target.workspace.is_empty() { "Name workspace" } else { "Rename workspace" };
@@ -799,17 +846,7 @@ impl Shell {
             });
         }
         // The fleet may have grown since start.
-        let hub = crate::api::Client::new(&self.home_server);
-        cx.spawn(async move |this, cx| {
-            let res = cx.background_spawn(async move { hub.machines() }).await;
-            if let Ok(m) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.machines = m;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.refresh_machines(cx);
     }
 
     /// "41% of 5h · 12% weekly", or why there is no number.
@@ -853,23 +890,15 @@ impl Shell {
             )));
         }
         p = p.child(sep()).child(heading("Machine"));
-        let base = self.client.as_ref().map(|c| c.base().to_string()).unwrap_or_default();
-        let machines = if self.machines.is_empty() {
-            vec![super::net::Machine { id: "self".into(), label: self.machine_name(), url: String::new(), is_self: true }]
-        } else {
-            self.machines.clone()
-        };
-        for (i, m) in machines.into_iter().enumerate() {
-            let url = if m.is_self || m.url.is_empty() { self.home_server.clone() } else { m.url.clone() };
-            let on = url.trim_end_matches('/') == base || (self.client.is_none() && m.is_self);
-            let hint = Some(if m.is_self { "this machine".to_string() } else { m.url.clone() });
-            p = p.child(item(SharedString::from(format!("mach-{i}")), m.label.clone(), hint, on, false).on_click(cx.listener(
+        for (i, (key, label, hint)) in self.machine_entries().into_iter().enumerate() {
+            let on = key == self.target;
+            p = p.child(item(SharedString::from(format!("mach-{i}")), label, Some(hint), on, false).on_click(cx.listener(
                 move |this, _: &ClickEvent, w, cx| {
                     this.close_overlay(w, cx);
                     if this.fixture_rows.is_some() {
                         return toast::info(cx, "Not connected to a server", None);
                     }
-                    this.switch_machine(m.clone(), cx);
+                    this.set_target(key.clone(), cx);
                 },
             )));
         }

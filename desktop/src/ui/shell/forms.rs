@@ -390,6 +390,7 @@ impl Shell {
         let Some(Overlay::Schedule(s)) = self.overlay.as_ref() else { return };
         let prompt = s.prompt.read(cx).text().trim().to_string();
         let Some((id, cwd)) = self.open.as_ref().map(|o| (o.id.clone(), o.chat.cwd.clone())) else { return };
+        let id_for_call = id.clone();
         if prompt.is_empty() || s.busy {
             return;
         }
@@ -408,7 +409,7 @@ impl Shell {
             s.busy = true;
         }
         let _ = window;
-        self.call(cx, move |c| c.create_schedule(job), |this, res, cx| {
+        self.call_for(&id_for_call, cx, move |c| c.create_schedule(job), |this, res, cx| {
             if let Some(Overlay::Schedule(s)) = this.overlay.as_mut() {
                 s.busy = false;
             }

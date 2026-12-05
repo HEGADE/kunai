@@ -97,6 +97,47 @@ impl Shell {
                     }))
             });
 
+        // With more than one session open, the title becomes the active tab
+        // of a strip: each tab names its session and carries its live state.
+        let tabbed = session && self.fixture_rows.is_none() && self.tabs.len() > 1;
+        let left = if tabbed {
+            let active = self.open.as_ref().map(|o| o.id.clone());
+            let mut strip = div().id("tabs").flex_1().min_w_0().flex().items_center().gap(px(4.)).overflow_x_scroll();
+            let mut title_el = Some(title_el);
+            for id in self.tabs.clone() {
+                if Some(&id) == active.as_ref()
+                    && let Some(el) = title_el.take()
+                {
+                    // The active tab is the one raised surface, and keeps the
+                    // title's caret for the session's menu.
+                    let (dot, _) = self.tab_state(&id);
+                    strip = strip.child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w(px(90.))
+                            .max_w(px(420.))
+                            .h(px(36.))
+                            .pl(px(10.))
+                            .pr(px(4.))
+                            .rounded(px(11.))
+                            .bg(t.box_bg)
+                            .border_1()
+                            .border_color(t.line_strong)
+                            .flex()
+                            .items_center()
+                            .child(div().size(px(7.)).flex_none().rounded_full().bg(dot))
+                            .child(el.px(px(6.)).h(px(30.)).rounded(px(8.)))
+                            .child(self.tab_close(&id, cx)),
+                    );
+                } else {
+                    strip = strip.child(self.tab(&id, cx));
+                }
+            }
+            strip.into_any_element()
+        } else {
+            title_el.into_any_element()
+        };
+
         let mut right = div().ml_auto().flex().items_center().gap(px(4.)).flex_none();
         if let Some((text, color, dot)) = status {
             right = right.child(
@@ -175,8 +216,79 @@ impl Shell {
             .gap(px(6.))
             .pl(px(16.))
             .pr(px(14.))
-            .child(title_el)
+            .child(left)
             .child(right)
             .into_any_element()
+    }
+
+    /// A tab's dot colour and label: blue while it works, amber when it needs
+    /// you, green when idle, grey when it cannot be reached or has ended.
+    fn tab_state(&self, id: &str) -> (Rgba, String) {
+        let t = theme::calm();
+        let meta = self.live.iter().find(|m| m.id == id);
+        let Some(o) = self.tab_session(id) else { return (t.text3, String::new()) };
+        let label = [o.chat.title.trim(), meta.map(|m| m.title.trim()).unwrap_or("")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map(crate::api::chat::display_title)
+            .or_else(|| project_name(&o.chat.cwd))
+            .or_else(|| meta.and_then(|m| project_name(&m.cwd)))
+            .unwrap_or_else(|| "session".into());
+        let dot = match (o.status, o.chat.state.as_str()) {
+            (ConnStatus::Offline | ConnStatus::Gone, _) => t.text3,
+            (_, "awaiting_permission") => t.ask,
+            // Only a running turn is blue: a session still `starting` is doing nothing
+            // yet, and a dot claiming work that is not happening is the lie to avoid.
+            (_, "running") => t.run,
+            _ if o.chat.heard => t.ok,
+            _ => t.text3,
+        };
+        (dot, label)
+    }
+
+    /// An inactive tab: its dot, its name, and a close button.
+    fn tab(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::calm();
+        let (dot, label) = self.tab_state(id);
+        let sid = id.to_string();
+        no_drag(div().id(gpui::SharedString::from(format!("tab-{id}"))))
+            .flex_none()
+            .max_w(px(190.))
+            .h(px(32.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .text_size(px(13.5))
+            .text_color(t.text2)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::calm().sunk))
+            .child(div().size(px(7.)).flex_none().rounded_full().bg(dot))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+            .child(self.tab_close(id, cx))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_session(&sid, cx)))
+            .into_any_element()
+    }
+
+    /// The x on a tab. Closing only detaches: the session keeps running.
+    fn tab_close(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::calm();
+        let sid = id.to_string();
+        no_drag(div().id(gpui::SharedString::from(format!("tabx-{id}"))))
+            .size(px(22.))
+            .flex_none()
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::calm().line))
+            .child(ico("x", 11., t.text3))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.close_tab(&sid, cx);
+            }))
     }
 }

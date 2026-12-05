@@ -275,6 +275,10 @@ impl Command {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Meta {
+    /// Which machine of the fleet it is on ("" for the one the app was started
+    /// against), tagged when fetched; never on the wire.
+    #[serde(skip)]
+    pub machine: String,
     pub id: String,
     pub cwd: String,
     pub model: String,
@@ -294,12 +298,20 @@ pub struct Meta {
     /// How many codebases the session holds (more than one makes naming its
     /// workspace worth offering).
     pub projects: i64,
+    /// Parked on the snoozed shelf until this time (unix ms), and when it was
+    /// parked; 0 for not.
+    pub snoozed_until: i64,
+    pub snoozed_at: i64,
 }
 
 /// GET /api/history: a past session (a transcript on disk).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct HistoryEntry {
+    /// Which machine of the fleet it is on ("" for the one the app was started
+    /// against), tagged when fetched; never on the wire.
+    #[serde(skip)]
+    pub machine: String,
     pub id: String,
     pub cwd: String,
     pub title: String,
@@ -311,6 +323,8 @@ pub struct HistoryEntry {
     pub project: String,
     pub branch: String,
     pub review: bool,
+    pub snoozed_until: i64,
+    pub snoozed_at: i64,
 }
 
 /// GET /api/stats, the few fields the shell shows.

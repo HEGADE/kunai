@@ -136,27 +136,21 @@ impl Shell {
             }
             Pick::Machine => {
                 let mut p = panel(300.).child(heading("Start on"));
-                let base = self.client.as_ref().map(|c| c.base().to_string()).unwrap_or_default();
-                let machines = if self.machines.is_empty() {
-                    vec![super::net::Machine { id: "self".into(), label: self.machine_name(), url: String::new(), is_self: true }]
-                } else {
-                    self.machines.clone()
-                };
-                for (i, m) in machines.into_iter().enumerate() {
-                    let url = if m.is_self || m.url.is_empty() { self.home_server.clone() } else { m.url.clone() };
-                    let on = url.trim_end_matches('/') == base || (self.client.is_none() && m.is_self);
-                    let hint = Some(if m.is_self { "this machine".to_string() } else { m.url.clone() });
-                    p = p.child(item(SharedString::from(format!("hm-{i}")), m.label.clone(), hint, on, false).on_click(cx.listener(
+                let machines = self.machine_entries();
+                let lone = machines.len() <= 1;
+                for (i, (key, label, hint)) in machines.into_iter().enumerate() {
+                    let on = key == self.target;
+                    p = p.child(item(SharedString::from(format!("hm-{i}")), label, Some(hint), on, false).on_click(cx.listener(
                         move |this, _: &ClickEvent, w, cx| {
                             pick(this, w, cx);
                             if this.fixture_rows.is_some() {
                                 return toast::info(cx, "Not connected to a server", None);
                             }
-                            this.switch_machine(m.clone(), cx);
+                            this.set_target(key.clone(), cx);
                         },
                     )));
                 }
-                if self.machines.len() <= 1 {
+                if lone {
                     p = p.child(note("Other machines on your tailnet that run kunai appear here."));
                 }
                 p
@@ -230,12 +224,12 @@ impl Shell {
         let t = theme::calm();
         let mut cards: Vec<(String, String, usize, String)> = Vec::new();
         // Live sessions first (they say how many are working), then the
-        // codebases of Recent.
-        let live = self.live.iter().map(|m| {
+        // codebases of Recent. Only the target machine's: a folder is a place on one machine.
+        let live = self.live.iter().filter(|m| m.machine == self.target).map(|m| {
             let working = matches!(crate::api::sidebar::state_of(&m.state), SessionState::Running | SessionState::AwaitingPermission);
             ([m.repo.as_str(), m.project.as_str(), m.cwd.as_str()], working as usize, m.branch.as_str())
         });
-        let recent = self.history.iter().map(|h| ([h.repo.as_str(), h.project.as_str(), h.cwd.as_str()], 0, h.branch.as_str()));
+        let recent = self.history.iter().filter(|h| h.machine == self.target).map(|h| ([h.repo.as_str(), h.project.as_str(), h.cwd.as_str()], 0, h.branch.as_str()));
         for (paths, working, branch) in live.chain(recent) {
             let Some(path) = paths.into_iter().find(|p| !p.is_empty()) else { continue };
             match cards.iter_mut().find(|c| c.1 == path) {
