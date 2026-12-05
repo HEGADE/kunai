@@ -38,7 +38,7 @@ impl Shell {
         }
         self.previews.fetched_ms = now;
         let q = id.clone();
-        self.call(cx, move |c| c.previews(&q), move |this, res, _| {
+        self.call_for(&id.clone(), cx, move |c| c.previews(&q), move |this, res, _| {
             // Context, not an operation anyone asked for: a machine that cannot
             // answer just shows nothing.
             if this.previews.id == id {
@@ -60,7 +60,7 @@ impl Shell {
         let id = self.previews.id.clone();
         self.previews.busy = port;
         cx.notify();
-        self.call(cx, move |c| work(c, &id), move |this, res, cx| {
+        self.call_for(&self.previews.id.clone(), cx, move |c| work(c, &id), move |this, res, cx| {
             this.previews.busy = 0;
             if let Err(e) = res {
                 toast::error(cx, what, Some(format!("{e:#}")));
@@ -75,7 +75,7 @@ impl Shell {
         if !s.url.is_empty() {
             return Some(s.url.clone());
         }
-        let base = self.client.as_ref()?.base().to_string();
+        let base = self.session_client(&self.previews.id)?.base().to_string();
         let host = base.split("://").nth(1)?.split(['/', ':']).next()?.to_string();
         let here = host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host.ends_with(".localhost");
         here.then(|| format!("http://localhost:{}", s.port))

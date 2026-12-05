@@ -840,17 +840,7 @@ impl Shell {
             });
         }
         // The fleet may have grown since start.
-        let hub = crate::api::Client::new(&self.home_server);
-        cx.spawn(async move |this, cx| {
-            let res = cx.background_spawn(async move { hub.machines() }).await;
-            if let Ok(m) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.machines = m;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.refresh_machines(cx);
     }
 
     /// "41% of 5h · 12% weekly", or why there is no number.
@@ -894,23 +884,15 @@ impl Shell {
             )));
         }
         p = p.child(sep()).child(heading("Machine"));
-        let base = self.client.as_ref().map(|c| c.base().to_string()).unwrap_or_default();
-        let machines = if self.machines.is_empty() {
-            vec![super::net::Machine { id: "self".into(), label: self.machine_name(), url: String::new(), is_self: true }]
-        } else {
-            self.machines.clone()
-        };
-        for (i, m) in machines.into_iter().enumerate() {
-            let url = if m.is_self || m.url.is_empty() { self.home_server.clone() } else { m.url.clone() };
-            let on = url.trim_end_matches('/') == base || (self.client.is_none() && m.is_self);
-            let hint = Some(if m.is_self { "this machine".to_string() } else { m.url.clone() });
-            p = p.child(item(SharedString::from(format!("mach-{i}")), m.label.clone(), hint, on, false).on_click(cx.listener(
+        for (i, (key, label, hint)) in self.machine_entries().into_iter().enumerate() {
+            let on = key == self.target;
+            p = p.child(item(SharedString::from(format!("mach-{i}")), label, Some(hint), on, false).on_click(cx.listener(
                 move |this, _: &ClickEvent, w, cx| {
                     this.close_overlay(w, cx);
                     if this.fixture_rows.is_some() {
                         return toast::info(cx, "Not connected to a server", None);
                     }
-                    this.switch_machine(m.clone(), cx);
+                    this.set_target(key.clone(), cx);
                 },
             )));
         }

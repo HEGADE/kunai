@@ -275,6 +275,10 @@ impl Command {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Meta {
+    /// Which machine of the fleet it is on ("" for the one the app was started
+    /// against), tagged when fetched; never on the wire.
+    #[serde(skip)]
+    pub machine: String,
     pub id: String,
     pub cwd: String,
     pub model: String,
@@ -304,6 +308,10 @@ pub struct Meta {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct HistoryEntry {
+    /// Which machine of the fleet it is on ("" for the one the app was started
+    /// against), tagged when fetched; never on the wire.
+    #[serde(skip)]
+    pub machine: String,
     pub id: String,
     pub cwd: String,
     pub title: String,

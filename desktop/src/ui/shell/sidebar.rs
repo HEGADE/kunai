@@ -114,6 +114,44 @@ impl Shell {
             );
 
         let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
+        // The machine filter, once there is more than one machine: every
+        // machine's sessions by default, or one machine's.
+        let machines = self.machine_labels();
+        if machines.len() > 1 && self.fixture_rows.is_none() {
+            let chip = |id: String, label: String, on: bool, offline: bool| {
+                div()
+                    .id(SharedString::from(id))
+                    .h(px(24.))
+                    .px(px(9.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(12.5))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(t.sunk).text_color(t.text).font_weight(FontWeight::MEDIUM))
+                    .when(!on, |d| d.text_color(t.text2).hover(|s| s.bg(rgb(HOVER))))
+                    .when(offline, |d| d.child(div().size(px(6.)).rounded_full().bg(t.text3)))
+                    .child(label)
+            };
+            let mut row = div().flex().flex_wrap().gap(px(4.)).px(px(6.)).mb(px(6.)).child(
+                chip("mf-all".into(), "All machines".into(), self.machine_filter.is_none(), false).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.machine_filter = None;
+                        cx.notify();
+                    },
+                )),
+            );
+            for (key, label) in machines {
+                let on = self.machine_filter.as_deref() == Some(key.as_str());
+                let offline = self.machine_offline(&key);
+                row = row.child(chip(format!("mf-{label}"), label, on, offline).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.machine_filter = Some(key.clone());
+                    cx.notify();
+                })));
+            }
+            list = list.child(row);
+        }
         if !sb.pinned.is_empty() {
             list = list.child(group_label("Pinned".into(), false));
             for row in sb.pinned {
@@ -231,6 +269,12 @@ impl Shell {
         let title = row.title.clone();
         let rid = row.id.to_string();
         let ended = row.state == SessionState::Ended;
+        // Which machine, said only when the list mixes machines and the row
+        // is not on this one (tagging every row would bury the titles).
+        let elsewhere = !self.machine_of(&row.id).is_empty();
+        let tag = (self.machine_filter.is_none() && elsewhere && !row.machine.is_empty()).then(|| {
+            div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(row.machine.to_string())
+        });
         div()
             .id(id)
             .flex_none()
@@ -254,6 +298,7 @@ impl Shell {
                     .when(ended, |d| d.text_color(t.text2))
                     .child(title),
             )
+            .children(tag)
             .children(status)
             // Right-click offers the same actions as the web's row menu.
             .on_mouse_down(
@@ -294,7 +339,7 @@ impl Shell {
                 .into_any_element();
         }
         let line2 = if self.offline.is_some() {
-            let base = self.client.as_ref().map(|c| c.base()).unwrap_or("");
+            let base = self.view_client.base();
             let host = base.split("://").nth(1).unwrap_or(base);
             format!("offline \u{b7} {host}")
         } else {

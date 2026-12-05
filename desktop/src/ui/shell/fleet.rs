@@ -1,0 +1,282 @@
+// The fleet (the web's app.svelte.ts fan-out): every machine in the hub's
+// registry is polled directly at its own address, its sessions tagged with the
+// machine they are on, and the sidebar lists them all. Anything done to a
+// session goes to that session's own machine, never to the one the app happens
+// to be pointed at; a new session starts on the machine chosen for it (the
+// "target"), which is also what Usage, Reviews and Settings read.
+//
+// Machines are keyed by a string: "" is the machine the app was started against
+// (the hub), whether or not it knows its own name; a peer is keyed by its
+// registry id. Session ids are unique only per machine; the merged lists keep
+// the first copy of an id (the hub's), which only matters when two machines
+// share their transcripts, and the per-machine tag is what routes everything.
+
+use super::net::Machine;
+use super::{Shell, toast};
+use crate::api::Client;
+use crate::api::poller::{self, ListUpdate};
+use crate::api::wire::{HistoryEntry, Meta, Stats, Usage};
+use futures::StreamExt;
+use gpui::{Context, Task};
+use std::collections::HashMap;
+
+/// What one machine last reported.
+#[derive(Default)]
+pub(super) struct MachineLists {
+    pub live: Vec<Meta>,
+    pub history: Vec<HistoryEntry>,
+    pub stats: Option<Stats>,
+    pub usage: Option<Usage>,
+    /// Why it could not be reached, while it cannot.
+    pub offline: Option<String>,
+}
+
+/// A peer's poller.
+pub(super) struct Peer {
+    pub key: String,
+    pub client: Client,
+    kick: std::sync::mpsc::Sender<()>,
+    _task: Task<()>,
+}
+
+/// The key a machine is filed under: "" for the hub.
+pub(super) fn key_of(m: &Machine) -> String {
+    if m.is_self || m.url.is_empty() { String::new() } else { m.id.clone() }
+}
+
+impl Shell {
+    /// Starts the hub's poller.
+    pub(super) fn poll_hub(&mut self, client: Client, cx: &mut Context<Self>) {
+        let (rx, kick) = poller::start(client);
+        self.kick = Some(kick);
+        self.poll_task = Some(Self::drain(String::new(), rx, cx));
+    }
+
+    fn drain(key: String, mut rx: futures::channel::mpsc::UnboundedReceiver<ListUpdate>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = rx.next().await {
+                let mut batch = vec![first];
+                while let Ok(u) = rx.try_recv() {
+                    batch.push(u);
+                }
+                if this.update(cx, |this, cx| this.on_lists(&key, batch, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The hub's registry arrived: poll every peer in it, stop polling any
+    /// that left it.
+    pub(super) fn set_machines(&mut self, machines: Vec<Machine>, cx: &mut Context<Self>) {
+        let keys: Vec<String> = machines.iter().map(key_of).filter(|k| !k.is_empty()).collect();
+        self.fleet.retain(|p| keys.contains(&p.key));
+        self.lists.retain(|k, _| k.is_empty() || keys.contains(k));
+        for m in machines.iter().filter(|m| !key_of(m).is_empty()) {
+            if self.fleet.iter().any(|p| p.key == m.id) {
+                continue;
+            }
+            let client = Client::new(&m.url);
+            let (rx, kick) = poller::start(client.clone());
+            let task = Self::drain(m.id.clone(), rx, cx);
+            self.fleet.push(Peer { key: m.id.clone(), client, kick, _task: task });
+        }
+        self.machines = machines;
+        if !self.target.is_empty() && !self.fleet.iter().any(|p| p.key == self.target) {
+            self.target.clear();
+        }
+        self.merge_lists();
+        cx.notify();
+    }
+
+    /// One machine's lists landed.
+    pub(super) fn on_lists(&mut self, key: &str, batch: Vec<ListUpdate>, cx: &mut Context<Self>) {
+        let target = key == self.target;
+        let entry = self.lists.entry(key.to_string()).or_default();
+        for u in batch {
+            match u {
+                ListUpdate::Sessions(mut s) => {
+                    s.iter_mut().for_each(|m| m.machine = key.to_string());
+                    entry.live = s;
+                    entry.offline = None;
+                }
+                ListUpdate::History(mut h) => {
+                    h.iter_mut().for_each(|e| e.machine = key.to_string());
+                    entry.history = h;
+                }
+                ListUpdate::Stats(s) => entry.stats = Some(s),
+                ListUpdate::Usage(u) => entry.usage = Some(u),
+                ListUpdate::Offline(why) => entry.offline = Some(why),
+            }
+        }
+        self.merge_lists();
+        if target {
+            self.adopt_target(cx);
+        }
+        if self.home.project.is_none() {
+            self.home.project = self.project_choices().into_iter().next();
+            self.probe_repo(cx);
+        }
+        cx.notify();
+    }
+
+    /// The target machine's stats, quota and reachability are what the frame
+    /// shows (the account footer, the model labels, the new-session box).
+    pub(super) fn adopt_target(&mut self, cx: &mut Context<Self>) {
+        let Some(l) = self.lists.get(&self.target) else { return };
+        let stats_changed = l.stats.is_some();
+        if let Some(s) = &l.stats {
+            // The server knows which version an alias resolves to.
+            self.stats = s.clone();
+        }
+        self.usage = l.usage.clone();
+        self.offline = l.offline.clone();
+        if stats_changed {
+            self.refresh_home_composer(cx);
+        }
+    }
+
+    /// The merged lists the sidebar and every lookup read: the hub's first,
+    /// then each peer's in registry order; past sessions newest first.
+    fn merge_lists(&mut self) {
+        let mut order: Vec<String> = vec![String::new()];
+        order.extend(self.fleet.iter().map(|p| p.key.clone()));
+        let mut live: Vec<Meta> = Vec::new();
+        let mut history: Vec<HistoryEntry> = Vec::new();
+        for k in &order {
+            let Some(l) = self.lists.get(k) else { continue };
+            for m in &l.live {
+                if !live.iter().any(|x| x.id == m.id) {
+                    live.push(m.clone());
+                }
+            }
+            for h in &l.history {
+                if !history.iter().any(|x| x.id == h.id) {
+                    history.push(h.clone());
+                }
+            }
+        }
+        let t = |h: &HistoryEntry| crate::api::sidebar::parse_time_ms(&h.mtime).unwrap_or(0);
+        history.sort_by_key(|h| std::cmp::Reverse(t(h)));
+        self.live = live;
+        self.history = history;
+    }
+
+    /// The client for a machine key.
+    pub(super) fn client_of(&self, key: &str) -> Option<Client> {
+        if key.is_empty() {
+            return self.client.clone();
+        }
+        self.fleet.iter().find(|p| p.key == key).map(|p| p.client.clone())
+    }
+
+    /// The machine a session is on ("" when it is unknown, which is the hub).
+    pub(super) fn machine_of(&self, id: &str) -> String {
+        self.live
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.machine.clone())
+            .or_else(|| self.history.iter().find(|h| h.id == id).map(|h| h.machine.clone()))
+            .or_else(|| self.overlay_history().into_iter().find(|h| h.id == id).map(|h| h.machine))
+            .unwrap_or_default()
+    }
+
+    /// The client that owns a session: every REST call and socket for a
+    /// session goes to its own machine.
+    pub(super) fn session_client(&self, id: &str) -> Option<Client> {
+        self.client_of(&self.machine_of(id))
+    }
+
+    /// `call`, against the machine a session is on.
+    pub(super) fn call_for<T: Send + 'static>(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Client) -> anyhow::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
+    ) {
+        let client = self.session_client(id);
+        self.call_on(client, cx, work, done);
+    }
+
+    /// Asks every machine for a fresh round (after starting or ending one).
+    pub(super) fn kick_all(&self) {
+        if let Some(k) = &self.kick {
+            let _ = k.send(());
+        }
+        for p in &self.fleet {
+            let _ = p.kick.send(());
+        }
+    }
+
+    /// The machines as the frame names them, the hub first: (key, label).
+    pub(super) fn machine_labels(&self) -> Vec<(String, String)> {
+        let hub_host = self.lists.get("").and_then(|l| l.stats.as_ref()).map(|s| super::short_host(&s.hostname));
+        let mut out = vec![(String::new(), hub_host.unwrap_or_else(|| "This machine".into()))];
+        for m in &self.machines {
+            let k = key_of(m);
+            if !k.is_empty() && !out.iter().any(|(x, _)| *x == k) {
+                out.push((k, if m.label.is_empty() { m.id.clone() } else { m.label.clone() }));
+            }
+        }
+        out
+    }
+
+    /// What a machine picker offers: (key, label, hint), the hub first.
+    pub(super) fn machine_entries(&self) -> Vec<(String, String, String)> {
+        if self.fixture_rows.is_some() {
+            return self.machines.iter().map(|m| (key_of(m), m.label.clone(), if m.is_self { "this machine".into() } else { m.url.clone() })).collect();
+        }
+        self.machine_labels()
+            .into_iter()
+            .map(|(k, l)| {
+                let hint = if k.is_empty() {
+                    "this machine".to_string()
+                } else {
+                    let url = self.machines.iter().find(|m| m.id == k).map(|m| m.url.clone()).unwrap_or_default();
+                    if self.machine_offline(&k) { format!("{url} \u{b7} not answering") } else { url }
+                };
+                (k, l, hint)
+            })
+            .collect()
+    }
+
+    pub(super) fn machine_label(&self, key: &str) -> String {
+        self.machine_labels().into_iter().find(|(k, _)| k == key).map(|(_, l)| l).unwrap_or_default()
+    }
+
+    /// Whether a machine could not be reached on its last round.
+    pub(super) fn machine_offline(&self, key: &str) -> bool {
+        self.lists.get(key).is_some_and(|l| l.offline.is_some())
+    }
+
+    /// Makes `key` the machine new sessions start on and the screens read.
+    pub(super) fn set_target(&mut self, key: String, cx: &mut Context<Self>) {
+        if key == self.target {
+            return;
+        }
+        let Some(client) = self.client_of(&key) else { return };
+        let label = self.machine_label(&key);
+        self.target = key;
+        self.view_client = client;
+        self.stats = Stats::default();
+        self.usage = None;
+        self.quotas.clear();
+        self.usage_view = None;
+        self.reviews_view = None;
+        self.settings_view = None;
+        self.home.project = None;
+        self.home.cli.clear();
+        self.home.is_repo.clear();
+        self.home.branches = None;
+        self.adopt_target(cx);
+        self.home.project = self.project_choices().into_iter().next();
+        self.probe_repo(cx);
+        self.kick_all();
+        self.go_home(cx);
+        toast::info(cx, format!("New sessions start on {label}"), None);
+    }
+}
+
+/// Peers keyed for lookups.
+pub(super) type Lists = HashMap<String, MachineLists>;

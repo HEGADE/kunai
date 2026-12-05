@@ -9,6 +9,7 @@
 // shell feeds them view models and turns their events into commands.
 
 mod forms;
+mod fleet;
 mod home;
 pub mod input;
 mod net;
@@ -22,7 +23,7 @@ mod previews;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
-use crate::api::poller::{self, ListUpdate};
+
 use crate::api::sidebar::LiveRow;
 use crate::api::socket::{ConnStatus, SessionSocket, SocketUpdate};
 use crate::api::wire::{Command, CreateSession, HistoryEntry, Meta, Stats, Usage};
@@ -143,6 +144,14 @@ pub struct Shell {
     usage: Option<Usage>,
     /// Every machine of the fleet, from the hub's registry.
     machines: Vec<net::Machine>,
+    /// The peers being polled, and what each machine (the hub too) last
+    /// reported; `live` and `history` are their merge (fleet.rs).
+    fleet: Vec<fleet::Peer>,
+    lists: fleet::Lists,
+    /// The machine new sessions start on and the other screens read ("" the hub).
+    target: String,
+    /// The sidebar shows only this machine's sessions; None is all of them.
+    machine_filter: Option<String>,
     /// Quota per account, read when the account menu opens.
     quotas: HashMap<String, Usage>,
     /// Why the server cannot be reached, while it cannot.
@@ -217,6 +226,10 @@ impl Shell {
             stats: Stats::default(),
             usage: None,
             machines: Vec::new(),
+            fleet: Vec::new(),
+            lists: fleet::Lists::new(),
+            target: String::new(),
+            machine_filter: None,
             quotas: HashMap::new(),
             offline: None,
             fixture_rows: None,
@@ -294,34 +307,24 @@ impl Shell {
         shell
     }
 
-    /// Points the whole app at a server: the poller, and the lists it feeds.
+    /// Points the app at the hub: its poller, then every machine in its
+    /// registry (see fleet.rs).
     fn connect(&mut self, server: &str, cx: &mut Context<Self>) {
         let client = Client::new(server);
-        let (mut rx, kick) = poller::start(client.clone());
         self.client = Some(client.clone());
         self.view_client = client.clone();
-        self.kick = Some(kick);
-        self.poll_task = Some(cx.spawn(async move |this, cx| {
-            while let Some(first) = rx.next().await {
-                let mut batch = vec![first];
-                while let Ok(u) = rx.try_recv() {
-                    batch.push(u);
-                }
-                if this.update(cx, |this, cx| this.on_lists(batch, cx)).is_err() {
-                    break;
-                }
-            }
-        }));
-        // The fleet: every machine the hub knows (the registry lives on the
-        // machine the app was started against).
+        self.poll_hub(client, cx);
+        self.refresh_machines(cx);
+    }
+
+    /// Reads the hub's registry (it lives on the machine the app was started
+    /// against) and polls whatever it names.
+    pub(super) fn refresh_machines(&mut self, cx: &mut Context<Self>) {
         let hub = Client::new(&self.home_server);
         cx.spawn(async move |this, cx| {
             let res = cx.background_spawn(async move { hub.machines() }).await;
             if let Ok(m) = res {
-                let _ = this.update(cx, |this, cx| {
-                    this.machines = m;
-                    cx.notify();
-                });
+                let _ = this.update(cx, |this, cx| this.set_machines(m, cx));
             }
         })
         .detach();
@@ -360,20 +363,31 @@ impl Shell {
     }
 
     fn kick(&self) {
-        if let Some(k) = &self.kick {
-            let _ = k.send(());
-        }
+        self.kick_all();
     }
 
-    /// Runs `work` against the server off the UI thread, then `done` with its
-    /// result on it. With no server (fixture mode) it says so instead.
+    /// Runs `work` against the target machine off the UI thread, then `done`
+    /// with its result on it. With no server (fixture mode) it says so instead.
+    /// Anything about one session goes through `call_for` instead, to the
+    /// machine that session is on.
     pub(super) fn call<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Client) -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
     ) {
-        let Some(client) = self.client.clone() else {
+        let client = self.client_of(&self.target.clone());
+        self.call_on(client, cx, work, done);
+    }
+
+    pub(super) fn call_on<T: Send + 'static>(
+        &mut self,
+        client: Option<Client>,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Client) -> anyhow::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
+    ) {
+        let Some(client) = client else {
             toast::info(cx, "Not connected to a server", Some("This is the sample screen; start without --fixture to act on real sessions.".into()));
             return;
         };
@@ -385,30 +399,6 @@ impl Shell {
             });
         })
         .detach();
-    }
-
-    fn on_lists(&mut self, batch: Vec<ListUpdate>, cx: &mut Context<Self>) {
-        for u in batch {
-            match u {
-                ListUpdate::Sessions(s) => {
-                    self.live = s;
-                    self.offline = None;
-                }
-                ListUpdate::History(h) => self.history = h,
-                ListUpdate::Stats(s) => {
-                    // The server knows which version an alias resolves to.
-                    self.stats = s;
-                    self.refresh_home_composer(cx);
-                }
-                ListUpdate::Usage(u) => self.usage = Some(u),
-                ListUpdate::Offline(why) => self.offline = Some(why),
-            }
-        }
-        if self.home.project.is_none() {
-            self.home.project = self.project_choices().into_iter().next();
-            self.probe_repo(cx);
-        }
-        cx.notify();
     }
 
     // --- the open session ---
@@ -440,7 +430,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(client) = self.client.clone() else { return };
+        let Some(client) = self.session_client(id) else { return };
         let (socket, mut rx) = SessionSocket::open(&client, id);
         let mut chat = ChatState::new(id);
         if let Some(m) = self.live.iter().find(|m| m.id == id) {
@@ -473,7 +463,7 @@ impl Shell {
     /// Whether the open session is shared, so Share can say "Shared" at rest.
     fn refresh_shared(&mut self, id: &str, cx: &mut Context<Self>) {
         let sid = id.to_string();
-        let Some(client) = self.client.clone() else { return };
+        let Some(client) = self.session_client(&sid) else { return };
         cx.spawn(async move |this, cx| {
             let q = sid.clone();
             let res = cx.background_spawn(async move { client.get_share(&q) }).await;
@@ -499,6 +489,11 @@ impl Shell {
         } else {
             self.resume(id, cx);
         }
+    }
+
+    /// The open session's id, "" when none is.
+    pub(super) fn open_id(&self) -> String {
+        self.open.as_ref().map(|o| o.id.clone()).unwrap_or_default()
     }
 
     /// A tab's session, open or parked.
@@ -577,7 +572,7 @@ impl Shell {
         let Some(open) = self.open.as_ref() else { return };
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
         // Pictures, checkpoints and uploads go to the session's own server.
-        let server = self.client.as_ref().map(|c| c.base().to_string());
+        let server = self.session_client(&open.id).map(|c| c.base().to_string());
         conv.server = server.clone();
         if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
             debug_dump(&conv, open.status);
@@ -628,7 +623,8 @@ impl Shell {
     fn fetch_provider_models(&mut self, cli: &str, cx: &mut Context<Self>) {
         self.provider_served.insert(cli.to_string(), Vec::new());
         let name = cli.to_string();
-        self.call(cx, { let n = name.clone(); move |c| c.provider_models(&n) }, move |this, res, cx| {
+        let open_id = self.open.as_ref().map(|o| o.id.clone()).unwrap_or_default();
+        self.call_for(&open_id, cx, { let n = name.clone(); move |c| c.provider_models(&n) }, move |this, res, cx| {
             this.provider_served.insert(name, res.unwrap_or_default());
             this.push_conversation(cx);
         });
@@ -642,7 +638,7 @@ impl Shell {
             return;
         }
         toast::info(cx, format!("Switching to {model}\u{2026}"), Some("The session restarts on the new model; the conversation carries on.".into()));
-        self.call(cx, { let m = model.clone(); move |c| c.set_provider_model(&id, &m) }, move |this, res, cx| match res {
+        self.call_for(&id.clone(), cx, { let m = model.clone(); move |c| c.set_provider_model(&id, &m) }, move |this, res, cx| match res {
             Ok(meta) => {
                 if !meta.cli.is_empty() {
                     this.stats.provider_models.insert(meta.cli.clone(), model.clone());
@@ -687,7 +683,7 @@ impl Shell {
         let id = open.id.clone();
         open.chat.effort = effort.clone();
         self.push_conversation(cx);
-        self.call(cx, move |c| c.set_effort(&id, &effort), |_, res, cx| {
+        self.call_for(&id.clone(), cx, move |c| c.set_effort(&id, &effort), |_, res, cx| {
             if let Err(e) = res {
                 toast::error(cx, "Could not change the effort", Some(format!("{e:#}")));
             }
@@ -733,7 +729,8 @@ impl Shell {
     /// Pages in the turns just older than what is loaded, as the web's
     /// loadOlder does on reaching the top.
     fn load_older(&mut self, cx: &mut Context<Self>) {
-        let (Some(client), Some(open)) = (self.client.clone(), self.open.as_mut()) else { return };
+        let client = self.open.as_ref().and_then(|o| self.session_client(&o.id));
+        let (Some(client), Some(open)) = (client, self.open.as_mut()) else { return };
         if open.chat.loading_older || open.chat.hist_before <= 0 {
             return;
         }
@@ -809,12 +806,15 @@ impl Shell {
 
     // --- starting and resuming ---
 
-    fn create(&mut self, body: CreateSession, prompt: Option<String>, worktree_of: Option<(String, String)>, cx: &mut Context<Self>) {
+    /// Starts (or resumes) a session on machine `on`.
+    fn create(&mut self, on: String, body: CreateSession, prompt: Option<String>, worktree_of: Option<(String, String)>, cx: &mut Context<Self>) {
         let resuming = !body.resume.is_empty();
         if resuming {
             self.resuming = Some(body.resume.clone());
         }
-        self.call(
+        let client = self.client_of(&on);
+        self.call_on(
+            client,
             cx,
             move |c| {
                 let mut body = body;
@@ -828,7 +828,8 @@ impl Shell {
             move |this, res, cx| {
                 this.resuming = None;
                 match res {
-                    Ok((meta, prompt)) => {
+                    Ok((mut meta, prompt)) => {
+                        meta.machine = on.clone();
                         let id = meta.id.clone();
                         if !this.live.iter().any(|m| m.id == id) {
                             this.live.push(meta);
@@ -865,7 +866,7 @@ impl Shell {
         self.selected = Some(id.to_string());
         self.clear_snooze(id, cx);
         let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
-        self.create(body, None, None, cx);
+        self.create(h.machine, body, None, None, cx);
     }
 
     /// Resumes a session known only from the palette's full history list.
@@ -873,7 +874,7 @@ impl Shell {
         let Some(h) = self.overlay_history().into_iter().find(|h| h.id == id) else { return };
         self.selected = Some(id.to_string());
         let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
-        self.create(body, None, None, cx);
+        self.create(h.machine, body, None, None, cx);
     }
 
     fn on_home_composer(&mut self, ev: &ComposerEvent, cx: &mut Context<Self>) {
@@ -903,7 +904,7 @@ impl Shell {
             cli: self.home.cli.clone(),
             ..Default::default()
         };
-        self.create(body, Some(text), worktree, cx);
+        self.create(self.target.clone(), body, Some(text), worktree, cx);
     }
 
     fn home_pick(&mut self, set: impl FnOnce(&mut HomeState), cx: &mut Context<Self>) {
@@ -994,34 +995,6 @@ impl Shell {
         }
     }
 
-    /// Moves to another machine of the fleet: everything is read from and
-    /// started on that machine until another is picked.
-    fn switch_machine(&mut self, m: net::Machine, cx: &mut Context<Self>) {
-        let url = if m.is_self || m.url.is_empty() { self.home_server.clone() } else { m.url.clone() };
-        if self.client.as_ref().is_some_and(|c| c.base() == url.trim_end_matches('/')) {
-            return;
-        }
-        self.open = None;
-        self.tabs.clear();
-        self.parked.clear();
-        self.live.clear();
-        self.history.clear();
-        self.stats = Stats::default();
-        self.usage = None;
-        self.quotas.clear();
-        self.shared = None;
-        self.usage_view = None;
-        self.reviews_view = None;
-        self.settings_view = None;
-        self.home.project = None;
-        self.home.cli.clear();
-        self.home.is_repo.clear();
-        self.home.branches = None;
-        self.connect(&url, cx);
-        self.go_home(cx);
-        toast::info(cx, format!("Now on {}", m.label), None);
-    }
-
     // --- session actions (the web's SessionMenu and chat header) ---
 
     fn patch_lists(&mut self, id: &str, f: impl Fn(&mut String, &mut bool, &mut String)) {
@@ -1036,7 +1009,7 @@ impl Shell {
     fn set_pinned(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
         self.patch_lists(id, |_, p, _| *p = pinned);
         let sid = id.to_string();
-        self.call(cx, move |c| c.patch_session(&sid, serde_json::json!({ "pinned": pinned })), move |this, res, cx| {
+        self.call_for(&id.to_string(), cx, move |c| c.patch_session(&sid, serde_json::json!({ "pinned": pinned })), move |this, res, cx| {
             if let Err(e) = res {
                 toast::error(cx, if pinned { "Could not pin it" } else { "Could not unpin it" }, Some(format!("{e:#}")));
             }
@@ -1056,7 +1029,7 @@ impl Shell {
             (h.snoozed_until, h.snoozed_at) = (until, at);
         }
         let sid = id.to_string();
-        self.call(cx, move |c| c.patch_session(&sid, serde_json::json!({ "snoozed_until": until })), move |this, res, cx| {
+        self.call_for(&id.to_string(), cx, move |c| c.patch_session(&sid, serde_json::json!({ "snoozed_until": until })), move |this, res, cx| {
             if let Err(e) = res {
                 toast::error(cx, if until > 0 { "Could not snooze it" } else { "Could not wake it" }, Some(format!("{e:#}")));
             }
@@ -1085,7 +1058,7 @@ impl Shell {
         }
         let (sid, body) =
             (id.to_string(), if workspace { serde_json::json!({ "workspace": name }) } else { serde_json::json!({ "name": name }) });
-        self.call(cx, move |c| c.patch_session(&sid, body), move |this, res, cx| {
+        self.call_for(&id.to_string(), cx, move |c| c.patch_session(&sid, body), move |this, res, cx| {
             if let Err(e) = res {
                 toast::error(cx, if workspace { "Could not name the workspace" } else { "Could not rename it" }, Some(format!("{e:#}")));
             }
@@ -1097,7 +1070,7 @@ impl Shell {
     /// Ends the process and keeps the transcript, so it stays in Recent.
     fn close_session(&mut self, id: &str, cx: &mut Context<Self>) {
         let sid = id.to_string();
-        self.call(cx, { let s = sid.clone(); move |c| c.close_session(&s) }, move |this, res, cx| match res {
+        self.call_for(&sid.clone(), cx, { let s = sid.clone(); move |c| c.close_session(&s) }, move |this, res, cx| match res {
             Ok(()) => {
                 this.live.retain(|m| m.id != sid);
                 // The session is gone, so its tab goes with it.
@@ -1118,7 +1091,7 @@ impl Shell {
     /// Removes a past session for good.
     fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
         let sid = id.to_string();
-        self.call(cx, { let s = sid.clone(); move |c| c.delete_history(&s) }, move |this, res, cx| match res {
+        self.call_for(&sid.clone(), cx, { let s = sid.clone(); move |c| c.delete_history(&s) }, move |this, res, cx| match res {
             Ok(()) => {
                 this.history.retain(|h| h.id != sid);
                 if let Some(Overlay::Palette(p)) = this.overlay.as_mut()
@@ -1148,7 +1121,7 @@ impl Shell {
             return;
         }
         toast::info(cx, format!("Moving to {name}\u{2026}"), Some("The new account re-reads the conversation once.".into()));
-        self.call(cx, { let n = name.clone(); move |c| c.set_account(&id, &n) }, move |this, res, cx| match res {
+        self.call_for(&id.clone(), cx, { let n = name.clone(); move |c| c.set_account(&id, &n) }, move |this, res, cx| match res {
             Ok(meta) => {
                 if let Some(m) = this.live.iter_mut().find(|m| m.id == meta.id) {
                     m.cli = name.clone();
@@ -1184,9 +1157,13 @@ impl Shell {
             };
         }
         let machine = self.machine_name();
+        // The machine filter narrows the whole sidebar to one machine.
+        let history: Vec<HistoryEntry> =
+            self.history.iter().filter(|h| self.machine_filter.as_ref().is_none_or(|f| *f == h.machine)).cloned().collect();
         let live: Vec<LiveRow> = self
             .live
             .iter()
+            .filter(|m| self.machine_filter.as_ref().is_none_or(|f| *f == m.machine))
             .map(|m| {
                 let mut row = crate::api::sidebar::live_row(m, &machine);
                 let mut looping = false;
@@ -1212,7 +1189,7 @@ impl Shell {
                 LiveRow { meta: m, row, looping }
             })
             .collect();
-        let mut sb = crate::api::sidebar::build(&live, &self.history, &machine, now_ms());
+        let mut sb = crate::api::sidebar::build(&live, &history, &machine, now_ms());
         if let Some(r) = &self.resuming {
             for row in sb.groups.iter_mut().flat_map(|g| g.rows.iter_mut()).chain(sb.pinned.iter_mut()) {
                 if &*row.id == r.as_str() {
@@ -1220,11 +1197,26 @@ impl Shell {
                 }
             }
         }
+        // Each row names the machine it is on, for the sidebar to show when
+        // there is more than one.
+        let labels = self.machine_labels();
+        let label_of = |id: &str| {
+            let k = self.machine_of(id);
+            labels.iter().find(|(x, _)| *x == k).map(|(_, l)| l.clone()).unwrap_or_default()
+        };
+        for row in sb.pinned.iter_mut().chain(sb.working.iter_mut()).chain(sb.snoozed.iter_mut()).chain(sb.groups.iter_mut().flat_map(|g| g.rows.iter_mut())) {
+            row.machine = label_of(&row.id).into();
+        }
         sb
     }
 
     /// The machine as a person names it: the host name without its domain.
     fn machine_name(&self) -> String {
+        // A peer goes by its registry label: two kunais on one host share a
+        // host name, and the label is what the person chose to call it.
+        if !self.target.is_empty() && self.fixture_rows.is_none() {
+            return self.machine_label(&self.target);
+        }
         short_host(&self.stats.hostname)
     }
 
@@ -1235,13 +1227,15 @@ impl Shell {
 
     /// Project folders a new session can start in: every codebase a live or
     /// recent session belongs to, live ones first.
+    /// Only the target machine's: a folder is a place on one machine.
     fn project_choices(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let paths = self
             .live
             .iter()
+            .filter(|m| m.machine == self.target)
             .map(|m| [m.repo.as_str(), m.project.as_str(), m.cwd.as_str()])
-            .chain(self.history.iter().map(|h| [h.repo.as_str(), h.project.as_str(), h.cwd.as_str()]));
+            .chain(self.history.iter().filter(|h| h.machine == self.target).map(|h| [h.repo.as_str(), h.project.as_str(), h.cwd.as_str()]));
         for p in paths {
             if let Some(p) = p.into_iter().find(|p| !p.is_empty())
                 && !out.iter().any(|o| o == p)

@@ -35,7 +35,7 @@ impl Shell {
             self.wt = WtCard { cwd: cwd.clone(), ..Default::default() };
         }
         let q = cwd.clone();
-        self.call(cx, move |c| c.worktree_at(&q), move |this, res, _| {
+        self.call_for(&self.open_id(), cx, move |c| c.worktree_at(&q), move |this, res, _| {
             // A machine that cannot answer simply shows nothing: this is
             // context, not an operation anyone asked for.
             if this.wt.cwd == cwd {
@@ -56,7 +56,7 @@ impl Shell {
         }
         self.wt.busy = kind;
         cx.notify();
-        self.call(cx, move |c| work(c, path), move |this, res, cx| {
+        self.call_for(&self.open_id(), cx, move |c| work(c, path), move |this, res, cx| {
             this.wt.busy = "";
             this.wt.confirm = false;
             match res {
@@ -108,7 +108,7 @@ impl Shell {
         }
         self.wt.busy = "remove";
         cx.notify();
-        self.call(
+        self.call_for(&sid.clone(),
             cx,
             move |c| {
                 c.close_session(&id)?;
