@@ -1,6 +1,6 @@
 // What floats over the frame: the search palette (which is also "View all
 // sessions"), a session's menu (right-click on a row, or the title in the top
-// bar), the chat header's overflow menu, session details, the "Needs you" list
+// bar), session details, the "Needs you" list
 // and the account and machine switcher. The share dialog and the small forms
 // live in share.rs and forms.rs; this file draws the layer they all sit on.
 //
@@ -13,7 +13,7 @@ use super::input::{InputEvent, TextInput};
 use super::sidebar::ico;
 use super::{Screen, Shell, forms, home, scrim_color, share, toast};
 use crate::api::chat::project_name;
-use crate::api::wire::{Command, HistoryEntry};
+use crate::api::wire::HistoryEntry;
 use crate::model::SessionState;
 use crate::theme;
 use gpui::{
@@ -24,7 +24,6 @@ use gpui::{
 pub enum Overlay {
     Palette(Palette),
     Menu(RowMenu),
-    More { at: Point<Pixels>, arm_close: bool },
     Info { id: String, at: Point<Pixels> },
     Needs { at: Point<Pixels> },
     Account { at: Point<Pixels> },
@@ -229,7 +228,6 @@ impl Shell {
         let content = match o {
             Overlay::Palette(p) => dialog(self.render_palette(p, cx)),
             Overlay::Menu(m) => float(m.at, Anchor::TopLeft, self.render_row_menu(m, cx)),
-            Overlay::More { at, arm_close } => float(*at, Anchor::TopRight, self.render_more(*arm_close, cx)),
             Overlay::Info { id, at } => float(*at, Anchor::TopLeft, self.render_info(id, cx)),
             Overlay::Needs { at } => float(*at, Anchor::TopLeft, self.render_needs(cx)),
             Overlay::Account { at } => float(*at, Anchor::BottomLeft, self.render_account(cx)),
@@ -702,78 +700,6 @@ impl Shell {
                 p
             }
         }
-    }
-
-    // --- the chat header's actions ---
-
-    pub(super) fn open_more(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let w = f32::from(window.viewport_size().width);
-        self.set_overlay(Overlay::More { at: point(px(w - 14.), px(50.)), arm_close: false }, cx);
-    }
-
-    fn render_more(&self, arm_close: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(id) = self.open.as_ref().map(|o| o.id.clone()).or_else(|| self.fixture_rows.as_ref().and(self.selected.clone())) else {
-            return panel(240.).child(note("No session is open."));
-        };
-        let live = self.fixture_rows.is_some() || self.live.iter().any(|m| m.id == id);
-        let looping = self.open.as_ref().is_some_and(|o| o.chat.note().is_some());
-        let shared = self.shared.as_ref().is_some_and(|(s, on)| *s == id && *on);
-        let at = Shell::under_bar(self.sidebar_width() + 16.);
-        let mut p = panel(250.);
-        if !live {
-            return p.child(note("This session has ended. Reopen it from Recent to act on it."));
-        }
-        p = p
-            .child(item("x-share", if shared { "Shared \u{2014} manage the link" } else { "Share\u{2026}" }, None, false, false).on_click(
-                cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, w, cx| this.open_share(&id, w, cx)
-                }),
-            ))
-            .child(
-                item("x-add", "Add project\u{2026}", Some("Another codebase for this session".into()), false, false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_browse(forms::Purpose::AddProject, cx))),
-            );
-        p = if looping {
-            p.child(item("x-loop", "Stop the loop", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                this.send(Command::stop_loop());
-                this.close_overlay(w, cx);
-                toast::info(cx, "Stopping the loop", None);
-            })))
-        } else {
-            p.child(
-                item("x-loop", "Run in a loop\u{2026}", Some("Run this prompt in a loop".into()), false, false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_loop(w, cx))),
-            )
-        };
-        p.child(
-            item("x-sched", "Schedule\u{2026}", Some("Schedule a prompt for later".into()), false, false)
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_schedule(w, cx))),
-        )
-        .child(item("x-info", "Session details", Some("Folder, branch, account".into()), false, false).on_click(cx.listener({
-            let id = id.clone();
-            move |this, _: &ClickEvent, _, cx| this.set_overlay(Overlay::Info { id: id.clone(), at }, cx)
-        })))
-        .child(sep())
-        .child(
-            item(
-                "x-close",
-                if arm_close { "Click again to close" } else { "Close session" },
-                Some("Ends it; it stays in Recent".into()),
-                false,
-                arm_close,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                if let Some(Overlay::More { arm_close, .. }) = this.overlay.as_mut()
-                    && !*arm_close
-                {
-                    *arm_close = true;
-                    return cx.notify();
-                }
-                this.close_overlay(w, cx);
-                this.close_session(&id, cx);
-            })),
-        )
     }
 
     // --- session details ---

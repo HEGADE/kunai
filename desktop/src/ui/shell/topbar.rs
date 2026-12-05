@@ -1,7 +1,7 @@
 // The top bar (54px): the session's title with its project in grey and a
 // caret (the session's menu), and on the right its state ("Working 1:42"
-// behind a blue dot), Share and the header's other actions. On the other
-// screens it names the screen instead.
+// behind a blue dot) and the session's action icons (actions.rs). On the
+// other screens it names the screen instead.
 
 use super::sidebar::ico;
 use super::{Screen, Shell, lights_inset, no_drag, now_ms};
@@ -168,45 +168,7 @@ impl Shell {
             );
         }
         if session {
-            // Shared is a state, not just an action, so the button says so at
-            // rest: a link you forgot you made is the failure to avoid.
-            let id = self.open.as_ref().map(|o| o.id.clone()).or_else(|| self.selected.clone());
-            let shared = self.shared.as_ref().is_some_and(|(s, on)| Some(s) == id.as_ref() && *on);
-            right = right.child(
-                no_drag(div().id("share"))
-                    .h(px(32.))
-                    .px(px(12.))
-                    .rounded(px(9.))
-                    .bg(t.box_bg)
-                    .border_1()
-                    .border_color(if shared { t.ok } else { t.line_strong })
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::calm().canvas))
-                    .child(ico("export", 16., if shared { t.ok } else { t.text }))
-                    .child(if shared { "Shared" } else { "Share" })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if let Some(id) = id.clone() {
-                            this.open_share(&id, window, cx);
-                        }
-                    })),
-            );
-            right = right.child(
-                no_drag(div().id("more"))
-                    .size(px(32.))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::calm().sunk))
-                    .child(ico("dots-three", 18., t.text2))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_more(window, cx))),
-            );
+            right = right.children(self.render_actions(cx));
         }
 
         // With the sidebar closed the rail is narrower than the Mac's window

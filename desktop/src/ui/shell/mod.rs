@@ -8,6 +8,7 @@
 // conversation view and the composer are the conversation side's entities; the
 // shell feeds them view models and turns their events into commands.
 
+mod actions;
 mod forms;
 mod account;
 mod agenttrace;
@@ -185,6 +186,8 @@ pub struct Shell {
     resuming: Option<String>,
     /// Whether the open session is shared by link: (session id, shared).
     shared: Option<(String, bool)>,
+    /// The top bar's action icons: spread or not, Close armed or not.
+    acts: actions::Acts,
     /// The open session's worktree, when it works in one.
     wt: worktree::WtCard,
     /// The sidebar's snoozed shelf is open.
@@ -266,6 +269,7 @@ impl Shell {
             selected: None,
             resuming: None,
             shared: None,
+            acts: actions::Acts::default(),
             wt: worktree::WtCard::default(),
             snooze_open: false,
             window_active: true,
