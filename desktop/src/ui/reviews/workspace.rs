@@ -1595,8 +1595,14 @@ fn message(text: &str, t: &Theme) -> impl IntoElement {
     div().p(px(34.)).max_w(px(720.)).text_size(px(14.)).line_height(px(22.)).text_color(t.text2).child(text.to_string())
 }
 
+/// A finding's prose, rendered by the conversation's markdown. The selection
+/// handle is a throwaway: this text is read, not copied out of a span.
 fn prose(text: &str, scope: usize) -> AnyElement {
-    markdown::render(&markdown::parse(text), scope)
+    let sel: crate::ui::conversation::select::SelHandle = Default::default();
+    let image = |_: &str, alt: &str| div().child(alt.to_string()).into_any_element();
+    let copy = |_: gpui::ElementId, _: String| div().into_any_element();
+    let mcx = markdown::MdCx { scope, sel: &sel, image: &image, copy: &copy };
+    markdown::render(&markdown::parse(text), &mcx)
 }
 
 fn severity_color(s: &str, t: &Theme) -> Rgba {

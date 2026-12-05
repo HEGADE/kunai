@@ -312,11 +312,6 @@ impl Client {
     pub fn reopen_review(&self, id: &str) -> Result<String> {
         self.post_json::<Reopened>(&format!("/api/sessions/{id}/review/reopen"), None).map(|r| r.id)
     }
-
-    /// Ends the review's session (the draft stays on disk).
-    pub fn close_session(&self, id: &str) -> Result<()> {
-        self.delete(&format!("/api/sessions/{id}"))
-    }
 }
 
 #[cfg(test)]

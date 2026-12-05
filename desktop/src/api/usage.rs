@@ -7,7 +7,7 @@
 // screen slices it, so switching between 7, 30 and 90 days costs no round trip.
 
 use super::rest::Client;
-use super::wire::{Stats, Usage};
+use super::wire::Stats;
 use anyhow::Result;
 use serde::Deserialize;
 
@@ -68,13 +68,10 @@ impl Client {
         self.get_json("/api/usage/stats")
     }
 
-    pub fn machines(&self) -> Result<Vec<Machine>> {
+    /// The fleet the report is summed over (the shell's `machines` reads the
+    /// same route into its own narrower shape).
+    pub fn fleet(&self) -> Result<Vec<Machine>> {
         self.get_json("/api/machines")
-    }
-
-    /// One account's quota windows; "" is the machine's default account.
-    pub fn usage_for(&self, cli: &str) -> Result<Usage> {
-        if cli.is_empty() { self.get_json("/api/usage") } else { self.get_json(&format!("/api/usage?cli={}", encode(cli))) }
     }
 
     /// The account names, sent only when a machine has a real choice.

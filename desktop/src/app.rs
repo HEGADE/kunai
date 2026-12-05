@@ -6,7 +6,7 @@ use crate::ui::shell::{Options, Shell};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
 
-actions!(kunai, [ToggleSidebar, NewSession, Search, Quit]);
+actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss]);
 
 /// The server's plain-HTTP loopback listener: every install serves one.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8443";
@@ -108,6 +108,9 @@ pub fn run() {
             KeyBinding::new(keys[1], NewSession, None),
             KeyBinding::new(keys[2], Search, None),
             KeyBinding::new(keys[3], Quit, None),
+            // Escape closes whatever menu or dialog is open; a text field that
+            // is focused answers it first.
+            KeyBinding::new("escape", Dismiss, Some("Shell")),
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);

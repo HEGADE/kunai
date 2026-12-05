@@ -189,7 +189,7 @@ impl UsageView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self._load = Some(cx.spawn(async move |this, cx| {
-            let machines = cx.background_spawn(async move { client.machines() }).await;
+            let machines = cx.background_spawn(async move { client.fleet() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.machines = machines.unwrap_or_default();
                 this.load(false, cx);

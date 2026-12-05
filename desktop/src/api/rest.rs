@@ -1,7 +1,9 @@
 // The REST half of the server client. Blocking (ureq): every call is made off
 // the UI thread, from a background thread or GPUI's background executor.
 
-use super::wire::{CreateSession, HistoryEntry, Meta, Stats, Usage};
+use super::wire::{
+    Attachment, Checkpoint, CreateSession, HistoryEntry, Meta, OlderTurns, RevertPreview, RevertResult, Stats, Usage,
+};
 use anyhow::{Context as _, Result};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -120,16 +122,118 @@ impl Client {
         let text = if text.trim().is_empty() { "null" } else { text.as_str() };
         serde_json::from_str(text).with_context(|| format!("decode {url}"))
     }
+
+    /// GET /api/sessions/{id}/history?before=N: the turns just older than a
+    /// transcript offset, and the next older offset (0 at the start).
+    pub fn older_turns(&self, id: &str, before: i64) -> Result<OlderTurns> {
+        self.get(&format!("/api/sessions/{id}/history?before={before}"))
+    }
+
+    /// GET /api/sessions/{id}/checkpoints: the turns that can be reverted.
+    pub fn checkpoints(&self, id: &str) -> Result<Vec<Checkpoint>> {
+        self.get(&format!("/api/sessions/{id}/checkpoints"))
+    }
+
+    /// GET /api/sessions/{id}/revert?seq=N: what reverting would change.
+    pub fn revert_preview(&self, id: &str, seq: u64) -> Result<RevertPreview, String> {
+        let url = format!("{}/api/sessions/{id}/revert?seq={seq}", self.base);
+        let res = self.agent.get(&url).config().http_status_as_error(false).build().call();
+        answer(res)
+    }
+
+    /// POST /api/sessions/{id}/revert: restore the repository to before turn
+    /// `seq`, or, with `undo`, to the safety ref a revert handed back.
+    pub fn revert(&self, id: &str, seq: u64, undo: Option<&str>) -> Result<RevertResult, String> {
+        let url = format!("{}/api/sessions/{id}/revert", self.base);
+        let body = match undo {
+            Some(r) => serde_json::json!({ "ref": r }),
+            None => serde_json::json!({ "seq": seq }),
+        };
+        let res = self.agent.post(&url).config().http_status_as_error(false).build().send_json(body);
+        answer(res)
+    }
+
+    /// POST /api/upload (multipart, field `file`). An image the model cannot
+    /// read is refused here with a sentence naming why, which is returned as
+    /// the error so it can be shown.
+    pub fn upload(&self, name: &str, media_type: &str, bytes: &[u8]) -> Result<Attachment, String> {
+        let url = format!("{}/api/upload", self.base);
+        let boundary = format!("kunai-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        let safe = name.replace(['"', '\r', '\n'], "_");
+        let mut body = Vec::with_capacity(bytes.len() + 256);
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: {media_type}\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let res = self
+            .agent
+            .post(&url)
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .send(&body[..]);
+        answer(res)
+    }
+
+    /// GET /api/sessions/{id}/file?path=: an image the agent made or read,
+    /// confined by the server to the session's folders.
+    pub fn session_file(&self, id: &str, path: &str) -> Result<Vec<u8>, String> {
+        let url = format!("{}/api/sessions/{id}/file?path={}", self.base, query_escape(path));
+        let mut res = self
+            .agent
+            .get(&url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(error_text(res.status().as_u16(), res.body_mut().read_to_string().unwrap_or_default()));
+        }
+        res.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())
+    }
 }
 
 /// The sentence a failed request reports: the server's `error` field when it
 /// sent one, else the status.
 pub fn refusal(status: u16, body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
+    error_text(status, body.to_string())
+}
+
+
+/// A JSON answer, or the server's own sentence for why not.
+fn answer<T: DeserializeOwned>(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<T, String> {
+    let mut res = res.map_err(|e| format!("could not reach kunai: {e}"))?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(error_text(status, text));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("unexpected answer: {e}"))
+}
+
+/// The `{"error": "..."}` the server writes, else the status.
+fn error_text(status: u16, body: String) -> String {
+    serde_json::from_str::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-        .filter(|s| !s.is_empty())
+        .filter(|e| !e.is_empty())
         .unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+/// Percent-encodes a query value (everything but unreserved characters).
+pub fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

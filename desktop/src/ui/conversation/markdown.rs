@@ -2,6 +2,7 @@
 // GPUI text runs. Parsing happens when a reply changes, never per frame: the
 // list re-renders visible rows on every frame a spinner turns.
 
+use super::select::{SelHandle, SelKey, Selectable};
 use crate::theme::{self, Theme};
 use gpui::{
     AnyElement, App, ElementId, Font, FontStyle, FontWeight, InteractiveText, IntoElement, ParentElement, SharedString,
@@ -25,6 +26,8 @@ pub enum MdBlock {
     List { start: Option<u64>, items: Vec<Vec<MdBlock>> },
     Table { head: Vec<Inline>, rows: Vec<Vec<Inline>> },
     Rule,
+    /// A picture: a path on the session's machine, or a URL.
+    Image { src: String, alt: String },
 }
 
 /// A run of styled text: the string plus spans covering it end to end.
@@ -106,6 +109,8 @@ struct Builder {
     link_start: Vec<(usize, String)>,
     code: Option<(Option<String>, String)>,
     table: Option<TableBuild>,
+    /// An image being read: its source and the alt text so far.
+    image: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -156,6 +161,10 @@ impl Builder {
     }
 
     fn text(&mut self, s: &str, code: bool) {
+        if let Some((_, alt)) = self.image.as_mut() {
+            alt.push_str(s);
+            return;
+        }
         if let Some((_, buf)) = self.code.as_mut() {
             buf.push_str(s);
             return;
@@ -176,6 +185,7 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
         link_start: Vec::new(),
         code: None,
         table: None,
+        image: None,
     };
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     for ev in Parser::new_ext(src, opts) {
@@ -221,6 +231,10 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
                 Tag::Link { dest_url, .. } => {
                     let at = b.inline_mut().text.len();
                     b.link_start.push((at, dest_url.to_string()));
+                }
+                Tag::Image { dest_url, .. } => {
+                    b.flush_inline();
+                    b.image = Some((dest_url.to_string(), String::new()));
                 }
                 Tag::Table(_) => {
                     b.flush_inline();
@@ -278,6 +292,11 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
                         if end > start {
                             inline.links.push((start..end, url));
                         }
+                    }
+                }
+                TagEnd::Image => {
+                    if let Some((src, alt)) = b.image.take() {
+                        b.stack.last_mut().unwrap().blocks().push(MdBlock::Image { src, alt });
                     }
                 }
                 TagEnd::TableHead => {
@@ -350,6 +369,19 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
 
 // Rendering.
 
+/// What a rendered reply needs from the view around it: the selection its
+/// text joins, how to draw a picture (the view loads and caches them), and a
+/// copy button (the view remembers which one just copied).
+pub struct MdCx<'a> {
+    /// The row this reply is in; keeps element ids and selection keys unique.
+    pub scope: usize,
+    pub sel: &'a SelHandle,
+    /// (src, alt) -> the picture, framed.
+    pub image: &'a dyn Fn(&str, &str) -> AnyElement,
+    /// (id, text) -> a button that copies the text.
+    pub copy: &'a dyn Fn(ElementId, String) -> AnyElement,
+}
+
 fn run(len: usize, font: Font, color: gpui::Hsla) -> TextRun {
     TextRun { len, font, color, background_color: None, underline: None, strikethrough: None }
 }
@@ -378,24 +410,38 @@ fn runs_for(inline: &Inline, family: &'static str, weight: FontWeight, t: &Theme
         .collect()
 }
 
-fn inline_element(id: ElementId, inline: &Inline, family: &'static str, weight: FontWeight, t: &Theme, color: gpui::Hsla) -> AnyElement {
-    let text = StyledText::new(SharedString::from(inline.text.clone())).with_runs(runs_for(inline, family, weight, t, color));
+/// Plain text that can be selected: a bubble, a code block, a tool's output.
+pub fn selectable_text(sel: &SelHandle, key: SelKey, text: impl Into<SharedString>, runs: Option<Vec<TextRun>>) -> AnyElement {
+    let text: SharedString = text.into();
+    let styled = match runs {
+        Some(r) => StyledText::new(text.clone()).with_runs(r),
+        None => StyledText::new(text.clone()),
+    };
+    let layout = styled.layout().clone();
+    Selectable::new(sel, key, text, layout, styled.into_any_element()).into_any_element()
+}
+
+fn inline_element(cx: &MdCx, n: usize, inline: &Inline, family: &'static str, weight: FontWeight, t: &Theme, color: gpui::Hsla) -> AnyElement {
+    let text: SharedString = inline.text.clone().into();
+    let styled = StyledText::new(text.clone()).with_runs(runs_for(inline, family, weight, t, color));
+    let layout = styled.layout().clone();
+    let key = (cx.scope, n);
     if inline.links.is_empty() {
-        return text.into_any_element();
+        return Selectable::new(cx.sel, key, text, layout, styled.into_any_element()).into_any_element();
     }
     let ranges: Vec<Range<usize>> = inline.links.iter().map(|(r, _)| r.clone()).collect();
     let urls: Vec<String> = inline.links.iter().map(|(_, u)| u.clone()).collect();
-    InteractiveText::new(id, text)
-        .on_click(ranges, move |ix, _window: &mut Window, cx: &mut App| {
-            if let Some(url) = urls.get(ix) {
-                cx.open_url(url);
-            }
-        })
-        .into_any_element()
+    let id = ElementId::NamedInteger(SharedString::new_static("md"), (cx.scope * 10_000 + n) as u64);
+    let interactive = InteractiveText::new(id, styled).on_click(ranges, move |ix, _window: &mut Window, cx: &mut App| {
+        if let Some(url) = urls.get(ix) {
+            cx.open_url(url);
+        }
+    });
+    Selectable::new(cx.sel, key, text, layout, interactive.into_any_element()).into_any_element()
 }
 
-/// Renders a parsed reply. `scope` keeps element ids unique within the row.
-pub fn render(blocks: &[MdBlock], scope: usize) -> AnyElement {
+/// Renders a parsed reply.
+pub fn render(blocks: &[MdBlock], cx: &MdCx) -> AnyElement {
     let t = theme::calm();
     let mut n = 0usize;
     div()
@@ -406,19 +452,20 @@ pub fn render(blocks: &[MdBlock], scope: usize) -> AnyElement {
         .text_size(px(PROSE_SIZE))
         .line_height(px(PROSE_LINE))
         .text_color(t.text)
-        .children(blocks.iter().map(|b| render_block(b, &t, scope, &mut n, t.text.into())))
+        .children(blocks.iter().map(|b| render_block(b, &t, cx, &mut n, t.text.into())))
         .into_any_element()
 }
 
-fn next_id(scope: usize, n: &mut usize) -> ElementId {
+fn next(n: &mut usize) -> usize {
     *n += 1;
-    ElementId::NamedInteger(SharedString::new_static("md"), (scope * 10_000 + *n) as u64)
+    *n
 }
 
-fn render_block(b: &MdBlock, t: &Theme, scope: usize, n: &mut usize, color: gpui::Hsla) -> AnyElement {
+fn render_block(b: &MdBlock, t: &Theme, cx: &MdCx, n: &mut usize, color: gpui::Hsla) -> AnyElement {
     match b {
         MdBlock::Para(inline) => {
-            div().child(inline_element(next_id(scope, n), inline, theme::SERIF, FontWeight::NORMAL, t, color)).into_any_element()
+            let k = next(n);
+            div().child(inline_element(cx, k, inline, theme::SERIF, FontWeight::NORMAL, t, color)).into_any_element()
         }
         MdBlock::Heading(level, inline) => {
             let (size, line, top) = match level {
@@ -427,27 +474,51 @@ fn render_block(b: &MdBlock, t: &Theme, scope: usize, n: &mut usize, color: gpui
                 3 => (19., 27., 2.),
                 _ => (17., PROSE_LINE, 0.),
             };
+            let k = next(n);
             div()
                 .pt(px(top))
                 .text_size(px(size))
                 .line_height(px(line))
-                .child(inline_element(next_id(scope, n), inline, theme::SERIF, FontWeight::MEDIUM, t, color))
+                .child(inline_element(cx, k, inline, theme::SERIF, FontWeight::MEDIUM, t, color))
                 .into_any_element()
         }
-        MdBlock::Code { text, .. } => div()
-            .id(next_id(scope, n))
-            .w_full()
-            .overflow_x_scroll()
-            .bg(t.sunk)
-            .rounded(px(10.))
-            .px(px(14.))
-            .py(px(11.))
-            .font_family(theme::MONO)
-            .text_size(px(13.))
-            .line_height(px(21.))
-            .text_color(t.text)
-            .child(div().whitespace_nowrap().child(SharedString::from(text.clone())))
-            .into_any_element(),
+        MdBlock::Code { lang, text } => {
+            let k = next(n);
+            let id = ElementId::NamedInteger(SharedString::new_static("md-code"), (cx.scope * 10_000 + k) as u64);
+            let copy_id = ElementId::NamedInteger(SharedString::new_static("md-copy"), (cx.scope * 10_000 + k) as u64);
+            div()
+                .relative()
+                .w_full()
+                .bg(t.sunk)
+                .rounded(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(30.))
+                        .pl(px(14.))
+                        .pr(px(4.))
+                        .font_family(theme::SANS)
+                        .text_size(px(12.))
+                        .text_color(t.text3)
+                        .child(div().flex_1().child(SharedString::from(lang.clone().unwrap_or_default())))
+                        .child((cx.copy)(copy_id, text.clone())),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .w_full()
+                        .overflow_x_scroll()
+                        .px(px(14.))
+                        .pb(px(11.))
+                        .font_family(theme::MONO)
+                        .text_size(px(13.))
+                        .line_height(px(21.))
+                        .text_color(t.text)
+                        .child(div().whitespace_nowrap().child(selectable_text(cx.sel, (cx.scope, k), text.clone(), None))),
+                )
+                .into_any_element()
+        }
         MdBlock::Quote(blocks) => {
             let quoted: gpui::Hsla = t.text2.into();
             div()
@@ -458,7 +529,7 @@ fn render_block(b: &MdBlock, t: &Theme, scope: usize, n: &mut usize, color: gpui
                 .border_color(t.line_strong)
                 .pl(px(14.))
                 .text_color(t.text2)
-                .children(blocks.iter().map(|b| render_block(b, t, scope, n, quoted)))
+                .children(blocks.iter().map(|b| render_block(b, t, cx, n, quoted)))
                 .into_any_element()
         }
         MdBlock::List { start, items } => div()
@@ -480,25 +551,22 @@ fn render_block(b: &MdBlock, t: &Theme, scope: usize, n: &mut usize, color: gpui
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .children(item.iter().map(|b| render_block(b, t, scope, n, color))),
+                            .children(item.iter().map(|b| render_block(b, t, cx, n, color))),
                     )
             }))
             .into_any_element(),
         MdBlock::Table { head, rows } => {
             let cell = |inline: &Inline, bold: bool, n: &mut usize| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .child(inline_element(
-                        next_id(scope, n),
-                        inline,
-                        theme::SANS,
-                        if bold { FontWeight::MEDIUM } else { FontWeight::NORMAL },
-                        t,
-                        color,
-                    ))
+                let k = next(n);
+                div().flex_1().min_w_0().px(px(10.)).py(px(6.)).child(inline_element(
+                    cx,
+                    k,
+                    inline,
+                    theme::SANS,
+                    if bold { FontWeight::MEDIUM } else { FontWeight::NORMAL },
+                    t,
+                    color,
+                ))
             };
             let mut table = div()
                 .flex()
@@ -521,6 +589,7 @@ fn render_block(b: &MdBlock, t: &Theme, scope: usize, n: &mut usize, color: gpui
             table.into_any_element()
         }
         MdBlock::Rule => div().h(px(1.)).my(px(6.)).bg(t.line).into_any_element(),
+        MdBlock::Image { src, alt } => (cx.image)(src, alt),
     }
 }
 

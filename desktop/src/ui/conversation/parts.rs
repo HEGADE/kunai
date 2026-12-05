@@ -2,9 +2,11 @@
 // avatar, step rows, the file card, the live line, the agents card. Sizes and
 // colours are the mockup's (conv.css, comp-final.css).
 
+use super::markdown::selectable_text;
+use super::select::SelHandle;
 use super::spinner::Spinner;
 use crate::assets::icon;
-use crate::model::{AgentRun, DiffKind, FileDiff, Step, StepKind, UserMessage};
+use crate::model::{AgentRun, Divider, FileChip, FileDiff, LiveActivity, Step, StepKind, UserMessage};
 use crate::theme::{self, Theme};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, rgb, svg};
 
@@ -32,41 +34,170 @@ pub fn clock(ms: u64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-pub fn user_bubble(msg: &UserMessage, t: &Theme) -> AnyElement {
+pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .items_end()
         .gap(px(6.))
+        .when(!msg.attachments.is_empty(), |d| {
+            d.child(div().flex().flex_wrap().justify_end().gap(px(6.)).children(msg.attachments.iter().map(|a| file_chip(a, t))))
+        })
+        .when(!msg.text.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .max_w(px(560.))
+                    .bg(t.me_bg)
+                    .rounded(px(16.))
+                    .px(px(16.))
+                    .py(px(11.))
+                    .text_size(px(15.))
+                    .line_height(px(24.))
+                    .child(selectable_text(sel, (row, 0), msg.text.clone(), None)),
+            )
+        })
+        .into_any_element()
+}
+
+/// What rode along with a message (the web's FileChips): metadata only, the
+/// bytes went to the model and are never served back.
+pub fn file_chip(f: &FileChip, t: &Theme) -> AnyElement {
+    let kind = f.kind();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .pl(px(8.))
+        .pr(px(9.))
+        .max_w(px(280.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(t.line)
+        .bg(t.box_bg)
+        .text_size(px(12.5))
+        .text_color(t.text2)
+        .child(ic(if f.is_image() { "image" } else { "file" }, 14., t.text3))
         .child(
             div()
-                .max_w(px(560.))
-                .bg(t.me_bg)
-                .rounded(px(16.))
-                .px(px(16.))
-                .py(px(11.))
-                .text_size(px(15.))
-                .line_height(px(24.))
-                .child(SharedString::from(msg.text.clone())),
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(theme::MONO)
+                .child(SharedString::from(f.name.clone())),
         )
-        .when(!msg.attachments.is_empty(), |d| {
-            d.child(div().flex().flex_wrap().justify_end().gap(px(6.)).children(msg.attachments.iter().map(|a| {
+        .when(!kind.is_empty(), |d| {
+            d.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(26.))
-                    .px(px(9.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(t.line)
-                    .text_size(px(12.5))
-                    .font_family(theme::MONO)
-                    .text_color(t.text2)
-                    .child(ic("paperclip", 14., t.text3))
-                    .child(SharedString::from(a.clone()))
-            })))
+                    .flex_none()
+                    .px(px(5.))
+                    .rounded(px(4.))
+                    .bg(t.sunk)
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text3)
+                    .child(kind),
+            )
         })
+        .into_any_element()
+}
+
+/// A boundary between turns: a hairline with a label in the middle (a
+/// compaction, a loop's lap).
+pub fn rule(label: SharedString, detail: Option<SharedString>, t: &Theme) -> AnyElement {
+    let line = || div().flex_1().h(px(1.)).bg(t.line);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .py(px(4.))
+        .child(line())
+        .child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .font_family(theme::MONO)
+                .text_size(px(11.5))
+                .text_color(t.text3)
+                .child(label)
+                .when_some(detail, |d, n| d.child(div().text_color(t.text2).child(n))),
+        )
+        .child(line())
+        .into_any_element()
+}
+
+/// A divider as the web draws it: CompactDivider, LoopCard, ProjectCard.
+pub fn divider(d: &Divider, t: &Theme) -> AnyElement {
+    match d {
+        Divider::Compact { pre, post, auto } => {
+            let label = if *auto { "Auto-compacted" } else { "Compacted" };
+            let shrank = *pre > 0 && *post > 0 && post < pre;
+            let nums = shrank.then(|| {
+                SharedString::from(format!("{} \u{2192} {}", crate::api::chat::format_context(*pre), crate::api::chat::format_context(*post)))
+            });
+            rule(label.into(), nums, t)
+        }
+        Divider::LoopLap(n) => rule(format!("#{n}").into(), None, t),
+        Divider::LoopStarted { prompt, facts } => card(
+            "Loop started",
+            None,
+            vec![
+                div().text_size(px(14.)).line_height(px(21.)).text_color(t.text).child(SharedString::from(prompt.clone())).into_any_element(),
+                div().font_family(theme::MONO).text_size(px(12.)).text_color(t.text2).child(SharedString::from(facts.clone())).into_any_element(),
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(t.text3)
+                    .child("Claude re-reads the task each time a turn ends, and accepts its own file edits until the loop stops. It keeps running if you close the app.")
+                    .into_any_element(),
+            ],
+            t,
+        ),
+        Divider::LoopEnded { title, ran, reason } => card(
+            title,
+            Some(ran.clone()),
+            if reason.is_empty() {
+                vec![]
+            } else {
+                vec![div().text_size(px(13.)).text_color(t.text2).child(SharedString::from(format!("{reason}."))).into_any_element()]
+            },
+            t,
+        ),
+        Divider::Project { name, path } => card(
+            "Project added",
+            None,
+            vec![
+                div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(SharedString::from(name.clone())).into_any_element(),
+                div().font_family(theme::MONO).text_size(px(12.)).text_color(t.text3).child(SharedString::from(path.clone())).into_any_element(),
+            ],
+            t,
+        ),
+    }
+}
+
+fn card(eyebrow: &str, right: Option<String>, body: Vec<AnyElement>, t: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(14.))
+        .py(px(11.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(t.line)
+        .bg(t.box_bg)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text3)
+                .child(div().flex_1().child(SharedString::from(eyebrow.to_string())))
+                .when_some(right, |d, r| d.child(div().font_family(theme::MONO).font_weight(FontWeight::NORMAL).child(SharedString::from(r)))),
+        )
+        .children(body)
         .into_any_element()
 }
 
@@ -121,7 +252,7 @@ pub fn icon_stack(steps: &[Step], t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-pub fn step_row(s: &Step, t: &Theme) -> AnyElement {
+pub fn step_row(s: &Step, open: bool, t: &Theme) -> gpui::Div {
     let green = s.ok == Some(true);
     let red = s.ok == Some(false);
     div()
@@ -161,7 +292,7 @@ pub fn step_row(s: &Step, t: &Theme) -> AnyElement {
                     .child(SharedString::from(note)),
             )
         })
-        .into_any_element()
+        .child(ic(if open { "caret-down" } else { "caret-right" }, 13., t.text3))
 }
 
 pub fn file_header(diff: &FileDiff, t: &Theme) -> gpui::Div {
@@ -201,40 +332,9 @@ pub fn file_header(diff: &FileDiff, t: &Theme) -> gpui::Div {
         )
 }
 
-pub fn diff_body(diff: &FileDiff, t: &Theme) -> AnyElement {
-    div()
-        .py(px(6.))
-        .font_family(theme::MONO)
-        .text_size(px(12.5))
-        .line_height(px(22.5))
-        .children(diff.lines.iter().map(|l| {
-            let (bg, fg, mark) = match l.kind {
-                DiffKind::Removed => (Some(rgb(DEL_BG)), rgb(DEL_T), "\u{2212}"),
-                DiffKind::Added => (Some(rgb(OK_BG)), rgb(OK_T), "+"),
-                DiffKind::Context => (None, t.text, " "),
-            };
-            div()
-                .flex()
-                .when_some(bg, |d, bg| d.bg(bg))
-                .text_color(fg)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(46.))
-                        .pr(px(12.))
-                        .flex()
-                        .justify_end()
-                        .text_color(t.text3)
-                        .opacity(0.7)
-                        .child(l.number.map(|n| n.to_string()).unwrap_or_default()),
-                )
-                .child(div().flex_none().w(px(14.)).child(mark))
-                .child(div().flex_1().whitespace_nowrap().child(SharedString::from(l.text.replace('\t', "    "))))
-        }))
-        .into_any_element()
-}
-
-pub fn live_line(label: &str, elapsed_ms: u64, t: &Theme) -> AnyElement {
+/// The line under the reply while a turn runs: the call happening now (or
+/// just answered, with a tick), how many came before, and the turn's clock.
+pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -242,8 +342,20 @@ pub fn live_line(label: &str, elapsed_ms: u64, t: &Theme) -> AnyElement {
         .text_size(px(14.))
         .text_color(t.text2)
         .child(Spinner::new("live-spin", t.run_soft, t.run))
-        .child(SharedString::from(label.to_string()))
-        .child(div().text_size(px(13.)).text_color(t.text3).child(clock(elapsed_ms)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(live.settled, |d| d.text_color(t.text3))
+                .child(SharedString::from(live.label.clone())),
+        )
+        .when(live.settled, |d| d.child(ic("check", 13., t.text3)))
+        .when(live.done > 0, |d| {
+            d.child(div().flex_none().font_family(theme::MONO).text_size(px(12.)).text_color(t.text3).child(format!("{} done", live.done)))
+        })
+        .child(div().flex_none().text_size(px(13.)).text_color(t.text3).child(clock(elapsed_ms)))
         .into_any_element()
 }
 
