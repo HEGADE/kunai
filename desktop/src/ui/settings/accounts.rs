@@ -1,28 +1,36 @@
-// Accounts: the Claude subscriptions this machine runs sessions on, and adding
-// one with no terminal (internal/server/accountlogin.go).
+// Accounts: the Claude subscriptions this machine runs sessions on, which one
+// a new session starts on, and what happens at a usage limit. Adding one, and
+// signing an existing one in again, need no terminal
+// (internal/server/accountlogin.go): name it, sign in in the browser, and
+// either the browser on this machine finishes it on its own (the status is
+// polled) or the code it gives back is pasted. The flow's rows are
+// accounts/flow.rs.
 //
-// The flow is the web's: name the account, open the sign-in link (in the
-// browser, or send it to whoever owns the account; it opens Claude, not
-// kunai), paste the code back. A newer CLI can finish on its own when the
-// browser is on this machine, so while the paste box is up the status is
-// polled and the flow closes hands-free when it says done.
-//
-// Below the list sits the one account setting that is not a credential:
-// moving a session to another account when one hits its limit.
+// A row says only what is true of it now (signed in or out) and offers the
+// one thing most likely wanted (Sign in when it is signed out). Everything
+// else an account can do (sign in again, remove) is on the row's own menu,
+// opened by clicking the row.
 
-use super::widgets::{self, Dot, Weight, button, dot, row};
+mod flow;
+
+use super::look::look;
+use super::rows::{self, Dot, Item};
 use super::{SettingsView, fail};
 use crate::api::settings::{AccountInfo, Api, LoginStart, LoginStatus, req};
-use crate::theme;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
+use crate::ui::brand::{self, Brand};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Step {
     #[default]
     Idle,
+    /// Naming a new account.
     Name,
-    Reauth,
+    /// Asking the server for a sign-in link.
+    Starting,
+    /// The link is open in the browser; waiting for it, or for a pasted code.
     Link,
+    /// A pasted code is being exchanged.
     Saving,
 }
 
@@ -39,22 +47,30 @@ pub struct State {
     rows: Vec<Row>,
     loaded: bool,
     error: Option<String>,
-    step: Step,
+    pub(super) step: Step,
     name: String,
     login_id: String,
     url: String,
     /// The machine the login was started on, so a cancel or a finish goes
     /// there even if another machine has been picked since.
     login_api: Option<Api>,
-    busy: bool,
     flow_error: Option<String>,
+    /// Signing an existing account in again, rather than adding one.
     reauth: bool,
-    success: Option<String>,
     copied: bool,
     failover_busy: bool,
+    default_busy: bool,
     /// Bumped on every reset, so an answer to an abandoned flow is dropped.
     epoch: u64,
     polling: bool,
+}
+
+/// The order a list of profiles takes when `name` becomes the one new
+/// sessions start on: it moves to the front, the rest keep their order.
+pub fn with_default_first(list: Vec<serde_json::Value>, name: &str) -> Vec<serde_json::Value> {
+    let (mut first, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|p| p.get("name").and_then(|n| n.as_str()) == Some(name));
+    first.extend(rest);
+    first
 }
 
 impl SettingsView {
@@ -99,7 +115,6 @@ impl SettingsView {
         a.login_id.clear();
         a.url.clear();
         a.login_api = None;
-        a.busy = false;
         a.flow_error = None;
         a.reauth = false;
         a.copied = false;
@@ -107,16 +122,21 @@ impl SettingsView {
         Self::set_text(&self.inputs.account_code, "", cx);
     }
 
+    fn start_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_flows(cx);
+        self.acc.step = Step::Name;
+        Self::focus(&self.inputs.account_name, window, cx);
+        cx.notify();
+    }
+
     fn sign_in_again(&mut self, name: String, cx: &mut Context<Self>) {
-        self.reset_account_flow(cx);
-        self.acc.success = None;
+        self.close_flows(cx);
         self.acc.name = name;
         self.acc.reauth = true;
-        self.acc.step = Step::Reauth;
         self.begin_link(cx);
     }
 
-    /// Step 1 -> 2 for a new account (Enter in the name field lands here).
+    /// The name is given (Enter in the field, or Sign in).
     pub(super) fn begin_account_link(&mut self, cx: &mut Context<Self>) {
         if self.acc.step != Step::Name {
             return;
@@ -126,14 +146,13 @@ impl SettingsView {
     }
 
     fn begin_link(&mut self, cx: &mut Context<Self>) {
-        if self.acc.name.is_empty() || self.acc.busy {
+        if self.acc.name.is_empty() || self.acc.step == Step::Starting {
             return;
         }
         let Some(m) = self.sel() else { return };
         let api = m.api.clone();
-        self.acc.busy = true;
+        self.acc.step = Step::Starting;
         self.acc.flow_error = None;
-        self.acc.success = None;
         let epoch = self.acc.epoch;
         let (name, reauth) = (self.acc.name.clone(), self.acc.reauth);
         let worker = api.clone();
@@ -145,26 +164,37 @@ impl SettingsView {
                 }
                 return;
             }
-            this.acc.busy = false;
             match res {
                 Ok(s) => {
+                    // The page opens at once: the next thing to do is in the
+                    // browser, and the row under the account says so.
+                    if !s.url.is_empty() {
+                        cx.open_url(&s.url);
+                    }
                     this.acc.login_id = s.login_id;
                     this.acc.url = s.url;
                     this.acc.login_api = Some(api);
                     this.acc.step = Step::Link;
                 }
-                Err(e) => this.acc.flow_error = Some(e.to_string()),
+                Err(e) => {
+                    this.acc.flow_error = Some(e.to_string());
+                    this.acc.step = if this.acc.reauth { Step::Idle } else { Step::Name };
+                    if this.acc.reauth {
+                        fail(cx, format!("Could not start signing {} in", this.acc.name), anyhow::anyhow!(this.acc.flow_error.take().unwrap_or_default()));
+                        this.acc.reauth = false;
+                        this.acc.name.clear();
+                    }
+                }
             }
         });
     }
 
     pub(super) fn finish_account_login(&mut self, cx: &mut Context<Self>) {
         let code = self.text(&self.inputs.account_code, cx).trim().to_string();
-        if self.acc.step != Step::Link || code.is_empty() || self.acc.busy {
+        if self.acc.step != Step::Link || code.is_empty() {
             return;
         }
         let Some(api) = self.acc.login_api.clone() else { return };
-        self.acc.busy = true;
         self.acc.flow_error = None;
         self.acc.step = Step::Saving;
         self.inputs.account_code.update(cx, |i, cx| i.set_disabled(true, cx));
@@ -180,29 +210,25 @@ impl SettingsView {
                 Err(e) => {
                     this.acc.flow_error = Some(e.to_string());
                     this.acc.step = Step::Link;
-                    this.acc.busy = false;
                 }
             }
         });
     }
 
-    /// The login finished (pasted, or the browser completed it on its own).
+    /// The login finished (pasted, or the browser completed it on its own):
+    /// the progress rows go and the account is an ordinary row.
     fn account_added(&mut self, cx: &mut Context<Self>) {
         self.acc.login_id.clear(); // registered on the server; nothing to cancel
         let name = self.acc.name.clone();
-        let msg = if self.acc.reauth {
-            format!("{name} is signed in again. Retry your message or account switch.")
-        } else {
-            format!("{name} was added.")
-        };
+        let title = if self.acc.reauth { format!("{name} is signed in again") } else { format!("{name} was added") };
         self.reset_account_flow(cx);
-        self.acc.success = Some(msg);
+        crate::ui::shell::toast::success(cx, title, None);
         self.load_accounts(cx);
         self.reload_stats(cx);
     }
 
-    /// While the paste box is up, a login the browser completed on this
-    /// machine is noticed and finished without a paste.
+    /// While the link is out, a login the browser completed on this machine
+    /// is noticed and finished without a paste.
     pub(super) fn poll_account_login(&mut self, cx: &mut Context<Self>) {
         if self.acc.step != Step::Link || self.acc.login_id.is_empty() || self.acc.polling {
             return;
@@ -231,210 +257,196 @@ impl SettingsView {
         });
     }
 
-    fn toggle_failover(&mut self, cx: &mut Context<Self>) {
-        if self.acc.failover_busy {
+    fn set_failover(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.acc.failover_busy || self.sel_stats().is_some_and(|s| s.failover == on) {
             return;
         }
-        let on = self.sel_stats().is_some_and(|s| s.failover);
         self.acc.failover_busy = true;
-        self.call(req::set_failover(!on), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
+        self.call(req::set_failover(on), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             this.acc.failover_busy = false;
             match res {
                 Ok(_) => this.reload_stats(cx),
-                Err(e) => fail(cx, "Could not change failover", e),
+                Err(e) => fail(cx, "Could not change what happens at the limit", e),
             }
         });
     }
 
-
-    fn start_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.acc.success = None;
-        self.acc.step = Step::Name;
-        self.inputs.account_name.update(cx, |i, cx| i.focus(window, cx));
-        cx.notify();
+    /// Makes `name` the account new sessions start on: the machine's profile
+    /// list is read whole and written back with it first.
+    fn set_default_account(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.acc.default_busy || self.acc.rows.iter().any(|r| r.default && r.name == name) {
+            return;
+        }
+        let Some(m) = self.sel() else { return };
+        let (api, id) = (m.api.clone(), m.info.id.clone());
+        self.acc.default_busy = true;
+        self.spawn(
+            cx,
+            move || {
+                let list: Vec<serde_json::Value> = api.fetch(&req::clis())?;
+                api.send(&req::set_clis(&with_default_first(list, &name)))
+            },
+            move |this, res, cx| {
+                this.acc.default_busy = false;
+                if this.sel_id() != id {
+                    return;
+                }
+                match res {
+                    Ok(_) => {
+                        this.load_accounts(cx);
+                        this.reload_stats(cx);
+                    }
+                    Err(e) => fail(cx, "Could not change where new sessions start", e),
+                }
+            },
+        );
     }
 
-    pub(super) fn render_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let a = &self.acc;
-        let idle = a.step == Step::Idle;
-        let mut out = div().flex().flex_col();
-        if let Some(s) = &a.success {
-            out = out.child(widgets::sub_text(s.clone()).text_color(t.ok).mb(px(6.)));
-        }
-        if let Some(e) = &a.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(6.)));
-        }
+    pub(super) fn render_accounts_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![self.render_accounts(window, cx)];
+        out.extend(self.render_behaviour(cx));
+        out.push(self.render_providers(window, cx));
+        out
+    }
 
-        let mut list = widgets::list();
+    fn render_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let l = look();
+        let a = &self.acc;
+        let mut group = rows::group();
         if a.rows.is_empty() && !a.loaded {
-            list = list.child(row(true).child(dot(Dot::Checking)).child(widgets::sub_text("Checking\u{2026}")));
+            group = group.child(rows::row(true).child(rows::quiet("Checking\u{2026}")));
+        } else if a.rows.is_empty() && a.step == Step::Idle {
+            group = group.child(rows::row(true).child(rows::quiet("No accounts yet")));
         }
-        for (i, r) in a.rows.iter().enumerate() {
-            let status = match r.ready {
-                None => Some("checking"),
-                Some(false) => Some("signed out"),
-                Some(true) => None,
-            };
-            let d = match r.ready {
-                None => Dot::Checking,
-                Some(true) => Dot::On,
-                Some(false) => Dot::Off,
-            };
-            let name = r.name.clone();
-            let mut el = row(i == 0)
-                .child(dot(d))
-                .child(widgets::label(r.name.clone(), status.map(SharedString::from)).when(r.ready == Some(false), |d| d.opacity(0.75)))
-                .child(button(
-                    SharedString::from(format!("reauth-{i}")),
-                    "Sign in again",
-                    Weight::Ghost,
-                    idle,
-                    cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)),
-                ));
-            // The last slot is the same width on every row (Remove, or Default
-            // where an account cannot be removed), so the actions line up.
-            let slot = div().w(px(72.)).flex_none().flex().justify_end();
-            el = el.child(if r.default {
-                slot.child(div().text_size(px(12.)).text_color(t.text3).child("Default"))
+        let signing = (a.step != Step::Idle && a.reauth).then(|| a.name.clone());
+        let rows_now = a.rows.clone();
+        for (i, r) in rows_now.iter().enumerate() {
+            let key = format!("account-{i}");
+            let mine = signing.as_deref() == Some(r.name.as_str());
+            let mut col = rows::col();
+            if mine {
+                col = col.child(rows::value("Signing in\u{2026}"));
             } else {
-                let name = r.name.clone();
-                slot.child(button(
-                    SharedString::from(format!("remove-account-{i}")),
-                    "Remove",
-                    Weight::Danger,
-                    idle,
-                    cx.listener(move |this, _, _, cx| this.remove_account(name.clone(), cx)),
-                ))
-            });
-            list = list.child(el);
-        }
-        out = out.child(list);
-        if idle {
-            if a.rows.is_empty() && a.loaded {
-                let add = button("add-account", "Add account", Weight::Solid, true, cx.listener(|this, _, window, cx| this.start_add_account(window, cx)));
-                out = out.child(widgets::empty("No accounts yet.", Some(add.into_any_element())));
-            } else if a.loaded || !a.rows.is_empty() {
-                out = out.child(widgets::add_button("add-account", "Add account", cx.listener(|this, _, window, cx| this.start_add_account(window, cx))));
+                match r.ready {
+                    None => col = col.child(rows::quiet("Checking\u{2026}")),
+                    Some(true) => col = col.children(rows::status(Dot::On, "Signed in")),
+                    Some(false) => {
+                        let name = r.name.clone();
+                        col = col.children(rows::status(Dot::Warn, "Signed out")).child(
+                            div().ml_auto().child(rows::link(SharedString::from(format!("signin-{i}")), "Sign in", cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)))),
+                        );
+                    }
+                }
             }
-        } else {
-            out = out.child(self.render_account_flow(window, cx));
+            let mut menu = vec![Item::new("again", "Sign in again")];
+            if !r.default {
+                menu.push(Item::new("remove", format!("Remove {}", r.name)).danger().sep());
+            }
+            let name = r.name.clone();
+            let row_menu = self.row_menu(&key, menu, cx, move |this, v, cx| match v.as_str() {
+                "again" => this.sign_in_again(name.clone(), cx),
+                "remove" => this.remove_account(name.clone(), cx),
+                _ => {}
+            });
+            let k = key.clone();
+            let el = rows::row(i == 0)
+                .id(SharedString::from(key))
+                .relative()
+                .cursor_pointer()
+                .hover(|s| s.bg(look().flow_bg))
+                .child(rows::icon_cell(div().when(r.ready != Some(true), |d| d.opacity(0.35)).child(brand::mark(Brand::Claude, 15.))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .child(rows::label(r.name.clone()).flex_initial().when(r.default, |d| d.font_weight(FontWeight::MEDIUM)))
+                        .when(r.default, |d| {
+                            d.child(div().flex_none().ml(px(8.)).px(px(6.)).py(px(1.)).rounded(px(4.)).bg(l.tag_bg).text_size(px(11.)).text_color(l.text2).child("Default"))
+                        }),
+                )
+                .child(col)
+                .children(row_menu)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx)));
+            group = group.child(el);
+            if mine {
+                group = group.child(self.account_wait_row(window, cx));
+            }
         }
-
-        // The failover switch: only meaningful with somewhere to move to.
-        if let Some(s) = self.sel_stats()
-            && s.clis.len() > 1
-        {
-            let on = s.failover;
-            out = out.child(
-                widgets::list().mt(px(14.)).border_t_1().border_color(t.line).child(
-                    row(true)
-                        .child(widgets::label(
-                            "Move to another account at the limit",
-                            Some("When one hits its 5-hour or weekly wall, carry on from the account with the most left, Claude or provider.".into()),
-                        ))
-                        .child(widgets::switch("failover", on, !self.acc.failover_busy, cx.listener(|this, _, _, cx| this.toggle_failover(cx)))),
-                ),
-            );
+        // A new account appears at once as an ordinary row with its status,
+        // the wait under it.
+        let a = &self.acc;
+        if !a.reauth && matches!(a.step, Step::Starting | Step::Link | Step::Saving) {
+            group = group
+                .child(
+                    rows::row(a.rows.is_empty())
+                        .child(rows::icon_cell(div().opacity(0.35).child(brand::mark(Brand::Claude, 15.))))
+                        .child(rows::label(a.name.clone()))
+                        .child(rows::col().child(rows::value("Signing in\u{2026}"))),
+                )
+                .child(self.account_wait_row(window, cx));
         }
-        out.into_any_element()
+        if self.acc.step == Step::Name {
+            group = group.child(self.account_name_row(window, cx));
+        }
+        let mut body = div().flex().flex_col().child(group);
+        if let Some(e) = self.acc.error.clone().or(self.acc.flow_error.clone()) {
+            body = body.child(rows::bad_note(e));
+        } else if self.acc.step == Step::Link {
+            body = body.child(rows::note("Safe to send: the link opens Claude, not kunai.", None));
+        }
+        let add = (self.acc.step == Step::Idle && (self.acc.loaded || !self.acc.rows.is_empty()))
+            .then(|| rows::add_action("add-account", "Add", cx.listener(|this, _, window, cx| this.start_add_account(window, cx))));
+        rows::section("Accounts", add, body).into_any_element()
     }
 
-    fn render_account_flow(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let a = &self.acc;
-        let mut flow = widgets::flow();
-        let cancel = |enabled: bool, cx: &mut Context<Self>| {
-            button("account-cancel", "Cancel", Weight::Ghost, enabled, cx.listener(|this, _, _, cx| {
-                this.reset_account_flow(cx);
-                cx.notify();
-            }))
-        };
-        match a.step {
-            Step::Name => {
-                let can = !a.busy && !self.text(&self.inputs.account_name, cx).trim().is_empty();
-                flow = flow
-                    .child(widgets::flow_head("New account", Some("Step 1 of 2")))
-                    .child(widgets::field_label("Name this account"))
-                    .child(div().max_w(px(360.)).child(self.inputs.account_name.clone()))
-                    .child(widgets::sub_text("A label only, so you can tell your accounts apart.").mt(px(6.)))
-                    .children(a.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(widgets::actions().child(button(
-                        "account-continue",
-                        if a.busy { "Preparing\u{2026}" } else { "Continue" },
-                        Weight::Solid,
-                        can,
-                        cx.listener(|this, _, _, cx| this.begin_account_link(cx)),
-                    ))
-                    .child(cancel(true, cx)));
-            }
-            Step::Reauth => {
-                flow = flow
-                    .child(widgets::flow_head(format!("Sign in again to {}", a.name), None))
-                    .child(widgets::lead(if a.busy {
-                        "Preparing the sign-in link\u{2026}".to_string()
-                    } else {
-                        "Sign in to reconnect this account. Your existing conversations stay with it.".to_string()
-                    }))
-                    .children(a.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(4.))))
-                    .child(
-                        widgets::actions()
-                            .when(!a.busy, |d| {
-                                d.child(button("account-retry", "Try again", Weight::Solid, true, cx.listener(|this, _, _, cx| this.begin_link(cx))))
-                            })
-                            .child(cancel(true, cx)),
-                    );
-            }
-            Step::Link | Step::Saving => {
-                let saving = a.step == Step::Saving;
-                let can = !saving && !self.text(&self.inputs.account_code, cx).trim().is_empty();
-                let url = a.url.clone();
-                let url2 = a.url.clone();
-                flow = flow
-                    .child(widgets::flow_head(
-                        format!("{} {}", if a.reauth { "Sign in again to" } else { "Sign in" }, a.name),
-                        (!a.reauth).then_some("Step 2 of 2"),
-                    ))
-                    .when(a.reauth, |d| {
-                        d.child(widgets::lead("Use the same Claude account to renew its login. Your account name and conversations will stay in place."))
-                    })
-                    .child(widgets::lead(format!(
-                        "Open the sign-in page, log in as the account you want {} to be, then paste the code it gives back.",
-                        a.name
-                    )))
-                    .child(widgets::sub_text(
-                        "The link opens Claude, not kunai, so it is safe to send to whoever owns the account: they sign in, and only the code comes back. Copy all of what the page gives back, including everything after the #. If it ends on a \"can't reach the site\" error instead, that is expected too: copy the whole address out of the browser bar.",
-                    ).max_w(px(600.)))
-                    .child(
-                        widgets::actions()
-                            .child(button("open-signin", "Open the sign-in page", Weight::Plain, !url.is_empty(), move |_, _, cx| cx.open_url(&url)))
-                            .child(button(
-                                "copy-signin",
-                                if a.copied { "Copied" } else { "Copy link" },
-                                Weight::Ghost,
-                                !url2.is_empty(),
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url2.clone()));
-                                    this.acc.copied = true;
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(div().mt(px(16.)).child(widgets::field_label("Paste the code")).child(self.inputs.account_code.clone()))
-                    .children(a.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(
-                        widgets::actions()
-                            .child(button(
-                                "account-finish",
-                                if saving { "Signing in\u{2026}" } else { "Finish" },
-                                Weight::Solid,
-                                can,
-                                cx.listener(|this, _, _, cx| this.finish_account_login(cx)),
-                            ))
-                            .child(cancel(!saving, cx)),
-                    );
-            }
-            Step::Idle => {}
+    /// Which account new sessions start on, and what happens at the limit.
+    /// Neither means anything with one account, so then there is no group.
+    fn render_behaviour(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let stats = self.sel_stats().cloned()?;
+        let accounts: Vec<String> = self.acc.rows.iter().map(|r| r.name.clone()).collect();
+        let several = accounts.len() > 1;
+        let anywhere = stats.clis.len() > 1;
+        if !several && !anywhere {
+            return None;
         }
-        flow
+        let mut group = rows::group();
+        let mut first = true;
+        if several {
+            let current = self.acc.rows.iter().find(|r| r.default).map(|r| r.name.clone()).unwrap_or_default();
+            let entries = accounts.iter().map(|a| Item::new(a.clone(), a.clone())).collect();
+            let busy = self.acc.default_busy;
+            let pick = self.dropdown("default-account", current.clone(), entries, &current, !busy, cx, |this, v, cx| this.set_default_account(v, cx));
+            group = group.child(rows::row(first).child(rows::label("New sessions start on")).child(rows::col().child(pick)));
+            first = false;
+        }
+        if anywhere {
+            let current = if stats.failover { "move" } else { "stay" };
+            let entries = vec![Item::new("stay", "Stay on it"), Item::new("move", "Move to another")];
+            let shown = if stats.failover { "Move to another" } else { "Stay on it" };
+            let busy = self.acc.failover_busy;
+            let pick = self.dropdown("failover", shown, entries, current, !busy, cx, |this, v, cx| this.set_failover(v == "move", cx));
+            group = group.child(rows::row(first).child(rows::label("At the limit")).child(rows::col().child(pick)));
+        }
+        Some(rows::section("Behaviour", None, group).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_new_default_moves_to_the_front_and_nothing_else_moves() {
+        let list = vec![json!({"name": "Claude", "bin": "claude"}), json!({"name": "work", "bin": "claude", "dir": "/w"}), json!({"name": "home", "bin": "claude"})];
+        let out = with_default_first(list.clone(), "home");
+        let names: Vec<&str> = out.iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["home", "Claude", "work"]);
+        // Fields this app does not know ride along untouched.
+        assert_eq!(out[2]["dir"], "/w");
+        // An unknown name changes nothing.
+        assert_eq!(with_default_first(list.clone(), "nobody"), list);
     }
 }

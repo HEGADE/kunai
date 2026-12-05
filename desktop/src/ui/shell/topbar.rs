@@ -66,7 +66,7 @@ impl Shell {
             // These screens open with a header of their own that names them
             // and holds their controls; saying it again up here read as the
             // page being titled twice.
-            Screen::Usage | Screen::Reviews | Screen::Settings => (String::new(), None, None),
+            Screen::Usage | Screen::Reviews => (String::new(), None, None),
             Screen::Session => self.heading(),
         };
 

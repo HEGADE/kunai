@@ -11,7 +11,7 @@
 
 use super::input::{InputEvent, TextInput};
 use super::sidebar::ico;
-use super::{Screen, Shell, forms, home, scrim_color, share, toast};
+use super::{Shell, forms, home, scrim_color, share, toast};
 use crate::api::chat::project_name;
 use crate::api::wire::HistoryEntry;
 use crate::model::SessionState;
@@ -804,10 +804,8 @@ impl Shell {
             add_account: std::rc::Rc::new(move |m, cx| {
                 let id = m.id.clone();
                 let _ = weak.update(cx, |this, cx| {
-                    this.show_screen(Screen::Settings, cx);
-                    if let Some(v) = this.settings_view.clone() {
-                        v.update(cx, |v, cx| v.open_accounts_for(&id, cx));
-                    }
+                    let v = this.open_settings(cx);
+                    v.update(cx, |v, cx| v.open_accounts_for(&id, cx));
                 });
             }),
         };

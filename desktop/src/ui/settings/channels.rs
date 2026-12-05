@@ -1,26 +1,47 @@
 // Channels: ways to reach this machine other than the app. Telegram today,
-// Slack listed as coming, so this is a list of channels rather than a Telegram
-// screen: a new one is another row, not another page.
+// Slack listed as coming, so the server's list of channels decides what is
+// shown and a new one is another group, not another screen.
 //
-// Closed, a row is a status line readable at a glance ("is it on, is anyone
-// waiting"); open, it is everything that channel needs. Pairing is by code:
-// somebody messages the bot, gets a code, and it appears here to approve. The
-// waiting list is polled so a code read out over the phone shows up on its own.
+// Pairing is by code: somebody messages the bot, gets a code, and it appears
+// under People to approve. The list is polled so a code read out over the
+// phone shows up on its own. Your files and command output stay here unless
+// the privacy switch says otherwise: a channel carries the conversation and
+// the buttons.
 
+use super::look::look;
+use super::rows::{self, Dot, Item, ico};
 use super::{SettingsView, fail};
-use super::widgets::{self, Dot, Weight, button, checkbox, dot};
-use crate::api::settings::{ChannelInfo, req, who};
-use crate::theme;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use crate::api::settings::{ChannelInfo, Req, req, who};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
 
 #[derive(Default)]
 pub struct State {
     pub channels: Vec<ChannelInfo>,
     loaded: bool,
     error: Option<String>,
-    open: Option<String>,
+    /// The channel whose token row is open.
+    pub(super) connecting: Option<String>,
     /// What is being worked on: a channel id, a pairing code or a person id.
     busy: Option<String>,
+}
+
+/// A round initial for a person, or "?" for somebody not yet let in.
+fn avatar(name: &str) -> impl IntoElement {
+    let l = look();
+    let ch = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    div()
+        .flex_none()
+        .size(px(22.))
+        .mr(px(8.))
+        .rounded_full()
+        .bg(l.button_off)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(l.text2)
+        .child(ch)
 }
 
 impl SettingsView {
@@ -28,16 +49,18 @@ impl SettingsView {
         self.call(req::channels(), cx, |this, res: anyhow::Result<Vec<ChannelInfo>>, _| {
             this.chan.loaded = true;
             match res {
-                Ok(l) => this.chan.channels = l,
+                Ok(l) => {
+                    this.chan.channels = l;
+                    this.chan.error = None;
+                }
                 Err(e) => this.chan.error = Some(e.to_string()),
             }
         });
     }
 
     /// Sends a change and takes the channel the server hands back.
-    fn channel_change(&mut self, r: crate::api::settings::Req, busy: String, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
+    fn channel_change(&mut self, r: Req, busy: String, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
         self.chan.busy = Some(busy);
-        self.chan.error = None;
         self.call(r, cx, move |this, res: anyhow::Result<ChannelInfo>, cx| {
             this.chan.busy = None;
             match res {
@@ -48,7 +71,7 @@ impl SettingsView {
                     after(this, cx);
                 }
                 Err(e) => {
-                    fail(cx, "Telegram did not take that", e);
+                    fail(cx, "The channel did not take that", e);
                     this.load_channels(cx);
                 }
             }
@@ -57,187 +80,187 @@ impl SettingsView {
 
     pub(super) fn connect_channel(&mut self, cx: &mut Context<Self>) {
         let token = self.text(&self.inputs.channel_token, cx).trim().to_string();
-        let Some(id) = self.chan.open.clone() else { return };
+        let Some(id) = self.chan.connecting.clone() else { return };
         if token.is_empty() || self.chan.busy.is_some() {
             return;
         }
-        self.channel_change(req::set_channel_token(&id, &token), id, cx, |this, cx| Self::set_text(&this.inputs.channel_token, "", cx));
+        self.channel_change(req::set_channel_token(&id, &token), id, cx, |this, cx| {
+            this.chan.connecting = None;
+            Self::set_text(&this.inputs.channel_token, "", cx);
+        });
     }
 
-    pub(super) fn render_channels(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let c = &self.chan;
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .child(widgets::lead("Your files and command output stay here. A channel carries the conversation and the buttons, nothing else."));
-        let waiting: usize = c.channels.iter().map(|c| c.waiting.len()).sum();
-        if waiting > 0 {
-            out = out.child(
-                widgets::warn_text(format!("{waiting} {} waiting to be let in.", if waiting == 1 { "person is" } else { "people are" })).mb(px(4.)),
-            );
+    fn start_connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_flows(cx);
+        self.chan.connecting = Some(id);
+        Self::focus(&self.inputs.channel_token, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_channels(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if !self.chan.loaded {
+            out.push(rows::section("Channels", None, rows::group().child(rows::row(true).child(rows::quiet("Checking\u{2026}")))).into_any_element());
+            return out;
         }
-        if let Some(e) = &c.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(4.)));
+        if let Some(e) = self.chan.error.clone()
+            && self.chan.channels.is_empty()
+        {
+            out.push(rows::section("Channels", None, rows::bad_note(e)).into_any_element());
+            return out;
         }
-        let mut list = widgets::list();
-        if !c.loaded {
-            list = list.child(widgets::row(true).child(dot(Dot::Checking)).child(widgets::sub_text("Checking\u{2026}")));
-        }
-        let channels = c.channels.clone();
-        for (i, ch) in channels.iter().enumerate() {
-            let open = self.chan.open.as_deref() == Some(&ch.id) && ch.available;
-            let sub = if !ch.available {
-                "soon".to_string()
-            } else if ch.connected {
-                format!("{} {}", ch.people.len(), if ch.people.len() == 1 { "person" } else { "people" })
-            } else {
-                "not connected".into()
-            };
-            let id = ch.id.clone();
-            let mut head = widgets::row(i == 0)
-                .id(SharedString::from(format!("channel-{}", ch.id)))
-                .child(dot(if ch.connected { Dot::On } else { Dot::Off }))
-                .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(ch.name.clone()))
-                .when(!ch.waiting.is_empty(), |d| {
-                    d.child(div().text_size(px(12.5)).text_color(theme::calm().ask).child(format!("{} waiting", ch.waiting.len())))
-                })
-                .child(widgets::mono_text(sub).text_color(t.text3));
+        for ch in self.chan.channels.clone() {
             if ch.available {
-                head = head
-                    .cursor_pointer()
-                    .child(widgets::ico(if open { "caret-up" } else { "caret-down" }, 14., t.text3))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.chan.open = if this.chan.open.as_deref() == Some(&id) { None } else { Some(id.clone()) };
+                out.push(self.render_channel(&ch, window, cx));
+                if ch.has_secret || !ch.people.is_empty() || !ch.waiting.is_empty() {
+                    out.push(self.render_people(&ch, cx));
+                }
+            } else {
+                let l = look();
+                let group = rows::group().child(
+                    rows::row(true)
+                        .child(rows::icon_cell(ico("chat-circle-text", 15., l.text2)))
+                        .child(rows::label(ch.name.clone()))
+                        .child(rows::col().child(rows::quiet("Coming soon"))),
+                );
+                out.push(rows::section(ch.name.clone(), None, group).into_any_element());
+            }
+        }
+        out
+    }
+
+    /// The bot, connecting it, and what it may send.
+    fn render_channel(&mut self, ch: &ChannelInfo, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let l = look();
+        let busy = self.chan.busy.clone();
+        let mine = busy.as_deref() == Some(ch.id.as_str());
+        let open = self.chan.connecting.as_deref() == Some(ch.id.as_str());
+        let status = if ch.connected {
+            rows::status(Dot::On, "On")
+        } else if ch.has_secret {
+            rows::status(Dot::Warn, "Starting")
+        } else {
+            rows::status(Dot::Off, "Off")
+        };
+        let id = ch.id.clone();
+        let action = if ch.has_secret {
+            let cid = ch.id.clone();
+            rows::danger_link("channel-disconnect", "Disconnect", cx.listener(move |this, _, _, cx| this.channel_change(req::set_channel_token(&cid, ""), cid.clone(), cx, |_, _| {})))
+                .into_any_element()
+        } else if open || mine {
+            rows::idle_link("channel-connect-link", "Connect").into_any_element()
+        } else {
+            rows::link("channel-connect-link", "Connect", cx.listener(move |this, _, window, cx| this.start_connect(id.clone(), window, cx))).into_any_element()
+        };
+        let mut group = rows::group().child(
+            rows::row(true)
+                .child(rows::icon_cell(ico("chat-circle-text", 15., l.text2)))
+                .child(rows::label("Bot"))
+                .child(rows::col().children(status).child(div().ml_auto().child(action))),
+        );
+        if open {
+            let can = !mine && !self.text(&self.inputs.channel_token, cx).trim().is_empty();
+            group = group.child(
+                rows::flow_row()
+                    .child(self.field(&self.inputs.channel_token, window, cx).flex_1().min_w_0())
+                    .child(rows::button("channel-connect", if mine { "Connecting\u{2026}" } else { "Connect" }, can, cx.listener(|this, _, _, cx| this.connect_channel(cx))))
+                    .child(rows::cancel("channel-cancel", cx.listener(|this, _, _, cx| {
+                        this.chan.connecting = None;
                         Self::set_text(&this.inputs.channel_token, "", cx);
                         cx.notify();
-                    }));
-            } else {
-                head = head.opacity(0.6);
-            }
-            list = list.child(head);
-            if open {
-                list = list.child(self.render_channel_body(ch, cx));
-            }
+                    }))),
+            );
         }
-        out.child(list).into_any_element()
+        // The privacy switch, stated as what it sends, because that is the
+        // decision being made.
+        let (cid, detail) = (ch.id.clone(), ch.detail);
+        group = group.child(
+            rows::row(false)
+                .child(rows::label("Send file contents and output"))
+                .child(rows::switch_col(rows::switch(
+                    "channel-detail",
+                    detail,
+                    busy.is_none() && ch.has_secret,
+                    cx.listener(move |this, _, _, cx| this.channel_change(req::set_channel_detail(&cid, !detail), cid.clone(), cx, |_, _| {})),
+                ))),
+        );
+        let note = if open {
+            let help = if ch.help.is_empty() { "Then message the bot: its pairing code appears under People.".to_string() } else { ch.help.clone() };
+            rows::note(help, None)
+        } else if detail {
+            rows::note("On: a chat sees file contents and command output.", None)
+        } else {
+            rows::note("Off: a chat sees what the agent did, never what files contain.", None)
+        };
+        rows::section(ch.name.clone(), None, div().flex().flex_col().child(group).child(note)).into_any_element()
     }
 
-    fn render_channel_body(&mut self, ch: &ChannelInfo, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
+    /// Who may use the channel, and who is waiting to be let in.
+    fn render_people(&mut self, ch: &ChannelInfo, cx: &mut Context<Self>) -> AnyElement {
+        let l = look();
         let busy = self.chan.busy.clone();
         let is_busy = |k: &str| busy.as_deref() == Some(k);
-        let mut body = widgets::flow().mt(px(0.)).mb(px(16.)).gap(px(12.));
-
+        let mut group = rows::group();
+        let mut first = true;
         // Anyone waiting comes first: it is the only thing here blocking a
         // person on the other end.
-        if !ch.waiting.is_empty() {
-            let mut asks = widgets::list();
-            for (i, r) in ch.waiting.iter().enumerate() {
-                let (cid, code) = (ch.id.clone(), r.code.clone());
-                let (cid2, code2) = (cid.clone(), code.clone());
-                asks = asks.child(
-                    widgets::row(i == 0)
-                        .child(div().font_family(theme::MONO).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(r.code.clone()))
-                        .child(widgets::label(who(&r.name, &r.username, ""), Some("wants access".into())))
-                        .child(button(
-                            SharedString::from(format!("deny-{code}")),
-                            "Deny",
-                            Weight::Ghost,
-                            !is_busy(&code),
-                            cx.listener(move |this, _, _, cx| {
-                                this.channel_change(req::answer_channel_request(&cid, &code, false), code.clone(), cx, |_, _| {})
-                            }),
-                        ))
-                        .child(button(
-                            SharedString::from(format!("approve-{code2}")),
-                            "Approve",
-                            Weight::Solid,
-                            !is_busy(&code2),
-                            cx.listener(move |this, _, _, cx| {
-                                this.channel_change(req::answer_channel_request(&cid2, &code2, true), code2.clone(), cx, |_, _| {})
-                            }),
-                        )),
-                );
-            }
-            body = body.child(asks);
-        }
-
-        if !ch.has_secret {
-            let can = !is_busy(&ch.id) && !self.text(&self.inputs.channel_token, cx).trim().is_empty();
-            body = body
-                .when(!ch.help.is_empty(), |d| d.child(widgets::sub_text(ch.help.clone())))
-                .child(
-                    div().flex().gap(px(8.)).items_center().child(div().flex_1().child(self.inputs.channel_token.clone())).child(button(
-                        "channel-connect",
-                        if is_busy(&ch.id) { "Saving\u{2026}" } else { "Connect" },
-                        Weight::Solid,
-                        can,
-                        cx.listener(|this, _, _, cx| this.connect_channel(cx)),
-                    )),
-                )
-                .child(widgets::sub_text("Then message the bot. It replies with a code, and it appears here for you to approve."));
-        } else {
-            if ch.people.is_empty() {
-                body = body.child(widgets::sub_text("Nobody can use it yet. Message the bot and approve the code it gives you."));
+        for r in &ch.waiting {
+            let key = format!("waiting-{}", r.code);
+            let (cid, code) = (ch.id.clone(), r.code.clone());
+            let (cid2, code2) = (cid.clone(), code.clone());
+            let approve = if is_busy(&code) {
+                rows::idle_link(SharedString::from(format!("approve-{code}")), "Approve").into_any_element()
             } else {
-                let mut people = widgets::list();
-                for (i, p) in ch.people.iter().enumerate() {
-                    let (cid, pid) = (ch.id.clone(), p.id.clone());
-                    people = people.child(
-                        widgets::row(i == 0)
-                            .min_h(px(44.))
-                            .py(px(8.))
-                            .child(div().flex_1().text_size(px(13.5)).child(who(&p.name, &p.username, &p.id)))
-                            .child(widgets::mono_text(p.id.clone()).text_color(t.text3))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("revoke-{}", p.id)))
-                                    .size(px(28.))
-                                    .rounded(px(7.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(!is_busy(&pid), |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().sunk)))
-                                    .child(widgets::ico("trash", 15., t.text3))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.chan.busy.is_none() {
-                                            this.channel_change(req::revoke_channel_person(&cid, &pid), pid.clone(), cx, |_, _| {})
-                                        }
-                                    })),
-                            ),
-                    );
-                }
-                body = body.child(people);
-            }
-            // The privacy switch, stated as what it sends rather than as a
-            // feature name, because that is the decision being made.
-            let (cid, detail) = (ch.id.clone(), ch.detail);
-            body = body.child(checkbox(
-                "channel-detail",
-                ch.detail,
-                busy.is_none(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child("Send file contents and command output"))
-                    .child(widgets::sub_text(format!(
-                        "Off by default. Leaving it off means {} sees which file was edited, never what is in it.",
-                        ch.name
-                    )))
-                    .into_any_element(),
-                cx.listener(move |this, _, _, cx| this.channel_change(req::set_channel_detail(&cid, !detail), cid.clone(), cx, |_, _| {})),
-            ));
-            let cid = ch.id.clone();
-            body = body.child(div().flex().ml(px(-12.)).child(button(
-                "channel-disconnect",
-                format!("Disconnect {}", ch.name),
-                Weight::Danger,
-                !is_busy(&ch.id),
-                cx.listener(move |this, _, _, cx| this.channel_change(req::set_channel_token(&cid, ""), cid.clone(), cx, |_, _| {})),
-            )));
+                rows::link(SharedString::from(format!("approve-{code}")), "Approve", cx.listener(move |this, _, _, cx| {
+                    this.channel_change(req::answer_channel_request(&cid, &code, true), code.clone(), cx, |_, _| {})
+                }))
+                .into_any_element()
+            };
+            let menu = self.row_menu(&key, vec![Item::new("approve", "Approve"), Item::new("deny", "Deny").danger().sep()], cx, move |this, v, cx| {
+                let yes = v == "approve";
+                this.channel_change(req::answer_channel_request(&cid2, &code2, yes), code2.clone(), cx, |_, _| {});
+            });
+            let k = key.clone();
+            group = group.child(
+                rows::row(first)
+                    .id(SharedString::from(key))
+                    .relative()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(look().flow_bg))
+                    .child(avatar(""))
+                    .child(div().flex_none().mr(px(8.)).font_family(crate::theme::MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(r.code.clone()))
+                    .child(rows::label(who(&r.name, &r.username, "")).text_color(l.text2))
+                    .child(rows::col().children(rows::status(Dot::Warn, "Waiting")).child(div().ml_auto().child(approve)))
+                    .children(menu)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx))),
+            );
+            first = false;
         }
-        body
+        for p in &ch.people {
+            let (cid, pid) = (ch.id.clone(), p.id.clone());
+            let name = who(&p.name, &p.username, &p.id);
+            let remove = if is_busy(&pid) {
+                rows::idle_link(SharedString::from(format!("revoke-{}", p.id)), "Remove").into_any_element()
+            } else {
+                rows::danger_link(SharedString::from(format!("revoke-{}", p.id)), "Remove", cx.listener(move |this, _, _, cx| {
+                    this.channel_change(req::revoke_channel_person(&cid, &pid), pid.clone(), cx, |_, _| {})
+                }))
+                .into_any_element()
+            };
+            group = group.child(
+                rows::row(first)
+                    .child(avatar(&name))
+                    .child(rows::label(name.clone()))
+                    .child(rows::col().children(rows::status(Dot::On, "Approved")).child(div().ml_auto().child(remove))),
+            );
+            first = false;
+        }
+        let mut body = div().flex().flex_col();
+        if first {
+            body = body.child(group.child(rows::row(true).child(rows::quiet("Nobody yet")))).child(rows::note("Message the bot and approve the code it gives you.", None));
+        } else {
+            body = body.child(group);
+        }
+        rows::section("People", None, body).into_any_element()
     }
 }

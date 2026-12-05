@@ -1,24 +1,23 @@
-// Network: who can reach this machine, and how they prove it. Two parts.
+// Network: who can reach this machine, and how they prove it. Two groups.
 //
 // The tailnet device (internal/tailnode): kunai joining your tailnet as a
-// device of its own. Everything is a button: Turn on starts it at once, Sign in
-// is the one link that joins it, Restart finishes the step that needs one and
-// says first how many sessions it closes, Turn off keeps the identity so
-// turning it back on is one click. It is followed while something is still
-// happening and left alone once settled.
+// device of its own, so a phone reaches it with no Tailscale app on this
+// machine. The switch starts it at once, Sign in is the one link that joins
+// it, Restart finishes the step that needs one and says first how many
+// sessions it closes, and turning it off keeps the identity so turning it
+// back on is one click. It is followed while something is still happening
+// and left alone once settled.
 //
-// The network PIN (internal/lanauth): another device on the same wifi can open
-// kunai once a PIN is set. The PIN is shown as it is typed, on purpose: this is
-// where it is chosen, at the machine, and a PIN mistyped behind dots is one you
-// cannot use from the tablet. Whether a PIN is too obvious is the server's
-// call; its sentence is shown as it is.
+// The network PIN (network/pin.rs): another device on the same Wi-Fi can open
+// kunai once a PIN is set.
 
-use super::{SettingsView, fail};
+mod pin;
+
 use super::clock;
-use super::widgets::{self, Dot, Weight, button, dot, row};
+use super::rows::{self, Dot};
+use super::{SettingsView, fail};
 use crate::api::settings::{LanDevice, LanPin, TailnetNode, req};
-use crate::theme;
-use gpui::{AnyElement, ClipboardItem, Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui::{AnyElement, ClipboardItem, Context, SharedString, Window, div, prelude::*};
 
 #[derive(Default)]
 pub struct State {
@@ -26,29 +25,15 @@ pub struct State {
     node_busy: bool,
     /// kunai is restarting: briefly unreachable, which is not a fault.
     restarting: bool,
-    copied: bool,
+    copied: Option<String>,
     polling: bool,
     pin: Option<LanPin>,
     devices: Vec<LanDevice>,
-    editing: bool,
+    pub(super) editing: bool,
     pin_busy: bool,
     pin_error: Option<String>,
     pin_saved: bool,
     arm_remove: bool,
-}
-
-/// The one live line under the PIN field: what is still missing, so Save is
-/// never a button pressed to find out.
-pub fn pin_rule(pin: &str, min: usize) -> (String, bool) {
-    if !pin.chars().all(|c| c.is_ascii_digit()) {
-        return ("Digits only.".into(), false);
-    }
-    let n = pin.chars().count();
-    if n < min {
-        let k = min - n;
-        return (format!("{k} more digit{}.", if k == 1 { "" } else { "s" }), false);
-    }
-    (format!("{n} digits. Avoid runs and repeats \u{2014} those get guessed first."), true)
 }
 
 /// "3 running sessions close; reopen them from Recent."
@@ -85,21 +70,6 @@ impl SettingsView {
         });
     }
 
-    fn load_pin(&mut self, cx: &mut Context<Self>) {
-        self.call(req::lan_pin(), cx, |this, res: anyhow::Result<LanPin>, cx| match res {
-            Ok(p) => {
-                let set = p.set;
-                this.net.pin = Some(p);
-                if set {
-                    this.call(req::lan_devices(), cx, |this, res: anyhow::Result<Vec<LanDevice>>, _| this.net.devices = res.unwrap_or_default());
-                } else {
-                    this.net.devices.clear();
-                }
-            }
-            Err(_) => this.net.pin = None,
-        });
-    }
-
     pub(super) fn poll_network(&mut self, cx: &mut Context<Self>) {
         let settled = !self.net.restarting && self.net.node.as_ref().is_some_and(|n| n.settled());
         if !settled && !self.net.polling {
@@ -129,330 +99,99 @@ impl SettingsView {
         });
     }
 
-    pub(super) fn save_pin(&mut self, cx: &mut Context<Self>) {
-        let pin = self.text(&self.inputs.pin, cx);
-        let min = self.net.pin.as_ref().map(|p| p.min_len).filter(|n| *n > 0).unwrap_or(6);
-        let max = self.net.pin.as_ref().map(|p| p.max_len).filter(|n| *n > 0).unwrap_or(12);
-        if !self.net.editing || self.net.pin_busy || !pin_rule(&pin, min).1 || pin.len() > max {
-            return;
-        }
-        self.net.pin_busy = true;
-        self.net.pin_error = None;
-        self.call(req::set_lan_pin(&pin), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
-            this.net.pin_busy = false;
-            match res {
-                Ok(_) => {
-                    Self::set_text(&this.inputs.pin, "", cx);
-                    this.net.editing = false;
-                    this.net.pin_saved = true;
-                    this.load_pin(cx);
-                }
-                Err(e) => this.net.pin_error = Some(e.to_string()),
-            }
-        });
+    /// A blue Copy that says Copied once it has.
+    fn copy_link(&self, id: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let done = self.net.copied.as_deref() == Some(text.as_str());
+        rows::link(SharedString::from(id.to_string()), if done { "Copied" } else { "Copy" }, cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            this.net.copied = Some(text.clone());
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
-    fn remove_pin(&mut self, cx: &mut Context<Self>) {
-        self.net.pin_busy = true;
-        self.net.pin_error = None;
-        self.call(req::clear_lan_pin(), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
-            this.net.pin_busy = false;
-            this.net.arm_remove = false;
-            match res {
-                Ok(_) => this.load_pin(cx),
-                Err(e) => fail(cx, "Could not remove the PIN", e),
-            }
-        });
-    }
-
-    fn sign_out_all(&mut self, cx: &mut Context<Self>) {
-        self.net.pin_busy = true;
-        self.call(req::forget_lan_devices(), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
-            this.net.pin_busy = false;
-            match res {
-                Ok(_) => this.load_pin(cx),
-                Err(e) => fail(cx, "Could not sign the devices out", e),
-            }
-        });
-    }
-
-    pub(super) fn render_network(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let label = self.sel().map(|m| m.info.label.clone()).unwrap_or_else(|| "this machine".into());
-        div()
-            .flex()
-            .flex_col()
-            .child(widgets::subhead("Own tailnet device").mt(px(0.)))
-            .child(self.render_node(cx))
-            .child(widgets::subhead("Wifi, with a PIN"))
-            .child(self.render_pin(&label, cx))
-            .into_any_element()
+    pub(super) fn render_network(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![self.render_node(cx), self.render_pin(window, cx)]
     }
 
     fn render_node(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let n = &self.net;
-        if n.restarting {
-            return widgets::list()
-                .child(
-                    row(true)
-                        .child(dot(Dot::Warn))
-                        .child(widgets::label("Restarting kunai", Some("Back in a few seconds. This page reconnects on its own.".into()))),
-                )
-                .into_any_element();
-        }
+        let mut group = rows::group();
         let Some(st) = n.node.clone() else {
-            return widgets::sub_text("Reading the device\u{2026}").into_any_element();
+            group = group.child(rows::row(true).child(rows::quiet("Reading the device\u{2026}")));
+            return rows::section("Phone", None, group).into_any_element();
         };
         let busy = n.node_busy;
-        let mut c = widgets::list();
-        if !st.enabled {
-            c = c.child(
-                row(true)
-                    .child(widgets::label(
-                        "Off",
-                        Some("Gives this machine its own device on your tailnet, with its own address. The Tailscale app on this machine is then not needed.".into()),
-                    ))
-                    .child(button("node-on", if busy { "Turning on\u{2026}" } else { "Turn on" }, Weight::Solid, !busy, cx.listener(|this, _, _, cx| this.flip_node(true, cx)))),
-            );
-        } else if st.state == "needs_login" {
+        let on = st.enabled;
+        group = group.child(
+            rows::row(true)
+                .child(rows::label("Own tailnet device"))
+                .child(rows::switch_col(rows::switch("node-switch", on, !busy && !n.restarting, cx.listener(move |this, _, _, cx| this.flip_node(!on, cx))))),
+        );
+        let mut note: Option<gpui::Div> = None;
+        if n.restarting {
+            group = group.child(rows::row(false).child(rows::label("kunai")).child(rows::col().children(rows::status(Dot::Warn, "Restarting"))));
+            note = Some(rows::note("Back in a few seconds; this reconnects on its own.", None));
+        } else if on && st.state == "needs_login" {
             let url = st.auth_url.clone();
-            c = c.child(
-                row(true)
-                    .child(widgets::label(
-                        format!("Sign in {}", st.hostname),
-                        Some("Opens Tailscale. The account you sign in with decides which tailnet this device joins.".into()),
-                    ))
-                    .when(!url.is_empty(), |d| d.child(button("node-signin", "Sign in", Weight::Solid, true, move |_, _, cx| cx.open_url(&url)))),
-            );
-        } else if st.state == "running" {
-            let ready = st.serving && st.cert_ready;
-            let mut left = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(dot(if ready { Dot::On } else { Dot::Warn }))
-                        .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(format!("On your tailnet as {}", st.hostname))),
-                );
-            if !st.url.is_empty() {
-                left = left.child(widgets::mono_text(st.url.clone()));
+            let mut col = rows::col().children(rows::status(Dot::Warn, "Signed out"));
+            if !url.is_empty() {
+                col = col.child(div().ml_auto().child(rows::link("node-signin", "Sign in", move |_, _, cx| cx.open_url(&url))));
             }
+            group = group.child(rows::row(false).child(rows::label(st.hostname.clone())).child(col));
+            note = Some(rows::note("The account you sign in with decides which tailnet it joins.", None));
+        } else if on && st.state == "running" {
+            if !st.url.is_empty() {
+                let copy = st.cert_ready.then(|| self.copy_link("node-copy", st.url.clone(), cx));
+                group = group.child(rows::row2(false, "Address", st.url.clone(), copy));
+            }
+            let cert = if st.serving && st.cert_ready {
+                rows::status(Dot::On, "Ready")
+            } else {
+                rows::status(Dot::Warn, "On its way")
+            };
+            group = group.child(rows::row(false).child(rows::label("Certificate")).child(rows::col().children(cert)));
             if st.serving && !st.cert_ready {
-                // Said, because otherwise a tab times out on a device that is
-                // up, which reads as broken.
-                left = left.child(widgets::warn_text("Getting its HTTPS certificate. First time only; give it a minute before opening the address."));
+                // Said, because otherwise a tab times out on a device that
+                // is up, which reads as broken.
+                note = Some(rows::warn_note("First time only: give it a minute before opening the address."));
             }
             if let Some(exp) = clock::parse_rfc3339(&st.key_expiry) {
                 let soon = exp - clock::now_secs() < 30 * 86400;
-                let text = format!(
-                    "Sign-in expires {}{}",
-                    clock::day_local(exp, clock::local_offset()),
-                    if soon { ". Turn off key expiry for this device in the Tailscale admin console." } else { "" }
-                );
-                left = left.child(if soon { widgets::warn_text(text) } else { widgets::sub_text(text) });
+                let day = clock::day_local(exp, clock::local_offset());
+                let col = if soon { rows::col().children(rows::status(Dot::Warn, day)) } else { rows::col().child(rows::value(day)) };
+                group = group.child(rows::row(false).child(rows::label("Sign-in expires")).child(col));
+                if soon && note.is_none() {
+                    note = Some(rows::warn_note("Turn off key expiry for this device in the Tailscale admin console."));
+                }
             }
-            let url = st.url.clone();
-            c = c.child(row(true).child(left).when(!url.is_empty() && ready, |d| {
-                d.child(button("node-copy", if n.copied { "Copied" } else { "Copy" }, Weight::Plain, true, cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                    this.net.copied = true;
-                    cx.notify();
-                })))
-            }));
-        } else {
-            c = c.child(row(true).child(widgets::label("Connecting to your tailnet", Some(st.hostname.clone().into()))));
+        } else if on {
+            group = group.child(rows::row(false).child(rows::label(st.hostname.clone())).child(rows::col().children(rows::status(Dot::Warn, "Connecting"))));
         }
-
-        if st.restart_needed {
-            let closes = st.running_sessions;
-            let what = if st.enabled {
-                "Notifications and previews switch to it after a restart."
-            } else {
-                "Previews, public links and notifications go back to normal after a restart."
-            };
-            let line = format!("{what}{}", closes_text(closes));
-            c = c.child(
-                row(false)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(if st.enabled {
-                                "Use this address everywhere"
-                            } else {
-                                "Finish turning it off"
-                            }))
-                            .child(if closes > 0 { widgets::warn_text(line) } else { widgets::sub_text(line) }),
-                    )
-                    .child(button("restart-kunai", "Restart kunai", Weight::Plain, !busy, cx.listener(|this, _, _, cx| this.restart_kunai(cx)))),
+        if st.restart_needed && !n.restarting {
+            let what = if on { "Use this address everywhere" } else { "Finish turning it off" };
+            group = group.child(
+                rows::row(false).child(rows::label(what)).child(rows::col().child(div().ml_auto().child(if busy {
+                    rows::idle_link("restart-kunai", "Restart").into_any_element()
+                } else {
+                    rows::link("restart-kunai", "Restart", cx.listener(|this, _, _, cx| this.restart_kunai(cx))).into_any_element()
+                }))),
             );
+            let why = if on { "Notifications and previews switch to it after a restart." } else { "Previews and notifications go back to normal after a restart." };
+            let closes = closes_text(st.running_sessions);
+            note = Some(if closes.is_empty() { rows::note(why, None) } else { rows::warn_note(format!("{why}{closes}")) });
         }
-        if st.enabled && !st.error.is_empty() {
-            c = c.child(row(false).child(widgets::bad_text(st.error.clone())));
+        if on && !st.error.is_empty() {
+            note = Some(rows::bad_note(st.error.clone()));
         }
-        if st.enabled {
-            c = c.child(
-                row(false)
-                    .child(div().flex_1().child(widgets::sub_text("Turning it off keeps the sign-in, so turning it back on is one click.")))
-                    .child(button("node-off", "Turn off", Weight::Ghost, !busy, cx.listener(|this, _, _, cx| this.flip_node(false, cx)))),
-            );
-        }
-        c.into_any_element()
-    }
-
-    fn render_pin(&mut self, label: &str, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let n = &self.net;
-        let Some(p) = n.pin.clone() else {
-            return widgets::sub_text("Reading the network lock\u{2026}").into_any_element();
-        };
-        let (min, max) = (if p.min_len > 0 { p.min_len } else { 6 }, if p.max_len > 0 { p.max_len } else { 12 });
-        let (title, sub) = if !p.set {
-            (
-                "Off \u{2014} no PIN set".to_string(),
-                format!("Another device on your wifi can reach {label} without Tailscale, once you set a PIN. Setting one turns it on straight away."),
-            )
-        } else if p.enabled {
-            ("Locked with a PIN".into(), "Devices on your wifi need this PIN. They stay signed in afterwards.".into())
-        } else {
-            ("PIN ready \u{2014} network access is off".into(), "A PIN is set, but no network address was found to serve.".into())
-        };
-        let mut c = widgets::list().child(
-            row(true).child(widgets::label(title, Some(sub.into()))).when(!n.editing, |d| {
-                d.child(button("pin-edit", if p.set { "Change" } else { "Set a PIN" }, Weight::Plain, true, cx.listener(|this, _, window, cx| {
-                    this.net.editing = true;
-                    this.net.pin_saved = false;
-                    this.net.pin_error = None;
-                    Self::set_text(&this.inputs.pin, "", cx);
-                    this.inputs.pin.update(cx, |i, cx| i.focus(window, cx));
-                    cx.notify();
-                })))
-            }),
-        );
-        if n.editing {
-            let pin = self.text(&self.inputs.pin, cx);
-            let (rule, ok) = pin_rule(&pin, min);
-            let can = ok && pin.len() <= max && !n.pin_busy;
-            c = c.child(
-                div()
-                    .pt(px(4.))
-                    .pb(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().w(px(180.)).child(self.inputs.pin.clone()))
-                            .child(button("pin-save", "Save", Weight::Solid, can, cx.listener(|this, _, _, cx| this.save_pin(cx))))
-                            .child(button("pin-cancel", "Cancel", Weight::Ghost, true, cx.listener(|this, _, _, cx| {
-                                this.net.editing = false;
-                                this.net.pin_error = None;
-                                Self::set_text(&this.inputs.pin, "", cx);
-                                cx.notify();
-                            }))),
-                    )
-                    .child(div().text_size(px(12.5)).text_color(if ok { t.ok } else { t.text3 }).child(rule)),
-            );
-        }
-        if n.pin_saved {
-            c = c.child(div().pb(px(12.)).text_size(px(12.5)).text_color(t.ok).child("PIN saved. Every device was signed out."));
-        }
-        if let Some(e) = &n.pin_error {
-            c = c.child(div().pb(px(12.)).child(widgets::bad_text(e.clone())));
-        }
-        if p.set && !p.urls.is_empty() {
-            let mut left = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Open on another device"));
-            for u in &p.urls {
-                left = left.child(widgets::mono_text(u.clone()));
-            }
-            left = left.child(widgets::sub_text("The certificate is self-signed, so the browser warns once per device."));
-            c = c.child(row(false).child(left));
-            if let Some(fw) = &p.firewall {
-                c = c.child(
-                    row(false).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(t.ask).child(format!("{} may be blocking it", fw.tool)))
-                            .child(widgets::sub_text(
-                                "This machine's firewall drops incoming connections by default. If the other device cannot reach the address, run this once:",
-                            ))
-                            .child(widgets::mono_text(fw.command.clone()).p(px(8.)).rounded(px(7.)).bg(t.sunk)),
-                    ),
-                );
-            }
-        }
-        if p.set && !n.devices.is_empty() {
-            let now = clock::now_secs();
-            let mut left = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(format!("Signed in ({})", n.devices.len())));
-            for d in &n.devices {
-                left = left.child(widgets::sub_text(format!(
-                    "{} \u{b7} added {} \u{b7} seen {}",
-                    if d.label.is_empty() { "device" } else { &d.label },
-                    clock::ago(d.created, now),
-                    clock::ago(d.seen, now)
-                )));
-            }
-            c = c.child(row(false).child(left).child(button("pin-signout", "Sign out all", Weight::Ghost, !n.pin_busy, cx.listener(|this, _, _, cx| this.sign_out_all(cx)))));
-        }
-        if p.set && !n.editing {
-            let mut r = row(false).child(widgets::label("Remove the PIN", Some("Removes the PIN and stops serving this network straight away.".into())));
-            if n.arm_remove {
-                r = r
-                    .child(button("pin-remove-yes", "Remove", Weight::Danger, !n.pin_busy, cx.listener(|this, _, _, cx| this.remove_pin(cx))))
-                    .child(button("pin-remove-keep", "Keep", Weight::Ghost, true, cx.listener(|this, _, _, cx| {
-                        this.net.arm_remove = false;
-                        cx.notify();
-                    })));
-            } else {
-                r = r.child(button("pin-remove", "Remove", Weight::Ghost, true, cx.listener(|this, _, _, cx| {
-                    this.net.arm_remove = true;
-                    cx.notify();
-                })));
-            }
-            c = c.child(r);
-        }
-        c.into_any_element()
+        let note = note.unwrap_or_else(|| rows::note("With its own device, the Tailscale app here is not needed.", None));
+        rows::section("Phone", None, div().flex().flex_col().child(group).child(note)).into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pin_rule_says_what_is_missing() {
-        assert_eq!(pin_rule("12a", 6), ("Digits only.".to_string(), false));
-        assert_eq!(pin_rule("48291", 6), ("1 more digit.".to_string(), false));
-        assert_eq!(pin_rule("4", 6).0, "5 more digits.");
-        assert!(pin_rule("482915", 6).1);
-    }
 
     #[test]
     fn restart_names_what_it_closes() {

@@ -1,11 +1,13 @@
-// "This app": settings about the desktop app on this computer, as opposed to
-// the kunai machines it talks to. First of these is the quick panel's
-// shortcut, set by pressing it rather than by spelling it.
+// The App tab: this computer's app rather than any one kunai machine, so it
+// has no machine card. The quick panel's shortcut (set by pressing it rather
+// than by spelling it, and switched off and on), the machines this app talks
+// to (machines.rs), and About.
 
+use super::look::look;
+use super::rows;
 use super::SettingsView;
-use super::widgets::{self, Weight, button, row};
 use crate::theme;
-use gpui::{Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*, px};
 
 #[derive(Default)]
 pub struct State {
@@ -49,6 +51,7 @@ fn shortcut_from(ev: &KeyDownEvent) -> Option<String> {
 }
 
 impl SettingsView {
+    /// Registers a new shortcut ("" turns it off) and keeps it for next time.
     fn take_shortcut(&mut self, shortcut: String, cx: &mut Context<Self>) {
         match crate::hotkey::set(&shortcut) {
             Ok(()) => {
@@ -66,7 +69,11 @@ impl SettingsView {
                     let ks: &'static str = Box::leak(ks.into_boxed_str());
                     cx.bind_keys([gpui::KeyBinding::new(ks, crate::app::ToggleQuick, None)]);
                 }
-                crate::ui::shell::toast::success(cx, "Shortcut changed", Some(crate::hotkey::display(&shortcut)));
+                if shortcut.is_empty() {
+                    crate::ui::shell::toast::success(cx, "Quick panel shortcut off", None);
+                } else {
+                    crate::ui::shell::toast::success(cx, "Shortcut changed", Some(crate::hotkey::display(&shortcut)));
+                }
             }
             Err(e) => {
                 self.app.error = Some(format!("{} is not available: {e}. Another app may already use it.", crate::hotkey::display(&shortcut)));
@@ -76,52 +83,56 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme::calm();
+    pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![self.render_quick(window, cx), self.render_fleet(window, cx), self.render_about(cx)]
+    }
+
+    fn render_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let l = look();
         let current = crate::config::load().quick_shortcut;
-        let shown = if current.is_empty() { "Off".to_string() } else { crate::hotkey::display(&current) };
+        let on = !current.is_empty();
         let focus = self.app.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.app.recording {
             focus.focus(window, cx);
         }
         let recording = self.app.recording;
+        let shown = if recording {
+            "Press keys\u{2026}".to_string()
+        } else if on {
+            crate::hotkey::display(&current)
+        } else {
+            "Off".to_string()
+        };
+        // A key is set in mono, as keys are; spelled out in full ("Ctrl+Shift+
+        // Space", where a Mac has symbols) mono would push Change out of the
+        // column, so a long one is set in the UI face instead.
+        let long = shown.chars().count() > 10;
         let keycap = div()
-            .px(px(10.))
-            .h(px(28.))
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .font_family(theme::MONO)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .when(recording, |d| d.border_1().border_color(t.accent).bg(t.box_bg).text_color(t.accent))
-            .when(!recording, |d| d.bg(t.sunk).text_color(t.text))
-            .child(SharedString::from(if recording { "Press keys\u{2026}".to_string() } else { shown }));
-        let actions = if recording {
-            button("shortcut-cancel", "Cancel", Weight::Ghost, true, cx.listener(|this, _, _, cx| {
+            .flex_none()
+            .px(px(if long { 5. } else { 6. }))
+            .py(px(2.))
+            .rounded(px(5.))
+            .border(px(0.5))
+            .border_color(if recording { l.accent } else { l.control_border })
+            .bg(if recording { l.group } else { l.tab_bg })
+            .font_family(if long { theme::SANS } else { theme::MONO })
+            .text_size(px(11.5))
+            .text_color(if recording { l.accent } else { l.text })
+            .child(SharedString::from(shown));
+        let action = if recording {
+            rows::link("shortcut-cancel", "Cancel", cx.listener(|this, _, _, cx| {
                 this.app.recording = false;
                 cx.notify();
             }))
-            .into_any_element()
         } else {
-            let default = crate::config::default_shortcut();
-            div()
-                .flex()
-                .gap(px(4.))
-                .when(current != default, |d| {
-                    d.child(button("shortcut-reset", "Reset", Weight::Ghost, true, cx.listener(move |this, _, _, cx| {
-                        this.take_shortcut(default.to_string(), cx)
-                    })))
-                })
-                .child(button("shortcut-change", "Change", Weight::Plain, true, cx.listener(|this, _, _, cx| {
-                    this.app.recording = true;
-                    this.app.error = None;
-                    cx.notify();
-                })))
-                .into_any_element()
+            rows::link("shortcut-change", "Change", cx.listener(|this, _, _, cx| {
+                this.close_flows(cx);
+                this.app.recording = true;
+                this.app.error = None;
+                cx.notify();
+            }))
         };
-        let error = self.app.error.clone().or_else(crate::hotkey::error);
-        let shortcut_row = row(true)
+        let shortcut_row = rows::row(true)
             .id("shortcut-row")
             .track_focus(&focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -137,22 +148,23 @@ impl SettingsView {
                     this.take_shortcut(s, cx);
                 }
             }))
-            .child(widgets::label(
-                "Quick panel",
-                Some(SharedString::from(if recording {
-                    "Hold Ctrl, Alt or Cmd and press a key. Escape cancels."
-                } else {
-                    "Opens the quick panel from anywhere, even over a full-screen app."
-                })),
-            ))
-            .child(keycap)
-            .child(actions);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(widgets::list().child(shortcut_row))
-            .children(error.map(|e| widgets::bad_text(e)))
+            .child(rows::label("Shortcut"))
+            .child(rows::col().child(keycap).child(div().ml_auto().child(action)));
+        let default = crate::config::default_shortcut();
+        let switch_row = rows::row(false).child(rows::label("Open from anywhere")).child(rows::switch_col(rows::switch(
+            "shortcut-on",
+            on,
+            !recording,
+            // Off unregisters it; on brings back the default.
+            cx.listener(move |this, _, _, cx| this.take_shortcut(if on { String::new() } else { default.to_string() }, cx)),
+        )));
+        let error = self.app.error.clone().or_else(crate::hotkey::error);
+        let note = match error {
+            Some(e) => rows::bad_note(e),
+            None if recording => rows::note("Hold Ctrl, Alt or Cmd and press a key. Escape cancels.", None),
+            None => rows::note("Opens the quick panel over anything, full-screen apps too.", None),
+        };
+        rows::section("Quick panel", None, div().flex().flex_col().child(rows::group().child(shortcut_row).child(switch_row)).child(note))
             .into_any_element()
     }
 }

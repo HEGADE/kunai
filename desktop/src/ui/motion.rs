@@ -29,6 +29,9 @@ pub const QUICK: Duration = Duration::from_millis(160);
 pub const SETTLE: Duration = Duration::from_millis(240);
 /// A whole surface changing: one screen crossfading into another.
 pub const SCENE: Duration = Duration::from_millis(300);
+/// A panel docking against the window edge (Settings): the conversation beside
+/// it narrows over the same time, so it is a touch longer than a card.
+pub const DOCK: Duration = Duration::from_millis(280);
 
 /// Decelerating curve for things arriving: quick at first, settling gently.
 pub fn ease_out(t: f32) -> f32 {
