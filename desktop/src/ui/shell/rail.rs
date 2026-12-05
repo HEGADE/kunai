@@ -25,8 +25,9 @@ const COLUMN: f32 = 62.;
 /// (TRAFFIC_X), and every icon is centred under the middle button.
 const MAC_COLUMN: f32 = TRAFFIC_X * 2. + LIGHTS_W;
 /// The three window buttons from the left edge of the first to the right
-/// edge of the last (14px each, 6px apart).
-const LIGHTS_W: f32 = 54.;
+/// edge of the last: 14px each, 9px apart, measured on a real Mac (an
+/// assumed 6px gap put the icons 3px left of the middle button).
+const LIGHTS_W: f32 = 60.;
 /// The height of the rail's top, which is the window's title bar on that side
 /// and matches the top bar beside it.
 const TOP_H: f32 = 54.;
