@@ -9,6 +9,7 @@
 // shell feeds them view models and turns their events into commands.
 
 mod forms;
+mod agenttrace;
 mod fleet;
 mod home;
 pub mod input;
@@ -781,6 +782,7 @@ impl Shell {
                 self.push_conversation(cx);
             }
             ConversationEvent::LoadOlder => self.load_older(cx),
+            ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string() }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
             ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
             // The card goes at once; the server's permission_resolved confirms it,

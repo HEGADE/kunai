@@ -17,6 +17,8 @@ pub const OK_BG: u32 = 0xebf3ea;
 pub const OK_T: u32 = 0x2c6a3c;
 pub const AGENTS_LINE: u32 = 0xe6e2d9;
 pub const AGENT_ROW: u32 = 0xfaf8f4;
+/// An agent row under the pointer: it opens the agent's trace.
+pub const AGENT_ROW_HOVER: u32 = 0xf2efe9;
 pub const ACC_RING: u32 = 0xf1d9cf;
 pub const QUEUED_LINE: u32 = 0xd8d2c5;
 
@@ -359,7 +361,14 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
         .into_any_element()
 }
 
-pub fn agents_card(agents: &[AgentRun], extra_ms: u64, t: &Theme) -> AnyElement {
+/// Each row opens that agent's trace through `open`, given the Agent call that
+/// started it.
+pub fn agents_card(
+    agents: &[AgentRun],
+    extra_ms: u64,
+    t: &Theme,
+    open: impl Fn(crate::model::Id) -> Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+) -> AnyElement {
     let running = agents.iter().filter(|a| a.running).count();
     let title = match running {
         0 => format!("{} agent{} finished", agents.len(), if agents.len() == 1 { "" } else { "s" }),
@@ -388,7 +397,12 @@ pub fn agents_card(agents: &[AgentRun], extra_ms: u64, t: &Theme) -> AnyElement 
         )
         .children(agents.iter().map(|a| {
             let ms = if a.running { a.elapsed_ms + extra_ms } else { a.elapsed_ms };
+            let on_click = open(a.tool_use_id.clone());
             div()
+                .id(SharedString::from(format!("agent-{}", a.id)))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(AGENT_ROW_HOVER)))
+                .on_click(move |e, w, cx| on_click(e, w, cx))
                 .mt(px(4.))
                 .flex()
                 .items_center()

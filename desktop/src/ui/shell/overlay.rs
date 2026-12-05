@@ -33,6 +33,8 @@ pub enum Overlay {
     Browse(forms::Browse),
     Loop(forms::LoopForm),
     Schedule(forms::ScheduleForm),
+    /// What a subagent did, by the Agent call that started it.
+    Agent { tool_use_id: String },
 }
 
 pub struct Palette {
@@ -204,7 +206,10 @@ fn folder_of(path: &str) -> String {
 impl Shell {
     pub(super) fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let o = self.overlay.as_ref()?;
-        let modal = matches!(o, Overlay::Palette(_) | Overlay::Share(_) | Overlay::Browse(_) | Overlay::Loop(_) | Overlay::Schedule(_));
+        let modal = matches!(
+            o,
+            Overlay::Palette(_) | Overlay::Share(_) | Overlay::Browse(_) | Overlay::Loop(_) | Overlay::Schedule(_) | Overlay::Agent { .. }
+        );
         let content = match o {
             Overlay::Palette(p) => dialog(self.render_palette(p, cx)),
             Overlay::Menu(m) => float(m.at, Anchor::TopLeft, self.render_row_menu(m, cx)),
@@ -217,6 +222,7 @@ impl Shell {
             Overlay::Browse(b) => dialog(self.render_browse(b, cx)),
             Overlay::Loop(l) => dialog(self.render_loop(l, cx)),
             Overlay::Schedule(s) => dialog(self.render_schedule(s, cx)),
+            Overlay::Agent { tool_use_id } => dialog(self.render_agent_trace(tool_use_id, cx)),
         };
         let _ = window;
         Some(
