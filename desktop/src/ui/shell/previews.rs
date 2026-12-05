@@ -4,7 +4,7 @@
 // width, and is not there at all while the session serves nothing.
 
 use super::net::Preview;
-use super::overlay::button;
+use super::actions::tip;
 use super::sidebar::ico;
 use super::{Screen, Shell, now_ms, toast};
 use crate::theme;
@@ -81,6 +81,11 @@ impl Shell {
         here.then(|| format!("http://localhost:{}", s.port))
     }
 
+    /// The servers as a row of small pills on the composer's left edge, one
+    /// per port, in the same register as the running-agents pill: the port
+    /// and what serves it, then icon buttons to open, share and put it away.
+    /// Where it is reachable is said by the share icon's colour and its
+    /// tooltip rather than by a line of text in every row.
     pub(super) fn render_previews(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme::calm();
         if self.open.as_ref().map(|o| &o.id) != Some(&self.previews.id) || self.previews.servers.is_empty() {
@@ -91,123 +96,134 @@ impl Shell {
         let hidden = servers.len() - shown.len();
         let busy = self.previews.busy;
 
-        let mut card = div().flex().flex_col().text_size(px(13.));
-        if !shown.is_empty() {
-            card = card.rounded(px(12.)).bg(t.box_bg).border_1().border_color(t.line);
-        }
-        for (i, s) in shown.iter().enumerate() {
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.5));
+        for s in &shown {
             let port = s.port;
             let idle = busy == 0;
-            let tag = if s.forwarding {
-                ("shared on your tailnet", t.ok)
-            } else if !s.url.is_empty() {
-                ("on your tailnet", t.text3)
-            } else {
-                ("this machine only", t.text3)
-            };
-            let mut row = div()
+            let mut pill = div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .h(px(44.))
-                .px(px(12.))
-                .when(i > 0, |d| d.border_t_1().border_color(t.line))
-                .child(ico("globe-simple", 15., t.text3))
-                .child(div().flex_none().font_family(theme::MONO).font_weight(FontWeight::MEDIUM).child(format!(":{port}")))
+                .gap(px(6.))
+                .h(px(30.))
+                .pl(px(10.))
+                .pr(px(3.))
+                .rounded(px(15.))
+                .bg(t.box_bg)
+                .border_1()
+                .border_color(if s.forwarding { t.ok } else { t.line })
+                .child(ico("globe-simple", 13., if s.forwarding { t.ok } else { t.text3 }))
+                .child(div().flex_none().font_family(theme::MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(format!(":{port}")))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .max_w(px(140.))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_color(t.text3)
                         .child(s.command.clone()),
                 )
-                .child(div().flex_none().text_size(px(12.)).text_color(tag.1).child(tag.0));
+                .child(div().w(px(2.)));
             if let Some(link) = self.preview_link(s) {
-                row = row.child(
-                    button(SharedString::from(format!("pv-open-{port}")), "Open", false, true)
-                        .h(px(28.))
-                        .px(px(11.))
-                        .child(ico("arrow-square-out", 13., t.text2))
-                        .gap(px(6.))
-                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
+                pill = pill.child(
+                    mini(SharedString::from(format!("pv-open-{port}")), "arrow-square-out", t.text2, "Open", None).on_click(
+                        move |_: &ClickEvent, _, cx| cx.open_url(&link),
+                    ),
                 );
             }
             // Sharing puts the port on the tailnet; a port already reachable
             // there without kunai has nothing to share.
             if s.forwarding || s.url.is_empty() {
-                let (label, on) = if s.forwarding {
-                    ("Stop", false)
+                let on = !s.forwarding;
+                let (title, note) = if s.forwarding {
+                    ("Stop sharing", "Shared on your tailnet")
                 } else if busy == port {
-                    ("Sharing\u{2026}", true)
+                    ("Sharing\u{2026}", "Putting it on your tailnet")
                 } else {
-                    ("Share", true)
+                    ("Share on your tailnet", "Only this machine can open it now")
                 };
                 let what = if on { "Could not share it" } else { "Could not stop sharing it" };
-                row = row.child(
-                    button(SharedString::from(format!("pv-fwd-{port}")), label, false, idle)
-                        .h(px(28.))
-                        .px(px(11.))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.preview_act(port, what, move |c, id| c.forward_preview(id, port, on), cx)
-                        })),
+                let mut b = mini(
+                    SharedString::from(format!("pv-fwd-{port}")),
+                    "share-network",
+                    if s.forwarding { t.ok } else { t.text2 },
+                    title,
+                    Some(note.into()),
+                );
+                if idle {
+                    b = b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.preview_act(port, what, move |c, id| c.forward_preview(id, port, on), cx)
+                    }));
+                }
+                pill = pill.child(b);
+            } else {
+                pill = pill.child(
+                    div()
+                        .id(SharedString::from(format!("pv-where-{port}")))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(ico("share-network", 13., t.text3))
+                        .tooltip(|_, cx| tip("On your tailnet", None, cx)),
                 );
             }
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!("pv-hide-{port}")))
-                    .size(px(26.))
-                    .flex_none()
-                    .rounded(px(7.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::calm().sunk))
-                    .child(ico("x", 12., t.text3))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            pill = pill.child(
+                mini(SharedString::from(format!("pv-hide-{port}")), "x", t.text3, "Hide", None).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
                         this.preview_act(port, "Could not remove it", move |c, id| c.hide_preview(id, port, true), cx)
-                    })),
+                    },
+                )),
             );
-            card = card.child(row);
+            row = row.child(pill);
         }
         // Always said, never merely absent: it is the way back, and the only
         // thing that tells a server held back from one that is missing.
         if hidden > 0 {
             let ports: Vec<i64> = servers.iter().filter(|s| s.hidden).map(|s| s.port).collect();
-            card = card.child(
+            row = row.child(
                 div()
+                    .id("pv-show")
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(15.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .h(px(30.))
-                    .px(px(12.))
-                    .text_size(px(12.5))
                     .text_color(t.text3)
-                    .when(!shown.is_empty(), |d| d.border_t_1().border_color(t.line))
-                    .child(format!("{hidden} hidden"))
-                    .child(
-                        div()
-                            .id("pv-show")
-                            .text_color(t.text2)
-                            .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::calm().text))
-                            .child("Show")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let ports = ports.clone();
-                                this.preview_act(
-                                    -1,
-                                    "Could not bring it back",
-                                    move |c, id| ports.iter().try_for_each(|p| c.hide_preview(id, *p, false)),
-                                    cx,
-                                )
-                            })),
-                    ),
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text2))
+                    .child(format!("{hidden} hidden \u{b7} Show"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let ports = ports.clone();
+                        this.preview_act(
+                            -1,
+                            "Could not bring it back",
+                            move |c, id| ports.iter().try_for_each(|p| c.hide_preview(id, *p, false)),
+                            cx,
+                        )
+                    })),
             );
         }
-        Some(div().pb(px(8.)).child(card).into_any_element())
+        // Inset like the composer's own box, so the pills start on its left
+        // edge instead of hanging out past both sides of it.
+        Some(div().px(px(COMPOSER_INSET)).pb(px(8.)).child(row).into_any_element())
     }
+}
+
+/// The composer draws its box inside this much side padding of its own.
+const COMPOSER_INSET: f32 = 28.;
+
+/// A 24px round icon button inside a pill, with a tooltip.
+fn mini(id: SharedString, icon: &'static str, color: gpui::Rgba, title: &'static str, note: Option<SharedString>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(24.))
+        .flex_none()
+        .rounded(px(12.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::calm().sunk))
+        .child(ico(icon, 13., color))
+        .tooltip(move |_, cx| tip(title, note.clone(), cx))
 }

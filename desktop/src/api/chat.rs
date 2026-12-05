@@ -357,7 +357,16 @@ impl ChatState {
                     self.title = ev.title;
                 }
                 if !ev.state.is_empty() {
-                    self.set_state(ev.state, now_ms);
+                    // The hello is the whole truth about the turn now: its real
+                    // start, not the moment this socket attached (which read
+                    // "Working 0:00" on every open).
+                    self.turn_started_ms = if ev.state == "idle" {
+                        None
+                    } else {
+                        (ev.turn_started_at > 0).then_some(ev.turn_started_at).or(self.turn_started_ms).or(Some(now_ms))
+                    };
+                    self.state = ev.state;
+                    self.heard = true;
                 }
                 if !ev.effort.is_empty() {
                     self.effort = ev.effort;
@@ -486,6 +495,10 @@ impl ChatState {
                     }
                 }
             }
+            // A replayed state is history: the hello already said what the
+            // session is doing now, and applying the backlog's idle and running
+            // in turn flipped the sidebar and restarted the clock on every open.
+            "state" if ev.seq != 0 && ev.seq <= self.high_seq => {}
             "state" => {
                 if !ev.state.is_empty() {
                     self.set_state(ev.state, now_ms);
@@ -1395,6 +1408,29 @@ mod tests {
         AppEvent::parse(json).unwrap()
     }
 
+    // Opening a session mid-turn read "Working 0:00" (the clock started at the
+    // attach) and flipped between running and idle while the backlog's old
+    // state frames were applied. The hello is the truth about now.
+    #[test]
+    fn opening_a_running_session_keeps_its_real_clock_and_state() {
+        let mut c = ChatState::new("s");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"running","high_seq":3,"turn_started_at":1000}"#), 50_000);
+        assert_eq!(c.turn_started_ms, Some(1000), "the clock is the turn's, not the attach's");
+        c.apply(ev(r#"{"seq":1,"t":"state","state":"running"}"#), 50_001);
+        c.apply(ev(r#"{"seq":2,"t":"state","state":"idle"}"#), 50_002);
+        assert_eq!(c.state, "running", "a replayed idle is history");
+        assert_eq!(c.turn_started_ms, Some(1000));
+        c.apply(ev(r#"{"seq":3,"t":"state","state":"running"}"#), 50_003);
+        assert_eq!(c.turn_started_ms, Some(1000));
+        // After the backlog, a live idle ends the turn as before.
+        c.apply(ev(r#"{"seq":4,"t":"state","state":"idle"}"#), 60_000);
+        assert_eq!(c.state, "idle");
+        assert_eq!(c.turn_started_ms, None);
+        // And a turn that begins while watching starts now.
+        c.apply(ev(r#"{"seq":5,"t":"state","state":"running"}"#), 61_000);
+        assert_eq!(c.turn_started_ms, Some(61_000));
+    }
+
     // The card showed every finished agent forever, so its "1 agent working"
     // header sat over two rows. A finished agent lingers only briefly after
     // THIS device saw it finish, and one already done when the session was
@@ -1562,3 +1598,4 @@ mod tests {
         );
     }
 }
+
