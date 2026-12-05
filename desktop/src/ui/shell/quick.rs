@@ -83,6 +83,7 @@ impl Shell {
             },
             |window, cx| {
                 let s = shell.clone();
+                crate::ui::quick::frameless::strip(window);
                 cx.new(|cx| {
                     // Clicking anywhere else puts it away, as a launcher does.
                     // Only once it has actually held focus: a shortcut's own

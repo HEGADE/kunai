@@ -17,7 +17,7 @@ use crate::theme::{self, Theme};
 use crate::ui::motion;
 use crate::ui::shell::input::{InputEvent, TextInput};
 use gpui::{
-    AnimationExt as _, AnyElement, App, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    AnimationExt as _, MouseButton, AnyElement, App, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, Render, Rgba, SharedString, Subscription, Window, actions, div, hsla, point,
     prelude::*, px, rgb, svg,
 };
@@ -25,6 +25,7 @@ use std::time::Instant;
 mod marks;
 mod list;
 mod detail;
+pub mod frameless;
 use marks::*;
 
 actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn]);
@@ -399,10 +400,12 @@ impl Render for QuickPanel {
 
         let shadow = vec![
             BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.10), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius: px(0.), inset: false },
-            BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.18), offset: point(px(0.), px(18.)), blur_radius: px(48.), spread_radius: px(-6.), inset: false },
+            BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.14), offset: point(px(0.), px(12.)), blur_radius: px(30.), spread_radius: px(-6.), inset: false },
         ];
         let panel = div()
             .id("quick-panel")
+            // A click on the panel stays on the panel; one beside it closes it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &OpenInApp, _, cx| {
@@ -437,6 +440,15 @@ impl Render for QuickPanel {
             });
         // The panel hugs its content and hangs from the top, so opening a
         // session grows it downward rather than re-centring it.
-        div().size_full().flex().items_start().justify_center().pt(px(24.)).child(panel)
+        div()
+            .size_full()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(24.))
+            // The window is larger than the panel, to leave it room to grow; the
+            // empty part behaves as the screen beside it would.
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Dismiss)))
+            .child(panel)
     }
 }

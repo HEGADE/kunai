@@ -51,6 +51,10 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 # build time, so building needs only the Command Line Tools, not the whole of
 # Xcode (whose `metal` compiler is a separate download on recent versions).
 [target.'cfg(target_os = "macos")'.dependencies]
+# The quick panel strips its own window frame (src/ui/quick/frameless.rs).
+# Both are already in the tree through GPUI, at these versions.
+objc2 = "0.6"
+raw-window-handle = "0.6"
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba", features = ["font-kit", "runtime_shaders"] }
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
