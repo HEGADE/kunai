@@ -97,7 +97,7 @@ impl Shell {
                 nav_item("nav-needs", ico("bell", 18., t.text2).into_any_element(), "Needs you", None, (needs > 0).then(|| needs.to_string()), false)
                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                         let y = f32::from(ev.position().y);
-                        this.open_needs(point(px(200.), px(y - 10.)), cx)
+                        this.open_needs(point(px(262.), px(y - 10.)), cx)
                     })),
             )
             .child(
