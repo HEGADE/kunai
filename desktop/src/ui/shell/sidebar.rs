@@ -249,69 +249,52 @@ impl Shell {
         let session = quota.and_then(|u| u.session.as_ref()).map(|w| w.percent);
         let fleet = self.machine_labels().len() > 1 && self.fixture_rows.is_none();
         let offline = self.offline.is_some();
-        let second: Option<(String, gpui::Rgba)> = if offline {
-            let base = self.view_client.base();
-            let host = base.split("://").nth(1).unwrap_or(base);
-            Some((format!("offline \u{b7} {host}"), t.ask))
+        // One line that reads as a sentence, "Claude on linux": two loose words
+        // stacked under a logo did not say what they were or that they open
+        // anything. The machine is named only when there is more than one.
+        let place: Option<(String, gpui::Rgba)> = if offline {
+            Some((format!("{} offline", self.machine_name()), t.ask))
         } else if fleet {
-            Some((self.machine_name(), t.text3))
+            Some((format!("on {}", self.machine_name()), t.text3))
         } else {
             None
         };
-        // A hairline above sets it apart from the list it sits under.
         let card = div()
             .id("account")
             .flex_none()
             .mt(px(6.))
+            .h(px(36.))
             .px(px(10.))
-            .py(px(8.))
             .rounded(px(10.))
             .flex()
-            .flex_col()
-            .gap(px(3.))
+            .items_center()
+            .gap(px(8.))
             .cursor_pointer()
             .hover(|s| s.bg(theme::calm().sunk))
+            .child(mark)
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(mark)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(account),
-                    )
-                    // The 5-hour window, as the card draws it: a bar is read at
-                    // a glance, "1% of 5h" has to be read.
-                    .children(session.map(|p| {
-                        let w = 44.;
-                        let f = (p / 100.).clamp(0., 1.) as f32;
-                        let fill = if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.text2 };
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(div().w(px(w)).h(px(4.)).rounded(px(2.)).bg(t.line).child(div().h_full().w(px(w * f)).rounded(px(2.)).bg(fill)))
-                            .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(format!("{}%", p.round() as i64)))
-                    })),
-            )
-            .children(second.map(|(s, c)| {
-                div()
-                    .pl(px(24.))
-                    .text_size(px(12.))
-                    .text_color(c)
+                    .items_baseline()
+                    .gap(px(5.))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .text_ellipsis()
-                    .child(s)
+                    .child(div().flex_none().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(account))
+                    .children(place.map(|(p, c)| {
+                        div().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.5)).text_color(c).child(p)
+                    })),
+            )
+            // How much of the 5-hour window is gone, as a number: the card it
+            // opens draws the bars.
+            .children(session.map(|p| {
+                let f = (p / 100.).clamp(0., 1.);
+                let c = if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.text3 };
+                div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(c).child(format!("{}%", p.round() as i64))
             }))
+            // It is a switcher, and says so.
+            .child(ico("caret-up-down", 14., t.text3))
             .on_click(open);
         div().flex_none().mt(px(4.)).pt(px(4.)).border_t_1().border_color(t.line).child(card).into_any_element()
     }
