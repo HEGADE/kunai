@@ -1,13 +1,21 @@
-// The quick panel on its own, fed from sample data over a dark backdrop that
-// stands in for the video it floats above, so it can be designed and
-// screenshot without a server or a global shortcut.
+// The quick panel on its own, fed from sample data over a stand-in desktop
+// (a warm wash with an app window on it, as the design was drawn over), so it
+// can be designed and screenshot without a server or a global shortcut. The
+// window is the design's own 1000x680, with the panel in the middle of it
+// where the design puts it, so a screenshot lays over the design 1:1.
 //
 //   cargo run --example quick [-- flags]
 //
-//   --open ID       start with that session opened (s1 working, s2 needs you)
+//   --open ID       start with that session opened (s3 working, as the
+//                   design draws it; s1 working; s2 needs you)
+//   --one           only the first session
+//   --no-recent     no Recent section, as the design's list has none
 //   --drive SCRIPT  click and type through the window (see src/drive.rs)
 
-use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, size};
+use gpui::{
+    App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient, prelude::*, px,
+    rgb, rgba, size,
+};
 use kunai_desktop::assets::Assets;
 use kunai_desktop::model::SessionState;
 use kunai_desktop::theme;
@@ -21,11 +29,31 @@ struct Root {
 
 impl Render for Root {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // A dim, warm wash where a video would be.
+        // A light app window, a little see-through, with its sidebar.
+        let app = div()
+            .absolute()
+            .left(px(70.))
+            .top(px(60.))
+            .w(px(860.))
+            .h(px(560.))
+            .rounded(px(12.))
+            .bg(rgba(0xfaf9f6e6))
+            .overflow_hidden()
+            .child(div().absolute().left_0().top_0().bottom_0().w(px(230.)).bg(rgba(0xf3f0eae6)));
         div()
             .size_full()
-            .bg(linear_gradient(160., linear_color_stop(rgb(0x2a2622), 0.), linear_color_stop(rgb(0x0f0e0d), 1.)))
-            .child(self.panel.clone())
+            .relative()
+            .bg(linear_gradient(115., linear_color_stop(rgb(0xe6bfa0), 0.), linear_color_stop(rgb(0xb4c1d8), 1.)))
+            .child(app)
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().flex_none().w(px(WINDOW_W)).h(px(WINDOW_H)).child(self.panel.clone())),
+            )
     }
 }
 
@@ -34,30 +62,36 @@ fn now_ms() -> i64 {
 }
 
 fn sessions() -> Vec<QuickSession> {
-    // Running for this many seconds, so the clocks tick from there.
-    let s = |id: &str, title: &str, project: &str, state, activity: &str, secs: Option<i64>| QuickSession {
+    // Running for this many seconds, so the clocks tick from there; resting
+    // for that many minutes.
+    let s = |id: &str, title: &str, project: &str, state, activity: &str, secs: Option<i64>, rested: Option<i64>| QuickSession {
         id: id.into(),
         title: title.into(),
         project: Some(project.into()),
         state,
         activity: Some(activity.into()),
         started_ms: secs.map(|s| now_ms() - s * 1000),
+        last_ms: rested.map(|m| now_ms() - m * 60_000),
     };
     vec![
-        s("s3", "Candidate table pagination", "hiring", SessionState::Running, "Running npm test -- table.spec.ts", Some(18)),
-        s("s1", "Ring buffer stops copying", "kunai", SessionState::Running, "Writing the wrap-around test", Some(102)),
-        s("s2", "Tailnet device sign-in", "kunai", SessionState::AwaitingPermission, "Wants to run git push origin refs/heads/nightly", None),
-        s("s4", "Flaky share-gate test", "kunai", SessionState::Idle, "Fixed: the gate now waits for the listener before dialing.", None),
-        s("s5", "Usage page across machines", "kunai", SessionState::Idle, "The fleet total now names a machine that did not answer.", None),
+        s("s3", "Candidate table pagination", "hiring", SessionState::Running, "Running npm test -- table.spec.ts", Some(21), None),
+        s("s1", "Ring buffer stops copying", "kunai", SessionState::Running, "Writing the wrap-around test", Some(105), None),
+        s("s2", "Tailnet device sign-in", "kunai", SessionState::AwaitingPermission, "Wants to run git push origin refs/heads/nightly", None, None),
+        s("s4", "Flaky share-gate test", "kunai", SessionState::Idle, "Fixed: the gate now waits for the listener before dialing.", None, Some(4)),
     ]
 }
 
 fn recent() -> Vec<QuickRecent> {
-    let r = |id: &str, title: &str, project: &str| QuickRecent { id: id.into(), title: title.into(), project: Some(project.into()) };
+    let r = |id: &str, title: &str, project: &str, days: i64| QuickRecent {
+        id: id.into(),
+        title: title.into(),
+        project: Some(project.into()),
+        at_ms: Some(now_ms() - days * 86_400_000),
+    };
     vec![
-        r("h1", "Review #7: resume parser", "kunai"),
-        r("h2", "Guest uploads stay images", "kunai"),
-        r("h3", "Interview loop scheduling", "hiring"),
+        r("h1", "Review #7: resume parser", "kunai", 1),
+        r("h2", "Guest uploads stay images", "kunai", 3),
+        r("h3", "Interview loop scheduling", "hiring", 6),
     ]
 }
 
@@ -76,6 +110,17 @@ fn focus(id: &str) -> QuickFocus {
                 title: "Claude wants to run a command".into(),
                 detail: Some("git push origin refs/heads/nightly".into()),
             }),
+            ..Default::default()
+        },
+        "s3" => QuickFocus {
+            id: "s3".into(),
+            title: "Candidate table pagination".into(),
+            project: Some("hiring".into()),
+            state: Some(SessionState::Running),
+            started_ms: Some(now_ms() - 21_000),
+            asked: Some("Paginate the table, 50 a page, keep the filters.".into()),
+            reply: "The table now asks for one page at a time and keeps the filters in the address, so a reload lands on the same page.".into(),
+            live: Some("Running npm test -- table.spec.ts".into()),
             ..Default::default()
         },
         _ => QuickFocus {
@@ -97,11 +142,12 @@ fn main() {
     let value = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let open = value("--open");
     let one = args.iter().any(|a| a == "--one");
+    let no_recent = args.iter().any(|a| a == "--no-recent");
     let script = value("--drive");
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
         cx.text_system().add_fonts(fonts).expect("fonts");
-        let bounds = Bounds::centered(None, size(px(WINDOW_W + 200.), px(WINDOW_H + 60.)), cx);
+        let bounds = Bounds::centered(None, size(px(1000.), px(680.)), cx);
         let window = cx
             .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |window, cx| {
                 let panel = cx.new(|cx| QuickPanel::new(window, cx));
@@ -111,7 +157,7 @@ fn main() {
                         all.truncate(1);
                     }
                     p.set_sessions(all, cx);
-                    p.set_recent(recent(), cx);
+                    p.set_recent(if no_recent { Vec::new() } else { recent() }, cx);
                 });
                 // Answer the panel the way the app will: a focus for an opened
                 // session, and a line on stdout for everything else.

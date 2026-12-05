@@ -13,24 +13,23 @@
 
 use crate::assets::icon;
 use crate::model::SessionState;
-use crate::theme::{self, Theme};
+use crate::theme;
 use crate::ui::motion;
 use crate::ui::shell::input::{InputEvent, TextInput};
 use gpui::{
     AnimationExt as _, MouseButton, AnyElement, App, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, Render, Rgba, SharedString, Subscription, Window, actions, div, hsla, point,
-    prelude::*, px, rgb, svg,
+    prelude::*, px, rgb, rgba, svg,
 };
 use std::time::Instant;
 mod clock;
 mod detail;
 mod frame;
 pub mod frameless;
+mod glass;
 mod list;
-mod marks;
 pub mod place;
 use frame::{Drag, control};
-use marks::*;
 
 actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn, Back]);
 
@@ -38,26 +37,37 @@ const CONTEXT: &str = "KunaiQuick";
 
 /// The panel is a fixed size, the same place whether there is one session or
 /// thirty: it is filled by sections (what is live, what ran recently, what
-/// can be started) rather than stretched around a single row.
+/// can be started) rather than stretched around a single row. 475 is four
+/// sessions and the first three things to start, exactly.
 pub const PANEL_W: f32 = 720.;
-pub const PANEL_H: f32 = 470.;
-/// The window is the panel plus a transparent margin its shadow falls into.
-const PAD: f32 = 36.;
+pub const PANEL_H: f32 = 475.;
+/// The margin around the panel inside its window. On a Mac the window is the
+/// panel exactly: the system draws the shadow and the blur, and a window any
+/// larger is what showed as a ghost box around it (see frameless.rs).
+/// Elsewhere the window is the panel plus a transparent margin that the
+/// panel's own shadow falls into.
+pub const PAD: f32 = if cfg!(target_os = "macos") { 0. } else { 36. };
 pub const WINDOW_W: f32 = PANEL_W + 2. * PAD;
 pub const WINDOW_H: f32 = PANEL_H + 2. * PAD;
+/// The card's corner, which the Mac's blur is cut to as well.
+pub const RADIUS: f32 = 20.;
 
-const HEADER_H: f32 = 60.;
-const FOOTER_H: f32 = 52.;
-const ROW_H: f32 = 40.;
-const SECTION_H: f32 = 30.;
-/// Space above the first section, which the selection's spring counts from.
-const LIST_PAD: f32 = 2.;
-/// The list's side inset; the header's mark lines up with the rows' squares.
-const LIST_X: f32 = 8.;
-const ROW_X: f32 = 10.;
-/// The 26px square every row leads with, and the gap after it.
-const SQUARE: f32 = 26.;
-const SQUARE_GAP: f32 = 12.;
+/// The search row and the detail's header.
+const HEADER_H: f32 = 62.;
+const FOOTER_H: f32 = 46.;
+const ROW_H: f32 = 46.;
+/// A section's name: 10 above, a 14px line, 4 below.
+const SECTION_H: f32 = 28.;
+/// The list's inset on every side; the selection runs inside it.
+const LIST_PAD: f32 = 8.;
+/// A row's own inset, so its square sits 20px in from the card's edge, under
+/// the magnifier.
+const ROW_X: f32 = 12.;
+/// The header's inset, which the magnifier and the back caret sit at.
+const HEAD_X: f32 = 22.;
+/// The 28px square every row leads with, and the gap after it.
+const SQUARE: f32 = 28.;
+const SQUARE_GAP: f32 = 13.;
 
 /// A past session the panel offers to pick up again in kunai.
 #[derive(Clone, Debug)]
@@ -65,6 +75,8 @@ pub struct QuickRecent {
     pub id: String,
     pub title: String,
     pub project: Option<String>,
+    /// When it was last written to (epoch ms), shown as an age.
+    pub at_ms: Option<i64>,
 }
 
 /// What the panel can start, besides sessions.
@@ -78,7 +90,8 @@ pub enum QuickAction {
 }
 
 impl QuickAction {
-    pub const ALL: [QuickAction; 5] = [Self::NewSession, Self::OpenApp, Self::Reviews, Self::Usage, Self::Settings];
+    /// In the order the Start section lists them: what is reached for most first.
+    pub const ALL: [QuickAction; 5] = [Self::NewSession, Self::Usage, Self::Settings, Self::Reviews, Self::OpenApp];
 }
 
 /// One session as the list shows it.
@@ -92,6 +105,9 @@ pub struct QuickSession {
     pub activity: Option<String>,
     /// When the running turn started (epoch ms), so its clock can be shown live.
     pub started_ms: Option<i64>,
+    /// When it last finished a turn (epoch ms), so a resting session can say
+    /// how long it has rested.
+    pub last_ms: Option<i64>,
 }
 
 /// The opened session.
@@ -190,6 +206,8 @@ pub struct QuickPanel {
     drag: Drag,
     /// Dragged since it opened, so its place is worth remembering.
     moved: bool,
+    /// Drawn on the system's blur (a Mac), so the card can be thin glass.
+    glass: bool,
     focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -250,8 +268,8 @@ impl QuickPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::ui::shell::input::bind_keys(cx);
         bind_keys(cx);
-        let query = cx.new(|cx| TextInput::new("Search sessions and actions", cx));
-        let reply = cx.new(|cx| TextInput::new("Reply", cx));
+        let query = cx.new(|cx| TextInput::new("Search kunai", cx).placeholder_color(glass::faint()));
+        let reply = cx.new(|cx| TextInput::new("Reply", cx).placeholder_color(glass::faint()));
         let subs = vec![
             cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| this.on_query(ev, window, cx)),
             cx.subscribe_in(&reply, window, |this, _, ev: &InputEvent, window, cx| this.on_reply(ev, window, cx)),
@@ -274,9 +292,16 @@ impl QuickPanel {
             beating: false,
             drag: Drag::Idle,
             moved: false,
+            glass: false,
             focus_handle: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// The window behind the panel blurs what is behind it, so the card can
+    /// be drawn as thin glass rather than near-opaque.
+    pub fn set_glass(&mut self, on: bool) {
+        self.glass = on;
     }
 
     /// Gives the keyboard to the field the current view types into.

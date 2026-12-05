@@ -137,6 +137,9 @@ pub struct TextInput {
     focus: FocusHandle,
     pub content: String,
     placeholder: SharedString,
+    /// The placeholder's colour, where the field sits on something other
+    /// than the app's own canvas (the quick panel's glass).
+    placeholder_color: Option<gpui::Rgba>,
     mono: bool,
     secret: bool,
     digits: bool,
@@ -163,6 +166,7 @@ impl TextInput {
             focus: cx.focus_handle(),
             content: String::new(),
             placeholder: placeholder.into(),
+            placeholder_color: None,
             mono: false,
             secret: false,
             digits: false,
@@ -177,6 +181,12 @@ impl TextInput {
             scroll_x: px(0.),
             selecting: false,
         }
+    }
+
+    /// Draws the placeholder in `color` instead of the theme's third text.
+    pub fn placeholder_color(mut self, color: gpui::Rgba) -> Self {
+        self.placeholder_color = Some(color);
+        self
     }
 
     /// Paths and codes read better in mono.

@@ -61,7 +61,7 @@ mod tests {
     use super::*;
 
     fn row(state: SessionState, started_ms: Option<i64>) -> QuickSession {
-        QuickSession { id: "s".into(), title: "t".into(), project: None, state, activity: None, started_ms }
+        QuickSession { id: "s".into(), title: "t".into(), project: None, state, activity: None, started_ms, last_ms: None }
     }
 
     #[test]

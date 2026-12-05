@@ -2407,17 +2407,31 @@ workspace and is not part of the Go build or the release workflow yet.
 - **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over
-  anything, a full-screen video included (GPUI's PopUp window kind already
-  joins every Space on macOS). A fixed-size panel in sections: live sessions
-  by how much they want you, a few recent ones to resume, and actions (new
-  session, Reviews, Usage, Settings), each row led by the sidebar's tinted
-  square; one pill at the foot names what Enter will do. Enter opens a live
-  session to read its last reply, allow or deny (Cmd+Y/N), reply, or stop. A
-  session opened there uses its own connection, opened quietly and closed with
-  the panel. While the panel has focus it holds the keyboard, so the system
-  never sees the shortcut: the panel answers the same keys itself to close.
-  The shortcut's own key release moves focus on X11, so the panel only treats
-  losing focus as "clicked elsewhere" once it has actually held it.
+  anything. It is the owner's "L . Frosted" design (`.claude/quick-spec/L1`,
+  `L2`): warm glass, a search row, rows of a tinted square, title, project
+  and state ("Needs you", a live clock, "4m"), the selection a brighter pane,
+  and a footer naming what Enter and Cmd+Enter do. A fixed-size panel in
+  sections: live sessions by how much they want you, a few recent ones to
+  resume, and Start (new session, Usage, Settings, Reviews, open kunai). Enter
+  opens a live session to read its last reply, allow or deny (Cmd+Y/N), reply,
+  or stop (Cmd+.). A session opened there uses its own connection, opened
+  quietly and closed with the panel. While the panel has focus it holds the
+  keyboard, so the system never sees the shortcut: the panel answers the same
+  keys itself to close. The shortcut's own key release moves focus on X11, so
+  the panel only treats losing focus as "clicked elsewhere" once it has
+  actually held it.
+  **The glass is real only on a Mac, and only because the window IS the
+  panel** (`ui/quick/frameless.rs`). GPUI's `Blurred` background puts the
+  system's blur under the whole window, square; the window used to be the
+  panel plus a shadow margin, which is the ghost box the owner saw. So on a
+  Mac the margin is 0, the blur view is cut to the card's 20px corners (a
+  stretchable mask image, and the layer's corners as a second hold), and the
+  shadow is the system's, re-read once the panel has painted. A GPUI shadow
+  would need the margin back and darkens translucent glass from underneath,
+  since it is not cut out under the card. The card is 72% over the blur; with
+  no blur (Linux, or a Mac where the blur view could not be found) it is 94%,
+  and elsewhere the window keeps its margin for a GPUI-drawn shadow. The Mac
+  glass has to be judged by eye there: nothing on the Linux box can show it.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

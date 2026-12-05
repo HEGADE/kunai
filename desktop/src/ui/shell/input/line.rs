@@ -157,7 +157,7 @@ impl Element for LineElement {
         let t = theme::calm();
         let empty = input.content.is_empty();
         let (text, color): (SharedString, gpui::Hsla) =
-            if empty { (input.placeholder.clone(), t.text3.into()) } else { (input.display().into(), style.color) };
+            if empty { (input.placeholder.clone(), input.placeholder_color.unwrap_or(t.text3).into()) } else { (input.display().into(), style.color) };
         let run = TextRun { len: text.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
         let runs = match input.marked.as_ref().filter(|_| !empty && !input.secret) {
             Some(m) => vec![
