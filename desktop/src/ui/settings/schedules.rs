@@ -3,23 +3,25 @@
 // folder or as the next turn of an existing one.
 //
 // Jobs live on the machine that runs them, so this section is about the
-// picked machine like every other one under its name. A job can be paused,
-// edited and deleted; its last outcome ("fired", "skipped (overdue)",
-// "error: ...") is shown under it, because "did my job run?" must be
-// answerable from here. A one-time job that has fired reads "done", not
-// "paused": the scheduler turns it off itself.
+// picked machine like every other tab under the machine card. A row is a job:
+// its name, when it fires next and a switch to pause it. Clicking it opens
+// the job's form under it, where it can be changed or deleted, and where its
+// last outcome ("fired", "skipped (overdue)", "error: ...") is said, because
+// "did my job run?" must be answerable from here. A failed run says so on the
+// row itself. A one-time job that has fired reads "done", not "paused": the
+// scheduler turns it off itself.
 //
-// The form reads back what it will arm as a short expression before the
+// The form reads back what it will arm as a short expression beside its
 // button, so what is being committed is checked before it is.
 
 mod form;
 
-use super::{SettingsView, fail};
 use super::clock;
-use super::widgets::{self, Weight, button, row};
+use super::look::look;
+use super::rows::{self, Dot};
+use super::{SettingsView, fail};
 use crate::api::settings::{HistoryEntry, Job, MachineStats, Target, Trigger, req};
-use crate::theme;
-use gpui::{AnyElement, App, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, SharedString, div, prelude::*};
 
 const MODES: [(&str, &str); 4] =
     [("acceptEdits", "Accept edits"), ("auto", "Auto"), ("default", "Ask (interactive)"), ("plan", "Plan (read-only)")];
@@ -58,7 +60,7 @@ pub struct State {
     jobs: Vec<Job>,
     loaded: bool,
     error: Option<String>,
-    form: Option<Form>,
+    pub(super) form: Option<Form>,
     history: Vec<HistoryEntry>,
     busy: bool,
 }
@@ -250,109 +252,81 @@ impl SettingsView {
 
     /// Opens the form for a new schedule, its prompt focused.
     fn start_new_schedule(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.close_flows(cx);
         self.open_form(None, cx);
-        self.inputs.sched_prompt.update(cx, |i, cx| i.focus(window, cx));
+        Self::focus(&self.inputs.sched_prompt, window, cx);
         cx.notify();
     }
 
-    pub(super) fn render_schedules(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let now = clock::now_secs();
-        let off = clock::local_offset();
-        let stats = self.sel_stats().cloned();
-        let mut out = div().flex().flex_col();
-        if let Some(e) = &self.sched.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(10.)));
+    /// Opens a job's form under its row, or closes it if it is open.
+    fn edit_schedule(&mut self, job: Job, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let open = self.sched.form.as_ref().and_then(|f| f.editing.as_ref()).is_some_and(|j| j.id == job.id);
+        self.close_flows(cx);
+        if !open {
+            self.open_form(Some(job), cx);
+            Self::focus(&self.inputs.sched_prompt, window, cx);
         }
+        cx.notify();
+    }
+
+    /// The Automation tab: the schedules, then what the machine may do while
+    /// nobody is watching it.
+    pub(super) fn render_automation(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![self.render_schedules(window, cx), self.render_unattended(cx)]
+    }
+
+    fn render_schedules(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
+        let l = look();
+        let now = clock::now_secs();
+        let stats = self.sel_stats().cloned();
         let open = self.sched.form.is_some();
         let editing_id = self.sched.form.as_ref().and_then(|f| f.editing.as_ref()).map(|j| j.id.clone());
-
+        let mut group = rows::group();
         let jobs = self.sched.jobs.clone();
-        if jobs.is_empty() {
-            if !self.sched.loaded {
-                out = out.child(widgets::sub_text("Reading the schedules\u{2026}"));
-            } else if !open {
-                let new = button("schedule-new", "New schedule", Weight::Solid, true, cx.listener(|this, _, window, cx| this.start_new_schedule(window, cx)));
-                out = out.child(widgets::empty("Nothing is scheduled on this machine.", Some(new.into_any_element())));
-            }
-            if open {
-                out = out.child(self.render_schedule_form(cx));
-            }
-            return out.into_any_element();
+        if jobs.is_empty() && !open {
+            group = group.child(rows::row(true).child(rows::quiet(if self.sched.loaded { "Nothing scheduled" } else { "Reading the schedules\u{2026}" })));
         }
-        let mut list = widgets::list();
         for (i, job) in jobs.iter().enumerate() {
-            let done = !job.enabled && !job.rearm && !job.last_status.is_empty() && !job.last_status.starts_with("error");
+            let failed = job.last_status.starts_with("error");
             let when = status_text(job, stats.as_ref(), now);
             let toggled = job.clone();
             let edit = job.clone();
-            let del = job.id.clone();
-            let editing = self.sched.form.as_ref().and_then(|f| f.editing.as_ref()).is_some_and(|j| j.id == job.id);
-            list = list.child(
-                row(i == 0)
-                    .child(widgets::switch(
-                        SharedString::from(format!("job-toggle-{i}")),
-                        job.enabled,
-                        true,
-                        cx.listener(move |this, _, _, cx| this.toggle_job(toggled.clone(), cx)),
-                    ))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("job-{i}")))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .cursor_pointer()
-                            .when(!job.enabled, |d| d.opacity(0.7))
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(if job.name.is_empty() { "Scheduled prompt".to_string() } else { job.name.clone() }),
-                            )
-                            .child(widgets::sub_text(summary(job, &self.sched.history, off)))
-                            .when(!job.last_status.is_empty(), |d| {
-                                let text = format!("last: {}", job.last_status);
-                                d.child(if job.last_status.starts_with("error") { widgets::bad_text(text) } else { widgets::mono_text(text).text_color(theme::calm().text3) })
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_form(Some(edit.clone()), cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(widgets::mono_text(when).text_color(if done { t.ok } else { t.text2 }))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("job-delete-{i}")))
-                            .size(px(28.))
-                            .rounded(px(7.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::calm().sunk))
-                            .child(widgets::ico("x", 15., t.text3))
-                            .on_click(cx.listener(move |this, _, _, cx| this.delete_job(del.clone(), cx))),
-                    ),
+            let col = rows::col()
+                .when(failed, |d| d.children(rows::status(Dot::Bad, "Failed")))
+                .when(!failed, |d| d.child(rows::value(when)))
+                .child(div().ml_auto().child(rows::switch(
+                    SharedString::from(format!("job-toggle-{i}")),
+                    job.enabled,
+                    !self.sched.busy,
+                    cx.listener(move |this, _, _, cx| this.toggle_job(toggled.clone(), cx)),
+                )));
+            group = group.child(
+                rows::row(i == 0)
+                    .id(SharedString::from(format!("job-{i}")))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(look().flow_bg))
+                    .child(rows::icon_cell(rows::ico("clock-counter-clockwise", 15., l.text2)))
+                    .child(rows::label(if job.name.is_empty() { "Scheduled prompt".to_string() } else { job.name.clone() }).when(!job.enabled, |d| d.text_color(l.text2)))
+                    .child(col)
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_schedule(edit.clone(), window, cx))),
             );
             // An edit opens under the job it changes, so which one is being
             // changed is never in doubt.
-            if editing {
-                list = list.child(self.render_schedule_form(cx));
+            if editing_id.as_deref() == Some(job.id.as_str()) {
+                group = group.children(self.render_schedule_form(window, cx));
             }
         }
-        out = out.child(list);
-        if !open {
-            out = out.child(widgets::add_button("schedule-new", "New schedule", cx.listener(|this, _, window, cx| this.start_new_schedule(window, cx))));
-        } else if editing_id.is_none() {
-            out = out.child(self.render_schedule_form(cx));
+        if open && editing_id.is_none() {
+            group = group.children(self.render_schedule_form(window, cx));
         }
-        out.into_any_element()
+        let mut body = div().flex().flex_col().child(group);
+        if let Some(e) = &self.sched.error {
+            body = body.child(rows::bad_note(e.clone()));
+        } else if let Some(n) = self.schedule_note(cx) {
+            body = body.child(n);
+        }
+        let add = (!open).then(|| rows::add_action("schedule-new", "New", cx.listener(|this, _, window, cx| this.start_new_schedule(window, cx))));
+        rows::section("Schedules", add, body).into_any_element()
     }
 }
 

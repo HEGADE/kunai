@@ -8,6 +8,7 @@
 // conversation view and the composer are the conversation side's entities; the
 // shell feeds them view models and turns their events into commands.
 
+mod dock;
 mod forms;
 mod account;
 mod agenttrace;
@@ -32,7 +33,7 @@ use crate::api::chat::ChatState;
 use crate::api::sidebar::LiveRow;
 use crate::api::socket::{ConnStatus, SessionSocket, SocketUpdate};
 use crate::api::wire::{Command, CreateSession, HistoryEntry, Meta, Stats, Usage};
-use crate::app::{Dismiss, NewSession, Search, ToggleSidebar};
+use crate::app::{Dismiss, NewSession, Search, ToggleSettings, ToggleSidebar};
 use crate::model::{self, Conversation, SessionState, SessionSummary};
 use crate::theme;
 use crate::ui::brand::{self, Brand};
@@ -75,7 +76,6 @@ pub(super) enum Screen {
     Session,
     Usage,
     Reviews,
-    Settings,
 }
 
 struct OpenSession {
@@ -146,6 +146,8 @@ pub struct Shell {
     usage_view: Option<Entity<UsageView>>,
     reviews_view: Option<Entity<ReviewsView>>,
     settings_view: Option<Entity<SettingsView>>,
+    /// Settings, docked on the right (dock.rs).
+    dock: dock::Dock,
     live: Vec<Meta>,
     history: Vec<HistoryEntry>,
     stats: Stats,
@@ -245,6 +247,7 @@ impl Shell {
             usage_view: None,
             reviews_view: None,
             settings_view: None,
+            dock: Default::default(),
             live: Vec::new(),
             history: Vec::new(),
             stats: Stats::default(),
@@ -1175,10 +1178,6 @@ impl Shell {
                     v.update(cx, |v, cx| v.refresh(cx));
                 }
             }
-            Screen::Settings => {
-                let v = self.settings_view.get_or_insert_with(|| cx.new(|cx| SettingsView::new(client, cx))).clone();
-                v.update(cx, |v, cx| v.refresh(cx));
-            }
             Screen::Home | Screen::Session => {}
         }
         cx.notify();
@@ -1591,10 +1590,6 @@ impl Shell {
                 Some(v) => full(v.clone().into_any_element()),
                 None => div().into_any_element(),
             },
-            Screen::Settings => match &self.settings_view {
-                Some(v) => full(v.clone().into_any_element()),
-                None => div().into_any_element(),
-            },
         }
     }
 }
@@ -1612,6 +1607,7 @@ impl Render for Shell {
             .child(self.render_topbar(window, cx))
             .child(self.render_screen(window, cx));
 
+        let dock = self.render_dock(window, cx);
         let overlay = self.render_overlay(window, cx);
         let add_machine = crate::ui::addmachine::render(cx);
         let toasts = toast::render(cx, 62.);
@@ -1636,7 +1632,14 @@ impl Render for Shell {
                     this.open_palette(false, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_overlay(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.overlay.is_some() {
+                    this.close_overlay(window, cx);
+                } else {
+                    this.dismiss_settings(cx);
+                }
+            }))
             .relative()
             .size_full()
             .flex()
@@ -1645,6 +1648,7 @@ impl Render for Shell {
             .font_family(theme::SANS)
             .child(self.render_sidebar(window, cx))
             .child(main)
+            .children(dock)
             .children(overlay)
             .children(add_machine)
             .children(toasts)

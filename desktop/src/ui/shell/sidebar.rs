@@ -99,8 +99,8 @@ impl Shell {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
             )
             .child(
-                nav_item("nav-settings", ico("gear-six", 18., t.text2).into_any_element(), "Settings", None, None, screen == Screen::Settings)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx))),
+                nav_item("nav-settings", ico("gear-six", 18., t.text2).into_any_element(), "Settings", None, None, self.settings_open())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
             );
 
         let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
@@ -363,8 +363,8 @@ impl Shell {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
             )
             .child(
-                item("rail-settings", ico("gear-six", 18., t.text2).into_any_element(), screen == Screen::Settings)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx))),
+                item("rail-settings", ico("gear-six", 18., t.text2).into_any_element(), self.settings_open())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
             );
 
         div()

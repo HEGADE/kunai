@@ -11,35 +11,47 @@
 // masked field and a model per slot. The server says which kinds take a key
 // and what their models and defaults are (/api/providers/kinds), so this
 // screen and the web's cannot disagree. Once saved the key never comes back:
-// a row says only that one is set, and editing without retyping keeps it.
+// a row says only whether one is set, and editing without retyping keeps it.
+//
+// The group lists every kind, added or not, so what can be added is visible
+// at rest; the flow's rows (providers/flow.rs) open under the kind's row.
 
 mod flow;
 
+use super::look::look;
+use super::rows::{self, Dot, Item};
 use super::{SettingsView, fail};
-use super::widgets::{self, Weight, button, row};
 use crate::api::settings::{Api, LoginStart, LoginStatus, Provider, ProviderKind, req};
-use crate::theme;
 use crate::ui::brand::{self, Brand};
-use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
 use std::collections::HashMap;
 
 /// The slots a keyed provider maps, in the order they are shown.
 const SLOTS: [(&str, &str); 3] = [("opus", "Opus slot"), ("sonnet", "Sonnet slot"), ("haiku", "Haiku slot")];
 
-/// A provider kind kunai can sign into; `pfx` narrows the model list to its
-/// own models.
+/// A provider kind kunai can sign into. `id` is what its login is started
+/// with, `provider_kind` what the server calls a saved one, and `pfx`
+/// narrows the model list to its own models.
 struct Kind {
     id: &'static str,
+    provider_kind: &'static str,
     name: &'static str,
-    hint: &'static str,
     pfx: &'static [&'static str],
 }
 
 const KINDS: [Kind; 3] = [
-    Kind { id: "codex", name: "Codex", hint: "OpenAI / ChatGPT", pfx: &["gpt", "codex", "o1", "o3", "o4"] },
-    Kind { id: "xai", name: "Grok", hint: "xAI", pfx: &["grok"] },
-    Kind { id: "kimi", name: "Kimi", hint: "Moonshot", pfx: &["kimi", "moonshot"] },
+    Kind { id: "codex", provider_kind: "codex", name: "Codex", pfx: &["gpt", "codex", "o1", "o3", "o4"] },
+    Kind { id: "xai", provider_kind: "grok", name: "Grok", pfx: &["grok"] },
+    Kind { id: "kimi", provider_kind: "kimi", name: "Kimi", pfx: &["kimi", "moonshot"] },
 ];
+
+/// Which kind a flow is about: one signed into (an index of KINDS) or one
+/// set up with a key (an index of the server's kinds).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KindRef {
+    SignIn(usize),
+    Keyed(usize),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Step {
@@ -58,7 +70,9 @@ pub struct State {
     list: Vec<Provider>,
     loaded: bool,
     error: Option<String>,
-    step: Step,
+    pub(super) step: Step,
+    /// The kind the open flow is about, so its rows open under that kind.
+    active: Option<KindRef>,
     picked: Option<usize>,
     login_id: String,
     login_api: Option<Api>,
@@ -141,6 +155,7 @@ impl SettingsView {
         self.prov.slots = slots_for(kind, existing.map(|p| &p.models));
         self.prov.editing = existing.map(|p| p.name.clone()).unwrap_or_default();
         self.prov.keyed = Some(ix);
+        self.prov.active = Some(KindRef::Keyed(ix));
         self.prov.flow_error = None;
         self.prov.step = Step::Key;
         Self::set_text(&self.inputs.provider_key, "", cx);
@@ -188,6 +203,7 @@ impl SettingsView {
         }
         let p = &mut self.prov;
         p.step = Step::Idle;
+        p.active = None;
         p.picked = None;
         p.login_id.clear();
         p.login_api = None;
@@ -205,7 +221,8 @@ impl SettingsView {
         Self::set_text(&self.inputs.provider_key, "", cx);
     }
 
-    /// Step 1 -> 2: a kind is picked and its login starts.
+    /// A kind is picked and its login starts; the wait row opens under the
+    /// kind's row at once, and the sign-in page opens once there is one.
     fn begin_provider(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.prov.busy {
             return;
@@ -213,6 +230,8 @@ impl SettingsView {
         let Some(m) = self.sel() else { return };
         let api = m.api.clone();
         self.prov.picked = Some(ix);
+        self.prov.active = Some(KindRef::SignIn(ix));
+        self.prov.step = Step::Link;
         self.prov.busy = true;
         self.prov.flow_error = None;
         let epoch = self.prov.epoch;
@@ -228,14 +247,18 @@ impl SettingsView {
             this.prov.busy = false;
             match res {
                 Ok(s) => {
+                    if !s.url.is_empty() {
+                        cx.open_url(&s.url);
+                    }
                     this.prov.login_id = s.login_id;
                     this.prov.url = s.url;
                     this.prov.login_api = Some(api);
                     this.prov.step = Step::Link;
                 }
                 Err(e) => {
-                    this.prov.flow_error = Some(e.to_string());
-                    this.prov.step = Step::Type;
+                    let name = KINDS[ix].name;
+                    this.reset_provider_flow(cx);
+                    fail(cx, format!("Could not start signing in to {name}"), e);
                 }
             }
         });
@@ -332,64 +355,138 @@ impl SettingsView {
     }
 
 
-    pub(super) fn render_providers(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let p = &self.prov;
-        let mut out = div().flex().flex_col().child(widgets::lead(
-            "Sign in once and kunai talks to the provider for you. Tools, edits and commands work exactly as they do on Claude; only the model behind them changes.",
-        ));
-        if let Some(e) = &p.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(6.)));
+    /// Starts adding a provider: the choice of kinds, inside the group.
+    fn start_add_provider(&mut self, cx: &mut Context<Self>) {
+        self.close_flows(cx);
+        self.prov.step = Step::Type;
+        cx.notify();
+    }
+
+    /// A kind's row was clicked while nothing of that kind is added: start it.
+    pub(super) fn start_kind(&mut self, k: KindRef, cx: &mut Context<Self>) {
+        self.close_flows(cx);
+        match k {
+            KindRef::SignIn(i) => self.begin_provider(i, cx),
+            KindRef::Keyed(i) => self.begin_keyed(i, None, cx),
         }
-        let mut list = widgets::list();
-        if !p.loaded {
-            list = list.child(row(true).child(widgets::sub_text("Checking\u{2026}")));
+    }
+
+    /// The kinds in the order the group lists them: the sign-in kinds, then
+    /// the keyed ones the server offers. (ref, provider kind, name, id)
+    pub(super) fn kind_rows(&self) -> Vec<(KindRef, String, String, String)> {
+        let mut out: Vec<(KindRef, String, String, String)> =
+            KINDS.iter().enumerate().map(|(i, k)| (KindRef::SignIn(i), k.provider_kind.to_string(), k.name.to_string(), k.id.to_string())).collect();
+        out.extend(self.prov.kinds.iter().enumerate().map(|(i, k)| (KindRef::Keyed(i), k.id.clone(), k.name.clone(), k.id.clone())));
+        out
+    }
+
+    pub(super) fn render_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut group = rows::group();
+        if !self.prov.loaded {
+            group = group.child(rows::row(true).child(rows::quiet("Checking\u{2026}")));
         }
-        for (i, pr) in p.list.iter().enumerate() {
-            let name = pr.name.clone();
-            let model = pr.model();
-            let keyed = p.kinds.iter().position(|k| k.id == pr.kind);
-            // A keyed provider says whether its key is there, never what it is.
-            let sub = keyed.map(|_| SharedString::from(if pr.has_token { "API key saved" } else { "No API key: edit to add one" }));
-            let edit = keyed.map(|k| {
-                let pr = pr.clone();
-                button(SharedString::from(format!("edit-provider-{i}")), "Edit", Weight::Ghost, true, cx.listener(move |this, _, _, cx| {
-                    this.reset_provider_flow(cx);
-                    this.begin_keyed(k, Some(&pr), cx);
-                }))
-            });
-            list = list.child(
-                row(i == 0)
-                    .child(brand::mark(brand_of_kind(&pr.kind, &pr.name, &model), 16.))
-                    .child(widgets::label(pr.name.clone(), sub))
-                    .when(!model.is_empty(), |d| d.child(widgets::mono_text(model).text_color(t.text3)))
-                    .children(edit)
-                    .child(button(
-                        SharedString::from(format!("remove-provider-{i}")),
-                        "Remove",
-                        Weight::Danger,
-                        true,
-                        cx.listener(move |this, _, _, cx| this.remove_provider(name.clone(), cx)),
-                    )),
-            );
+        let kinds = self.kind_rows();
+        let list = self.prov.list.clone();
+        let mut first = true;
+        // A provider whose kind is none of the listed ones still gets a row.
+        let known: Vec<String> = kinds.iter().map(|k| k.1.clone()).collect();
+        let strays: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| !known.contains(&pr.kind)).collect();
+        for (kref, kind, name, id) in kinds.iter().cloned() {
+            if !self.prov.loaded {
+                break;
+            }
+            let mine: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| pr.kind == kind).collect();
+            let active = self.prov.active == Some(kref) && self.prov.step != Step::Type;
+            if mine.is_empty() || (active && self.prov.editing.is_empty()) {
+                let status = if active { rows::value("Signing in\u{2026}") } else { rows::quiet("Not added") };
+                let idle = self.prov.step == Step::Idle;
+                let el = rows::row(first)
+                    .id(SharedString::from(format!("provider-kind-{id}")))
+                    .child(rows::icon_cell(div().opacity(0.8).child(brand::mark(brand_of_kind(&kind, &name, ""), 14.))))
+                    .child(rows::label(name.clone()))
+                    .child(rows::col().child(if active && self.prov.step == Step::Key { rows::value("Adding\u{2026}") } else { status }))
+                    .when(idle && mine.is_empty(), |d| {
+                        d.cursor_pointer().hover(|s| s.bg(look().flow_bg)).on_click(cx.listener(move |this, _, _, cx| this.start_kind(kref, cx)))
+                    });
+                if mine.is_empty() || active {
+                    group = group.child(el);
+                    first = false;
+                }
+            }
+            for (i, pr) in mine {
+                let editing = active && self.prov.editing == pr.name;
+                group = group.child(self.provider_row(i, &pr, first, kref, cx));
+                first = false;
+                if editing {
+                    group = group.children(self.provider_flow_rows(window, cx));
+                }
+            }
+            if active && self.prov.editing.is_empty() {
+                group = group.children(self.provider_flow_rows(window, cx));
+            }
         }
-        out = out.child(list);
-        if p.step == Step::Idle && p.loaded {
-            let start = cx.listener(|this, _, _, cx| {
-                this.prov.step = Step::Type;
-                cx.notify();
-            });
-            out = out.child(if p.list.is_empty() {
-                let what = if p.kinds.is_empty() { "No providers yet. Sign in to Codex, Grok or Kimi." } else { "No providers yet. Sign in to Codex, Grok or Kimi, or paste a GLM key." };
-                widgets::empty(what, Some(button("add-provider", "Add provider", Weight::Solid, true, start).into_any_element()))
-            } else {
-                div().child(widgets::add_button("add-provider", "Add provider", start))
-            });
+        for (i, pr) in strays {
+            group = group.child(self.provider_row(i, &pr, first, KindRef::SignIn(usize::MAX), cx));
+            first = false;
         }
-        if p.step != Step::Idle {
-            out = out.child(self.render_provider_flow(cx));
+        if self.prov.step == Step::Type {
+            group = group.children(self.provider_flow_rows(window, cx));
         }
-        out.into_any_element()
+        let mut body = div().flex().flex_col().child(group);
+        if let Some(e) = self.prov.error.clone().or(self.prov.flow_error.clone()) {
+            body = body.child(rows::bad_note(e));
+        } else if let Some(n) = self.provider_note() {
+            body = body.child(n);
+        }
+        let add = (self.prov.step == Step::Idle && self.prov.loaded).then(|| rows::add_action("add-provider", "Add", cx.listener(|this, _, _, cx| this.start_add_provider(cx))));
+        rows::section("Other models", add, body).into_any_element()
+    }
+
+    /// One added provider: its model in the column; the row's menu edits a
+    /// keyed one and removes any.
+    fn provider_row(&mut self, i: usize, pr: &Provider, first: bool, kref: KindRef, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("provider-{i}");
+        let model = pr.model();
+        let keyed = self.prov.kinds.iter().position(|k| k.id == pr.kind);
+        let mut entries = Vec::new();
+        if keyed.is_some() {
+            entries.push(Item::new("edit", if pr.has_token { "Edit" } else { "Add the API key" }));
+        }
+        let mut remove = Item::new("remove", format!("Remove {}", pr.name)).danger();
+        if keyed.is_some() {
+            remove = remove.sep();
+        }
+        entries.push(remove);
+        let (name, edit) = (pr.name.clone(), pr.clone());
+        let menu = self.row_menu(&key, entries, cx, move |this, v, cx| match v.as_str() {
+            "edit" => {
+                if let Some(k) = keyed {
+                    this.close_flows(cx);
+                    this.prov.active = Some(kref);
+                    this.begin_keyed(k, Some(&edit), cx);
+                }
+            }
+            "remove" => this.remove_provider(name.clone(), cx),
+            _ => {}
+        });
+        // A keyed provider without its key cannot run, and says so.
+        let col = if keyed.is_some() && !pr.has_token {
+            rows::col().children(rows::status(Dot::Warn, "No API key"))
+        } else {
+            rows::col().child(rows::value(if model.is_empty() { "Added".to_string() } else { model.clone() }))
+        };
+        let k = key.clone();
+        rows::row(first)
+            .id(SharedString::from(key))
+            .relative()
+            .cursor_pointer()
+            .hover(|s| s.bg(look().flow_bg))
+            .child(rows::icon_cell(div().opacity(0.8).child(brand::mark(brand_of_kind(&pr.kind, &pr.name, &model), 14.))))
+            .child(rows::label(pr.name.clone()))
+            .child(col)
+            .children(menu)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx)))
+            .into_any_element()
     }
 }
 

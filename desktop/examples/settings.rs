@@ -1,19 +1,20 @@
-// The Settings screen on its own, against a real server, so it can be
-// developed and screenshot without the shell routing to it.
+// The Settings panel on its own, docked at the right of an empty window as
+// the app docks it, against a real server, so it can be developed and
+// screenshot without the rest of the app.
 //
 //   cargo run --example settings -- --server http://127.0.0.1:8894 [flags]
 //
 //   --server URL      the kunai server (default http://127.0.0.1:8443)
-//   --section NAME    open this section (machines, accounts, providers,
-//                     channels, schedules, network, unattended, reviews)
+//   --section NAME    open this tab (accounts, network, channels,
+//                     automation, github, app)
 //   --drive SCRIPT    after 3s, click and type through the window's own input
 //                     dispatch (see src/drive.rs)
 
-use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size};
+use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size};
 use kunai_desktop::api::Client;
 use kunai_desktop::assets::Assets;
 use kunai_desktop::theme;
-use kunai_desktop::ui::settings::{Section, SettingsView};
+use kunai_desktop::ui::settings::{SettingsView, Tab};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -23,22 +24,17 @@ struct Root {
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(theme::calm().canvas).child(self.settings.clone())
+        div()
+            .size_full()
+            .flex()
+            .bg(theme::calm().canvas)
+            .child(div().flex_1())
+            .child(div().w(px(400.)).h_full().border_l_1().border_color(rgb(0xe3e1dc)).child(self.settings.clone()))
     }
 }
 
-fn section(name: &str) -> Option<Section> {
-    Some(match name {
-        "machines" => Section::Machines,
-        "accounts" => Section::Accounts,
-        "providers" => Section::Providers,
-        "channels" => Section::Channels,
-        "schedules" => Section::Schedules,
-        "network" => Section::Network,
-        "unattended" => Section::Unattended,
-        "reviews" => Section::Reviews,
-        _ => return None,
-    })
+fn section(name: &str) -> Option<Tab> {
+    Tab::parse(name)
 }
 
 fn main() {

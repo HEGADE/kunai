@@ -185,6 +185,11 @@ impl TextInput {
         self
     }
 
+    /// Whether it is set in mono, for a frame drawn around it from outside.
+    pub fn is_mono(&self) -> bool {
+        self.mono
+    }
+
     /// Drawn as dots and never copied out.
     pub fn secret(mut self) -> Self {
         self.secret = true;

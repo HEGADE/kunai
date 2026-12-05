@@ -1,44 +1,45 @@
-// The Settings screen: the desktop app's own settings, and every kunai
-// machine's (accounts, providers, channels, schedules, network, unattended
-// work, the GitHub App). The shell renders it as a screen and never looks
-// inside.
+// Settings: a panel docked on the right edge of the main window (the shell
+// slides it in and out, ui/shell/dock.rs). It holds the desktop app's own
+// settings and every kunai machine's (accounts, providers, channels,
+// schedules, network, unattended work, the GitHub App).
 //
 // Contract with the shell (do not change the signatures without changing the
 // shell): `SettingsView::new(client, cx)` builds it, the shell calls `refresh`
-// each time the screen is opened, `open_accounts_for` lands on one machine's
-// accounts, and the view emits nothing.
+// each time the panel opens, `open_accounts_for` lands on one machine's
+// accounts, `dismiss` answers Escape (a menu, then a flow, before the panel
+// itself), and the view emits `SettingsEvent::Close` when its X is pressed.
 //
-// The page is chosen at the TOP: "This app" first, then one tab per machine,
-// then a quiet "Manage machines" that opens the fleet. A machine's settings
-// are one scrolling page read like a document, each section a heading, a
-// sentence saying what it is, and its rows; a contents list floats beside it
-// on a wide window. Which machine a switch changes is never in doubt, because
-// its name is the tab you are on.
+// Six tabs across the top; under them, for every tab but App, the machine
+// card says which machine the switches change, and Switch picks another.
 //
 // Files:
-//   mod.rs        state, plumbing, which page is up and what it loads
-//   page.rs       the frame: title, tabs, the document column, contents
-//   machines.rs   the fleet page: the list, finding and adding, updating
-//   app.rs        This app: the quick panel's shortcut
-//   accounts.rs   Claude accounts and signing one in from here; failover
-//   providers.rs  Codex, Grok, Kimi, GLM: the list; providers/flow.rs adds one
+//   mod.rs        state, plumbing, which tab is up and what it loads
+//   panel.rs      the frame: header, tabs, the machine card, the body
+//   look.rs       the panel's colours and geometry; rows.rs its pieces
+//   accounts.rs   Claude accounts, the account a session starts on, failover;
+//                 accounts/flow.rs adding one and signing one in again
+//   providers.rs  Codex, Grok, Kimi, GLM; providers/flow.rs adds one
+//   network.rs    the tailnet device and the network PIN (network/pin.rs)
 //   channels.rs   Telegram: token, pairing codes, who may use it
-//   schedules.rs  scheduled prompts: the list; schedules/form.rs the form
-//   network.rs    the tailnet device and the network PIN
+//   schedules.rs  scheduled prompts; schedules/form.rs the form
 //   unattended.rs keep awake, lid, the thermal guard
 //   reviews.rs    the GitHub App reviews post as, and what they run on
-//   widgets.rs    the shared pieces, clock.rs dates
+//   app.rs        This app: the quick panel's shortcut, the machines, About
+//   machines.rs   the fleet: reading it, updating, adding, removing
+//   widgets.rs    pieces the Add a machine sheet shares; clock.rs dates
 // The one-line text field is the app's own (ui/shell/input).
 
 mod accounts;
 mod app;
 mod channels;
 pub mod clock;
+mod look;
 mod machines;
 mod network;
-mod page;
+mod panel;
 mod providers;
 mod reviews;
+mod rows;
 mod schedules;
 mod unattended;
 pub mod widgets;
@@ -46,69 +47,55 @@ pub mod widgets;
 use crate::api::Client;
 use crate::api::settings::{Api, MachineInfo, MachineStats, Req, ThermalConfig, req};
 use crate::ui::shell::input::{InputEvent, TextInput};
-use gpui::{AnyElement, App, Context, Entity, ScrollHandle, SharedString, Window, prelude::*};
+use gpui::{AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Window, prelude::*};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Section {
-    Machines,
+pub enum Tab {
     Accounts,
-    Providers,
-    Channels,
-    Schedules,
     Network,
-    Unattended,
-    Reviews,
-    /// The desktop app itself on this computer (app.rs).
+    Channels,
+    Automation,
+    GitHub,
+    /// The desktop app itself on this computer, and the fleet.
     App,
 }
 
-impl Section {
-    /// A machine's page, top to bottom.
-    const MACHINE: [Section; 7] =
-        [Section::Accounts, Section::Providers, Section::Channels, Section::Schedules, Section::Network, Section::Unattended, Section::Reviews];
+impl Tab {
+    pub const ALL: [Tab; 6] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::App];
 
-    fn title(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            Section::Machines => "Machines",
-            Section::Accounts => "Accounts",
-            Section::Providers => "Providers",
-            Section::Channels => "Channels",
-            Section::Schedules => "Schedules",
-            Section::Network => "Network",
-            Section::Unattended => "Unattended",
-            Section::Reviews => "GitHub",
-            Section::App => "This app",
+            Tab::Accounts => "Accounts",
+            Tab::Network => "Network",
+            Tab::Channels => "Channels",
+            Tab::Automation => "Automation",
+            Tab::GitHub => "GitHub",
+            Tab::App => "App",
         }
     }
 
-    /// What the section is, said once: a settings page that lists only nouns
-    /// makes you open every one to find the switch you came for.
-    fn blurb(self) -> &'static str {
+    fn icon(self) -> &'static str {
         match self {
-            Section::Machines => "Every machine running kunai on your tailnet, and what each one is running.",
-            Section::Accounts => "The Claude subscriptions this machine can run sessions on.",
-            Section::Providers => "Non-Claude models this machine can run the same agent on.",
-            Section::Channels => "Ways to reach this machine other than the app.",
-            Section::Schedules => "Prompts this machine runs on its own, at a set time or when a usage limit resets.",
-            Section::Network => "Who on your network can reach this machine, and how they prove it.",
-            Section::Unattended => "What this machine may do while nobody is watching it.",
-            Section::Reviews => "The GitHub App this machine posts pull request reviews as.",
-            Section::App => "The desktop app on this computer: how you reach it from anywhere.",
+            Tab::Accounts => "user-circle",
+            Tab::Network => "globe-simple",
+            Tab::Channels => "chat-circle-text",
+            Tab::Automation => "clock-counter-clockwise",
+            Tab::GitHub => "git-branch",
+            Tab::App => "gear-six",
         }
+    }
+
+    /// For a command line: "network" -> Network.
+    pub fn parse(s: &str) -> Option<Tab> {
+        Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(s))
     }
 }
 
-/// Which page the tabs have up.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page {
-    /// The desktop app's own settings.
-    App,
-    /// The picked machine's settings, all sections on one page.
-    Machine,
-    /// Manage machines: the fleet.
-    Fleet,
+pub enum SettingsEvent {
+    /// The panel's own X: the shell slides it away.
+    Close,
 }
 
 /// One machine of the fleet, as Settings sees it.
@@ -131,36 +118,34 @@ pub(crate) struct Inputs {
     app_id: Entity<TextInput>,
     app_key: Entity<TextInput>,
     pin: Entity<TextInput>,
+    pin_again: Entity<TextInput>,
     sched_prompt: Entity<TextInput>,
     sched_cwd: Entity<TextInput>,
     sched_offset: Entity<TextInput>,
     sched_at: Entity<TextInput>,
-    soft_c: Entity<TextInput>,
-    max_hours: Entity<TextInput>,
-    hard_c: Entity<TextInput>,
 }
 
 pub struct SettingsView {
     client: Client,
     hub: Api,
-    page: Page,
+    tab: Tab,
     machines: Vec<Machine>,
     machines_loaded: bool,
-    /// The machine the machine page is about; None means this one.
+    /// The machine the tabs are about; None means this one.
     picked: Option<String>,
-    /// Which picker menu is open, and the one a click outside just closed (a
-    /// click on its own picker closes it first and must not reopen it).
+    /// Which menu is open, and the one a click outside just closed (a click
+    /// on its own opener closes it first and must not reopen it).
     menu: Option<String>,
     menu_closed: Option<(String, Instant)>,
-    /// When the screen was last drawn: polling stops once it is not on screen.
+    /// When the panel was last drawn: polling stops once it is not on screen.
     drawn: Instant,
     ticks: u64,
-    /// The page's scroll, which also says which section is in view.
     scroll: ScrollHandle,
-    /// The section last picked in the contents list: near the bottom of the
-    /// page a short section can never reach the top, and the list must still
-    /// say the one you asked for.
-    toc_pick: Option<Section>,
+    /// The panel's own focus, so Escape still reaches the shell once the
+    /// field that had the keyboard is gone (a flow moved on, or closed).
+    focus: FocusHandle,
+    /// Set while drawing when a field drawn this frame has the keyboard.
+    focus_drawn: std::cell::Cell<bool>,
     inputs: Inputs,
     mach: machines::State,
     acc: accounts::State,
@@ -173,29 +158,29 @@ pub struct SettingsView {
     app: app::State,
 }
 
+impl EventEmitter<SettingsEvent> for SettingsView {}
+
 impl SettingsView {
     pub fn new(client: Client, cx: &mut Context<Self>) -> Self {
-        let field = |cx: &mut Context<Self>, ph: &str, f: fn(TextInput) -> TextInput| cx.new(|cx| f(TextInput::new(ph.to_string(), cx).framed()));
+        let field = |cx: &mut Context<Self>, ph: &str, f: fn(TextInput) -> TextInput| cx.new(|cx| f(TextInput::new(ph.to_string(), cx)));
         let plain = |i: TextInput| i;
         let inputs = Inputs {
-            machine_label: field(cx, "Studio Mac", plain),
+            machine_label: field(cx, "Label", plain),
             machine_url: field(cx, "https://host.tailnet.ts.net:8443", TextInput::mono),
-            account_name: field(cx, "Work", plain),
-            account_code: field(cx, "paste it here", TextInput::mono),
-            provider_code: field(cx, "paste it here", TextInput::mono),
+            account_name: field(cx, "Name this account", plain),
+            account_code: field(cx, "paste code", TextInput::mono),
+            provider_code: field(cx, "paste code", TextInput::mono),
             provider_key: field(cx, "Paste your API key", TextInput::secret),
             channel_token: field(cx, "Bot token", TextInput::secret),
             app_id: field(cx, "4426586", TextInput::digits),
             // A pasted private key keeps its line breaks: the server needs them.
-            app_key: field(cx, "-----BEGIN RSA PRIVATE KEY-----", |i| i.mono().keep_breaks()),
-            pin: field(cx, "000000", TextInput::digits),
+            app_key: field(cx, "Paste or choose .pem", |i| i.mono().keep_breaks()),
+            pin: field(cx, "6 to 12 digits", TextInput::digits),
+            pin_again: field(cx, "Again", TextInput::digits),
             sched_prompt: field(cx, "What should Claude do?", plain),
             sched_cwd: field(cx, "/path/to/project", TextInput::mono),
             sched_offset: field(cx, "1", TextInput::digits),
             sched_at: field(cx, "2026-12-06 09:30", TextInput::mono),
-            soft_c: field(cx, "90", TextInput::digits),
-            max_hours: field(cx, "0", TextInput::digits),
-            hard_c: field(cx, "100", TextInput::digits),
         };
         Self::on_enter(&inputs.machine_url, cx, |this, cx| this.add_machine(cx));
         Self::on_enter(&inputs.account_name, cx, |this, cx| this.begin_account_link(cx));
@@ -203,13 +188,12 @@ impl SettingsView {
         Self::on_enter(&inputs.provider_code, cx, |this, cx| this.finish_provider_login(cx));
         Self::on_enter(&inputs.provider_key, cx, |this, cx| this.save_keyed_provider(cx));
         Self::on_enter(&inputs.channel_token, cx, |this, cx| this.connect_channel(cx));
-        Self::on_enter(&inputs.pin, cx, |this, cx| this.save_pin(cx));
-        Self::on_enter(&inputs.soft_c, cx, |this, cx| this.commit_limits(cx));
-        Self::on_enter(&inputs.max_hours, cx, |this, cx| this.commit_limits(cx));
-        Self::on_enter(&inputs.hard_c, cx, |this, cx| this.commit_limits(cx));
-        // Typing re-renders the parts of the page that judge the text (the
-        // PIN rule line, the Save buttons that need a value).
+        Self::on_enter(&inputs.pin_again, cx, |this, cx| this.save_pin(cx));
+        Self::on_enter(&inputs.app_key, cx, |this, cx| this.save_app(cx));
+        // Typing re-renders the rows that judge the text (the PIN rule, the
+        // buttons that need a value).
         for i in [
+            &inputs.machine_label,
             &inputs.machine_url,
             &inputs.account_name,
             &inputs.account_code,
@@ -219,13 +203,11 @@ impl SettingsView {
             &inputs.app_id,
             &inputs.app_key,
             &inputs.pin,
+            &inputs.pin_again,
             &inputs.sched_prompt,
             &inputs.sched_cwd,
             &inputs.sched_offset,
             &inputs.sched_at,
-            &inputs.soft_c,
-            &inputs.max_hours,
-            &inputs.hard_c,
         ] {
             cx.subscribe(i, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Changed) {
@@ -237,7 +219,7 @@ impl SettingsView {
 
         // One slow beat drives every poll (a login finishing on its own, a
         // channel's waiting list, the tailnet device settling), and only while
-        // the screen is actually on screen.
+        // the panel is actually on screen.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -252,7 +234,7 @@ impl SettingsView {
         SettingsView {
             client,
             hub,
-            page: Page::Machine,
+            tab: Tab::Accounts,
             machines: Vec::new(),
             machines_loaded: false,
             picked: None,
@@ -261,7 +243,8 @@ impl SettingsView {
             drawn: Instant::now(),
             ticks: 0,
             scroll: ScrollHandle::new(),
-            toc_pick: None,
+            focus: cx.focus_handle(),
+            focus_drawn: Default::default(),
             inputs,
             mach: Default::default(),
             acc: Default::default(),
@@ -275,38 +258,46 @@ impl SettingsView {
         }
     }
 
-    /// Called by the shell whenever the screen is shown.
+    /// Called by the shell whenever the panel opens.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.drawn = Instant::now();
         self.load_machines(true, cx);
         cx.notify();
     }
 
-    /// Opens a section directly (the example's --section, and a future link
-    /// from elsewhere in the app): its page, scrolled to it.
-    pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
-        match section {
-            Section::App => self.go(Page::App, cx),
-            Section::Machines => self.go(Page::Fleet, cx),
-            s => {
-                self.go(Page::Machine, cx);
-                self.scroll_to(s, cx);
-            }
-        }
+    /// Opens one tab directly (the example's --tab, and links from elsewhere).
+    pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.go(tab, cx);
     }
 
     /// Accounts for one machine, by its registry id: where "Add a machine"
     /// sends somebody to sign an account in on the machine it just added.
     /// The list is re-read, since that machine may be new to it.
     pub fn open_accounts_for(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.leave_page(cx);
+        self.close_flows(cx);
         self.picked = Some(id.to_string());
         self.clear_machine_state();
-        self.page = Page::Machine;
+        self.tab = Tab::Accounts;
         self.menu = None;
-        self.scroll_to(Section::Accounts, cx);
+        self.to_top();
         self.load_machines(true, cx);
         cx.notify();
+    }
+
+    /// Escape, while the panel is open: an open menu closes first, then an
+    /// open flow is cancelled. False when there was nothing to close, and
+    /// the panel itself should go.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.any_flow_open() {
+            self.close_flows(cx);
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn on_enter(input: &Entity<TextInput>, cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Context<Self>) + 'static) {
@@ -317,6 +308,34 @@ impl SettingsView {
             }
         })
         .detach();
+    }
+
+    // ---- flows ------------------------------------------------------------
+
+    fn any_flow_open(&self) -> bool {
+        self.acc.step != accounts::Step::Idle
+            || self.prov.step != providers::Step::Idle
+            || self.chan.connecting.is_some()
+            || self.net.editing
+            || self.sched.form.is_some()
+            || self.gh.show_key
+            || self.mach.adding_open
+    }
+
+    /// One flow open at a time: everything half done is put away (a sign-in
+    /// half done is cancelled on the server, as the web's reset does) before
+    /// another starts.
+    fn close_flows(&mut self, cx: &mut Context<Self>) {
+        self.reset_account_flow(cx);
+        self.reset_provider_flow(cx);
+        self.chan.connecting = None;
+        Self::set_text(&self.inputs.channel_token, "", cx);
+        self.cancel_pin(cx);
+        self.sched.form = None;
+        self.gh.show_key = false;
+        self.gh.error = None;
+        self.mach.adding_open = false;
+        self.menu = None;
     }
 
     // ---- plumbing ---------------------------------------------------------
@@ -363,6 +382,51 @@ impl SettingsView {
         input.update(cx, |i, cx| i.set_text(text, cx));
     }
 
+    fn focus(input: &Entity<TextInput>, window: &mut Window, cx: &mut Context<Self>) {
+        input.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// An input in its box, its focus ring drawn when it has the keyboard.
+    fn field(&self, input: &Entity<TextInput>, window: &Window, cx: &App) -> gpui::Div {
+        let i = input.read(cx);
+        let focused = i.focus_handle(cx).is_focused(window);
+        if focused {
+            self.focus_drawn.set(true);
+        }
+        rows::input_box(input.clone(), focused, i.is_mono())
+    }
+
+    /// Whether one of the panel's fields has the keyboard.
+    fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        let i = &self.inputs;
+        [
+            &i.machine_label,
+            &i.machine_url,
+            &i.account_name,
+            &i.account_code,
+            &i.provider_code,
+            &i.provider_key,
+            &i.channel_token,
+            &i.app_id,
+            &i.app_key,
+            &i.pin,
+            &i.pin_again,
+            &i.sched_prompt,
+            &i.sched_cwd,
+            &i.sched_offset,
+            &i.sched_at,
+        ]
+        .into_iter()
+        .any(|e| e.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// An input that sits in a row's column the way a drop-down does: its box
+    /// starts left of the column's text edge so its text lands on that edge.
+    fn col_field(&self, input: &Entity<TextInput>, window: &Window, cx: &App) -> gpui::Div {
+        use gpui::{Styled, px};
+        self.field(input, window, cx).ml(px(-look::COL_TEXT)).w(px(look::COL_W)).pl(px(look::COL_TEXT)).h(px(look::CONTROL_H))
+    }
+
     /// A callback for a widget that picks a value, routed back into the view.
     fn pick(&self, cx: &mut Context<Self>, f: impl Fn(&mut Self, String, &mut Context<Self>) + 'static) -> impl Fn(String, &mut Window, &mut App) + Clone + 'static {
         let f = Rc::new(f);
@@ -381,7 +445,7 @@ impl SettingsView {
         if self.menu.as_deref() == Some(key) {
             self.menu = None;
         } else if self.menu_closed.as_ref().is_some_and(|(k, at)| k == key && at.elapsed() < Duration::from_millis(250)) {
-            // The click that closed it from outside was on this picker.
+            // The click that closed it from outside was on this opener.
         } else {
             self.menu = Some(key.to_string());
         }
@@ -400,25 +464,36 @@ impl SettingsView {
         }
     }
 
-    /// A picker (closed or open) bound to a menu key.
-    fn menu_field(
+    /// A drop-down in a row's column, bound to a menu key.
+    fn dropdown(
         &self,
         key: &str,
         value: impl Into<SharedString>,
-        items: Vec<(String, String)>,
+        entries: Vec<rows::Item>,
         current: &str,
+        enabled: bool,
         cx: &mut Context<Self>,
         on_pick: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let open = self.menu.as_deref() == Some(key);
         let k = key.to_string();
-        let mut p = widgets::picker(SharedString::from(format!("pick-{key}")), value, open, cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx)));
+        let mut d = rows::dropdown(SharedString::from(format!("pick-{key}")), value, open, enabled, cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx)));
         if open {
             let pick = self.pick(cx, on_pick);
             let close = self.close_menu(cx);
-            p = p.child(widgets::menu_list(key, items, current, pick, close));
+            d = d.child(rows::menu(key, entries, current, look::CONTROL_H + 4., false, pick, close));
         }
-        p.into_any_element()
+        d.into_any_element()
+    }
+
+    /// A menu hanging from a row (its other actions), drawn when open.
+    fn row_menu(&self, key: &str, entries: Vec<rows::Item>, cx: &mut Context<Self>, on_pick: impl Fn(&mut Self, String, &mut Context<Self>) + 'static) -> Option<AnyElement> {
+        if self.menu.as_deref() != Some(key) {
+            return None;
+        }
+        let pick = self.pick(cx, on_pick);
+        let close = self.close_menu(cx);
+        Some(rows::menu(key, entries, "", look::ROW_H - 4., true, pick, close).into_any_element())
     }
 
     pub(crate) fn sel(&self) -> Option<&Machine> {
@@ -434,56 +509,36 @@ impl SettingsView {
         self.sel().and_then(|m| m.stats.as_ref())
     }
 
-    // ---- pages ------------------------------------------------------------
+    // ---- tabs and machines ------------------------------------------------
 
-    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page != page {
-            self.leave_page(cx);
-            self.page = page;
-            self.menu = None;
+    fn go(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.close_flows(cx);
+            self.tab = tab;
             self.to_top();
         }
-        self.load_page(cx);
+        self.load_tab(cx);
         cx.notify();
     }
 
-    /// A machine's tab: its page, read afresh.
+    /// The machine the tabs change: its settings, read afresh.
     fn pick_machine(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.sel_id() != id || self.page != Page::Machine {
-            self.leave_page(cx);
+        if self.sel_id() != id {
+            self.close_flows(cx);
             self.picked = Some(id);
             self.clear_machine_state();
-            self.page = Page::Machine;
-            self.menu = None;
             self.to_top();
-            self.load_page(cx);
+            self.load_tab(cx);
         }
+        self.menu = None;
         cx.notify();
     }
 
     fn to_top(&mut self) {
         self.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
-        self.toc_pick = None;
     }
 
-    /// Brings one section of the machine page to the top. Applied at the next
-    /// layout, so it works for a page that is only now being drawn.
-    fn scroll_to(&mut self, s: Section, cx: &mut Context<Self>) {
-        if let Some(ix) = Section::MACHINE.iter().position(|m| *m == s) {
-            self.scroll.scroll_to_top_of_item(ix);
-            self.toc_pick = Some(s);
-            cx.notify();
-        }
-    }
-
-    /// Anything a page had in flight that must not outlive it (a sign-in
-    /// half done is cancelled on the server, as the web's reset does).
-    fn leave_page(&mut self, cx: &mut Context<Self>) {
-        self.reset_account_flow(cx);
-        self.reset_provider_flow(cx);
-    }
-
-    /// What one machine's sections loaded must not show under another's name.
+    /// What one machine's tabs loaded must not show under another's name.
     fn clear_machine_state(&mut self) {
         self.acc = Default::default();
         self.prov = Default::default();
@@ -494,39 +549,43 @@ impl SettingsView {
         self.gh = Default::default();
     }
 
-    /// A machine page reads every section at once: it is one page.
-    fn load_page(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::Machine {
-            return;
+    /// Reads what the open tab shows.
+    fn load_tab(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab::Accounts => {
+                self.load_accounts(cx);
+                self.load_providers(cx);
+            }
+            Tab::Network => self.load_network(cx),
+            Tab::Channels => self.load_channels(cx),
+            Tab::Automation => self.load_schedules(cx),
+            Tab::GitHub => self.load_reviews(cx),
+            Tab::App => {}
         }
-        self.load_accounts(cx);
-        self.load_providers(cx);
-        self.load_channels(cx);
-        self.load_schedules(cx);
-        self.load_network(cx);
-        self.sync_limits(cx);
-        self.load_reviews(cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.ticks += 1;
-        if self.drawn.elapsed() > Duration::from_secs(4) || self.page != Page::Machine {
+        if self.drawn.elapsed() > Duration::from_secs(4) {
             return;
         }
         self.poll_account_login(cx);
         self.poll_provider_login(cx);
-        self.poll_network(cx);
+        if self.tab == Tab::Network {
+            self.poll_network(cx);
+        }
         // Anyone waiting to be let in should appear without a refresh: a code
-        // read out over the phone.
+        // read out over the phone. Read on every tab, since the Channels tab
+        // marks itself when somebody is waiting.
         if self.ticks.is_multiple_of(5) {
             self.load_channels(cx);
         }
     }
 
     /// Loads the machine list from the hub and every machine's stats, then the
-    /// open page. `page` false reloads only the list (after a change to a
-    /// machine's own state, which the page has already applied).
-    fn load_machines(&mut self, page: bool, cx: &mut Context<Self>) {
+    /// open tab. `tab` false reloads only the list (after a change to a
+    /// machine's own state, which the tab has already applied).
+    fn load_machines(&mut self, tab: bool, cx: &mut Context<Self>) {
         let hub = self.hub.clone();
         let base = self.client.base().to_string();
         let known: Vec<(MachineInfo, Api)> = self.machines.iter().map(|m| (m.info.clone(), m.api.clone())).collect();
@@ -542,37 +601,35 @@ impl SettingsView {
                         this.clear_machine_state();
                     }
                     this.after_machines(cx);
-                    if page {
-                        this.load_page(cx);
+                    if tab {
+                        this.load_tab(cx);
+                        this.load_channels(cx);
                     }
                 }
             },
         );
     }
 
-    /// Re-reads one machine's stats after something changed it. The thermal
-    /// limits are put back into their fields only when the saved ones moved,
-    /// so a number half typed survives an unrelated change.
+    /// Re-reads one machine's stats after something changed it.
     fn reload_stats(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.sel() else { return };
         let (api, id) = (m.api.clone(), m.info.id.clone());
-        let before = m.stats.as_ref().map(ThermalConfig::of);
-        self.spawn(cx, move || api.fetch::<MachineStats>(&req::stats()), move |this, res, cx| {
-            let mut moved = false;
+        self.spawn(cx, move || api.fetch::<MachineStats>(&req::stats()), move |this, res, _| {
             if let Some(m) = this.machines.iter_mut().find(|m| m.info.id == id) {
                 match res {
                     Ok(s) => {
-                        moved = before.as_ref() != Some(&ThermalConfig::of(&s));
                         m.stats = Some(s);
                         m.online = true;
                     }
                     Err(_) => m.online = false,
                 }
             }
-            if moved {
-                this.sync_limits(cx);
-            }
         });
+    }
+
+    /// The machine's thermal policy, for the rows that change part of it.
+    fn thermal(&self) -> Option<ThermalConfig> {
+        self.sel_stats().map(ThermalConfig::of)
     }
 }
 

@@ -201,7 +201,7 @@ impl Shell {
                 })))
                 .child(action("acct-settings", "gear-six", "Settings").on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                     this.close_overlay(w, cx);
-                    this.show_screen(Screen::Settings, cx);
+                    this.open_settings(cx);
                 }))),
         )
     }

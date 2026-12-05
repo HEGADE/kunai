@@ -107,6 +107,16 @@ pub mod req {
     pub fn set_failover(enabled: bool) -> Req {
         Req::post("/api/failover", json!({ "enabled": enabled }))
     }
+    /// The machine's account profiles, whole, in order: the first is the one
+    /// new sessions start on.
+    pub fn clis() -> Req {
+        Req::get("/api/clis")
+    }
+    /// Replaces the list. Profiles are sent back exactly as they were read
+    /// (only reordered), so fields this app does not know survive.
+    pub fn set_clis(list: &[Value]) -> Req {
+        Req::post("/api/clis", Value::Array(list.to_vec()))
+    }
 
     pub fn providers() -> Req {
         Req::get("/api/providers")
@@ -811,6 +821,10 @@ mod tests {
         assert_eq!(req::set_keep_awake(true).body, Some(json!({ "enabled": true })));
         assert_eq!(req::set_lid(false).path, "/api/lid");
         assert_eq!(req::set_failover(true).body, Some(json!({ "enabled": true })));
+        let list = vec![json!({ "name": "work", "bin": "claude", "dir": "/x" }), json!({ "name": "Claude", "bin": "claude" })];
+        let r = req::set_clis(&list);
+        assert_eq!((r.method, r.path.as_str()), (Method::Post, "/api/clis"));
+        assert_eq!(r.body, Some(json!([{ "name": "work", "bin": "claude", "dir": "/x" }, { "name": "Claude", "bin": "claude" }])));
         let cfg = ThermalConfig { enabled: true, soft_c: 85., max_hours: 6., hard_c: 0., action: "sleep".into() };
         assert_eq!(
             req::set_thermal(&cfg).body,

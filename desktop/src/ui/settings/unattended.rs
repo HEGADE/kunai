@@ -1,17 +1,17 @@
 // Unattended: what this machine may do while nobody is watching it. Staying
 // awake while locked, working with the lid shut, and the thermal guard that
-// stops every session when the machine runs too hot or has been held awake too
-// long (internal/server/guardian.go).
+// stops every session when the machine runs too hot or has been held awake
+// too long (internal/server/guardian.go).
 //
-// The limits belong to the guard's switch, so they sit under it, hung off one
-// hairline, and exist only while it is on. A limit is saved with Enter or the
-// Save beside it; nothing is sent while a number is half typed.
+// The guard's limits belong to its switch, so they are rows under it that
+// exist only while it is on. Each limit is a drop-down of sensible values
+// (plus whatever the machine has now, if it is something else), so nothing
+// is ever sent half typed.
 
+use super::rows::{self, Item};
 use super::{SettingsView, fail};
-use super::widgets::{self, Weight, button, checkbox, row};
-use crate::api::settings::{MachineStats, ThermalConfig, req};
-use crate::theme;
-use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, div, prelude::*, px};
+use crate::api::settings::{ThermalConfig, req};
+use gpui::{AnyElement, Context, div, prelude::*};
 
 #[derive(Default)]
 pub struct State {
@@ -20,26 +20,41 @@ pub struct State {
     thermal_busy: bool,
 }
 
-/// The number in a field, if it is one.
-fn num(s: &str) -> Option<f64> {
-    s.trim().parse::<f64>().ok()
-}
-
 /// "90" not "90.0" for a whole number.
 fn show(n: f64) -> String {
     if n.fract() == 0. { format!("{}", n as i64) } else { format!("{n}") }
 }
 
-impl SettingsView {
-    /// Puts the machine's current limits into the fields.
-    pub(super) fn sync_limits(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.sel_stats().cloned() else { return };
-        let cfg = ThermalConfig::of(&s);
-        Self::set_text(&self.inputs.soft_c, &show(cfg.soft_c), cx);
-        Self::set_text(&self.inputs.max_hours, &show(cfg.max_hours), cx);
-        Self::set_text(&self.inputs.hard_c, &show(if cfg.hard_c > 0. { cfg.hard_c } else { 100. }), cx);
+/// The values a limit offers: the usual ones, and the current one when it is
+/// not among them, in order.
+pub fn choices(usual: &[f64], current: f64) -> Vec<f64> {
+    let mut out = usual.to_vec();
+    if !out.iter().any(|v| (*v - current).abs() < 1e-9) {
+        out.push(current);
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     }
+    out
+}
 
+pub fn degrees(n: f64) -> String {
+    format!("{} \u{b0}C", show(n))
+}
+
+pub fn hours(n: f64) -> String {
+    if n <= 0. {
+        "Never".into()
+    } else if n == 1. {
+        "1 hour".into()
+    } else {
+        format!("{} hours", show(n))
+    }
+}
+
+const SOFT: [f64; 7] = [70., 75., 80., 85., 90., 95., 100.];
+const HARD: [f64; 5] = [90., 95., 100., 105., 110.];
+const AWAKE: [f64; 9] = [0., 1., 2., 4., 6., 8., 12., 24., 48.];
+
+impl SettingsView {
     fn save_thermal(&mut self, cfg: ThermalConfig, cx: &mut Context<Self>) {
         if self.unatt.thermal_busy {
             return;
@@ -54,32 +69,11 @@ impl SettingsView {
         });
     }
 
-    /// The limits as typed, on top of the machine's current policy.
-    fn typed_limits(&self, s: &MachineStats, cx: &Context<Self>) -> ThermalConfig {
-        let mut cfg = ThermalConfig::of(s);
-        if s.cpu_temp_c > 0.
-            && let Some(v) = num(self.inputs.soft_c.read(cx).text())
-        {
-            cfg.soft_c = v;
-        }
-        if let Some(v) = num(self.inputs.max_hours.read(cx).text()) {
-            cfg.max_hours = v;
-        }
-        if cfg.action == "poweroff"
-            && s.cpu_temp_c > 0.
-            && let Some(v) = num(self.inputs.hard_c.read(cx).text())
-        {
-            cfg.hard_c = v;
-        }
-        cfg
-    }
-
-    pub(super) fn commit_limits(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.sel_stats().cloned() else { return };
-        let cfg = self.typed_limits(&s, cx);
-        if cfg != ThermalConfig::of(&s) {
-            self.save_thermal(cfg, cx);
-        }
+    /// Changes one part of the thermal policy and saves it.
+    fn change_thermal(&mut self, f: impl FnOnce(&mut ThermalConfig), cx: &mut Context<Self>) {
+        let Some(mut cfg) = self.thermal() else { return };
+        f(&mut cfg);
+        self.save_thermal(cfg, cx);
     }
 
     fn toggle_awake(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -110,120 +104,100 @@ impl SettingsView {
         });
     }
 
-    fn limit(label: &str, input: &Entity<crate::ui::shell::input::TextInput>, unit: &str) -> impl IntoElement {
-        let t = theme::calm();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(13.))
-            .text_color(t.text2)
-            .child(label.to_string())
-            .child(div().w(px(70.)).child(input.clone()))
-            .child(div().text_size(px(12.)).text_color(t.text3).child(unit.to_string()))
+    /// A limit's drop-down: `values` shown with `fmt`, picking one saves it.
+    fn limit(&self, key: &str, values: Vec<f64>, current: f64, fmt: fn(f64) -> String, cx: &mut Context<Self>, set: fn(&mut ThermalConfig, f64)) -> AnyElement {
+        let entries = values.iter().map(|v| Item::new(show(*v), fmt(*v))).collect();
+        let busy = self.unatt.thermal_busy;
+        self.dropdown(key, fmt(current), entries, &show(current), !busy, cx, move |this, v, cx| {
+            if let Ok(n) = v.parse::<f64>() {
+                this.change_thermal(|c| set(c, n), cx);
+            }
+        })
     }
 
     pub(super) fn render_unattended(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(s) = self.sel_stats().cloned() else {
-            return widgets::note("This machine has not reported its state yet.").into_any_element();
+            return rows::section("When nobody is watching", None, rows::note("This machine has not reported its state yet.", None)).into_any_element();
         };
         let busy = self.unatt.thermal_busy;
-        let mut c = widgets::list();
+        let mut group = rows::group();
         let mut first = true;
+        let mut needs_admin = false;
         if s.keep_awake_supported {
             let on = s.keep_awake;
-            c = c.child(
-                row(first)
-                    .child(widgets::label("Stay awake while locked", Some("Needs the lid open and power.".into())))
-                    .child(widgets::switch("keep-awake", on, !self.unatt.awake_busy, cx.listener(move |this, _, _, cx| this.toggle_awake(!on, cx)))),
+            group = group.child(
+                rows::row(first)
+                    .child(rows::label("Stay awake while locked"))
+                    .child(rows::switch_col(rows::switch("keep-awake", on, !self.unatt.awake_busy, cx.listener(move |this, _, _, cx| this.toggle_awake(!on, cx))))),
             );
             first = false;
         }
         if s.keep_lid_supported {
             let on = s.keep_lid;
-            let sub = if s.thermal_privileged {
-                widgets::sub_text("The machine will not sleep when you shut it.")
-            } else {
-                widgets::warn_text("Needs the admin setup from install.")
-            };
-            c = c.child(
-                row(first)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Keep working with the lid closed"))
-                            .child(sub),
-                    )
-                    .child(widgets::switch("keep-lid", on, !self.unatt.lid_busy, cx.listener(move |this, _, _, cx| this.toggle_lid(!on, cx)))),
+            needs_admin |= !s.thermal_privileged;
+            group = group.child(
+                rows::row(first)
+                    .child(rows::label("Keep working with the lid closed"))
+                    .child(rows::switch_col(rows::switch("keep-lid", on, !self.unatt.lid_busy, cx.listener(move |this, _, _, cx| this.toggle_lid(!on, cx))))),
             );
             first = false;
         }
-        let temp = if s.cpu_temp_c > 0. {
-            format!("Running at {}\u{b0}C now.", s.cpu_temp_c.round() as i64)
+        let cfg = ThermalConfig::of(&s);
+        let guard = cfg.enabled;
+        group = group.child(
+            rows::row(first)
+                .child(rows::label("Stop everything if it overheats"))
+                .child(rows::switch_col(rows::switch("thermal-guard", guard, !busy, cx.listener(move |this, _, _, cx| this.change_thermal(|c| c.enabled = !guard, cx))))),
+        );
+        let has_temp = s.cpu_temp_c > 0.;
+        if guard {
+            if has_temp {
+                let pick = self.limit("thermal-soft", choices(&SOFT, cfg.soft_c), cfg.soft_c, degrees, cx, |c, n| c.soft_c = n);
+                group = group.child(rows::row(false).child(rows::label("Stop at temperature")).child(rows::col().child(pick)));
+            }
+            let pick = self.limit("thermal-hours", choices(&AWAKE, cfg.max_hours), cfg.max_hours, hours, cx, |c, n| c.max_hours = n);
+            group = group.child(rows::row(false).child(rows::label("Stop after awake for")).child(rows::col().child(pick)));
+            if has_temp || !s.thermal_pressure.is_empty() {
+                let poweroff = cfg.action == "poweroff";
+                needs_admin |= !s.thermal_privileged;
+                group = group.child(
+                    rows::row(false).child(rows::label("Power off if it keeps climbing")).child(rows::switch_col(rows::switch(
+                        "poweroff",
+                        poweroff,
+                        !busy,
+                        cx.listener(move |this, _, _, cx| {
+                            this.change_thermal(
+                                |c| {
+                                    c.action = if poweroff { "sleep".into() } else { "poweroff".into() };
+                                    c.hard_c = if poweroff { 0. } else if c.hard_c > 0. { c.hard_c } else { 100. };
+                                },
+                                cx,
+                            )
+                        }),
+                    ))),
+                );
+                if poweroff && has_temp {
+                    let hard = if cfg.hard_c > 0. { cfg.hard_c } else { 100. };
+                    let pick = self.limit("thermal-hard", choices(&HARD, hard), hard, degrees, cx, |c, n| c.hard_c = n);
+                    group = group.child(rows::row(false).child(rows::label("Power off at")).child(rows::col().child(pick)));
+                }
+            }
+        }
+        let now = if has_temp {
+            format!("Running at {} \u{b0}C now.", s.cpu_temp_c.round() as i64)
         } else if !s.thermal_pressure.is_empty() {
             format!("Thermal pressure is {} now.", s.thermal_pressure)
         } else {
-            "This machine reports no temperature, so the time limit is the guard.".into()
+            "It reports no temperature, so the time limit is the guard.".into()
         };
-        let guard_on = s.thermal_guard;
-        let cfg = ThermalConfig::of(&s);
-        let flip = ThermalConfig { enabled: !guard_on, ..cfg.clone() };
-        c = c.child(
-            row(first)
-                .child(widgets::label("Stop everything if it overheats", Some(temp.into())))
-                .child(widgets::switch("thermal-guard", guard_on, !busy, cx.listener(move |this, _, _, cx| this.save_thermal(flip.clone(), cx)))),
-        );
-
-        if guard_on {
-            let typed = self.typed_limits(&s, cx);
-            let dirty = typed != cfg;
-            let mut limits = div().flex().flex_wrap().items_center().gap_x(px(20.)).gap_y(px(10.));
-            if s.cpu_temp_c > 0. {
-                limits = limits.child(Self::limit("Stop at", &self.inputs.soft_c, "\u{b0}C"));
-            }
-            limits = limits.child(Self::limit("Or after", &self.inputs.max_hours, "hours awake (0 = never)"));
-            if dirty {
-                limits = limits.child(button("save-limits", if busy { "Saving\u{2026}" } else { "Save" }, Weight::Solid, !busy, cx.listener(|this, _, _, cx| this.commit_limits(cx))));
-            }
-            // The guard's limits belong to its switch, so they hang under it
-            // as an aside rather than as rows of their own.
-            let mut sub = widgets::flow().mt(px(0.)).mb(px(14.)).gap(px(14.)).child(limits);
-            if s.cpu_temp_c > 0. || !s.thermal_pressure.is_empty() {
-                let poweroff = cfg.action == "poweroff";
-                let next = ThermalConfig {
-                    action: if poweroff { "sleep".into() } else { "poweroff".into() },
-                    hard_c: if poweroff { 0. } else if cfg.hard_c > 0. { cfg.hard_c } else { 100. },
-                    ..cfg.clone()
-                };
-                let sub_line = if s.thermal_privileged {
-                    widgets::sub_text("A last resort, once stopping the work was not enough.")
-                } else {
-                    widgets::warn_text("Needs the admin setup from install.")
-                };
-                sub = sub.child(checkbox(
-                    "poweroff",
-                    poweroff,
-                    !busy,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child("Power off if it keeps climbing"))
-                        .child(sub_line)
-                        .into_any_element(),
-                    cx.listener(move |this, _, _, cx| this.save_thermal(next.clone(), cx)),
-                ));
-                if poweroff && s.cpu_temp_c > 0. {
-                    sub = sub.child(Self::limit("Power off at", &self.inputs.hard_c, "\u{b0}C"));
-                }
-            }
-            c = c.child(sub);
-        }
-        c.into_any_element()
+        let note = if needs_admin {
+            rows::warn_note("The lid and power-off need the admin setup from install.")
+        } else if guard {
+            rows::note(format!("{now} Stops every session and lets it sleep, whichever comes first."), None)
+        } else {
+            rows::note(now, None)
+        };
+        rows::section("When nobody is watching", None, div().flex().flex_col().child(group).child(note)).into_any_element()
     }
 }
 
@@ -232,10 +206,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_read_and_print_plainly() {
-        assert_eq!(num(" 85 "), Some(85.));
-        assert_eq!(num(""), None);
-        assert_eq!(show(90.), "90");
-        assert_eq!(show(1.5), "1.5");
+    fn limits_offer_the_usual_values_and_the_current_one() {
+        assert_eq!(choices(&[80., 90.], 90.), vec![80., 90.]);
+        assert_eq!(choices(&[80., 90.], 87.5), vec![80., 87.5, 90.]);
+        assert_eq!(degrees(90.), "90 \u{b0}C");
+        assert_eq!(hours(0.), "Never");
+        assert_eq!(hours(1.), "1 hour");
+        assert_eq!(hours(1.5), "1.5 hours");
     }
 }
