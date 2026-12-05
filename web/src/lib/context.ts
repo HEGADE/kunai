@@ -14,13 +14,20 @@ const WINDOWS: { family: string; window: number }[] = [
   { family: 'gpt', window: 272_000 },
   { family: 'codex', window: 272_000 },
   { family: 'grok', window: 256_000 },
+  // GLM from z.ai talks to the CLI directly. Its models take 1M tokens, but the
+  // CLI only packs that far when the model id carries the `[1m]` suffix z.ai
+  // documents; a bare `glm-5.4` is compacted at the CLI's ordinary window, so
+  // that is the honest denominator for it. The suffix is matched first.
+  { family: 'glm', window: 200_000 },
 ]
+const ONE_M_SUFFIX = '[1m]'
 const DEFAULT_WINDOW = 200_000
 
 // contextWindow returns the model's context-window size in tokens. Accepts an
 // alias ("opus") or a full CLI id ("claude-opus-4-8").
 export function contextWindow(model: string): number {
   const m = model.toLowerCase()
+  if (m.endsWith(ONE_M_SUFFIX)) return 1_000_000
   return WINDOWS.find((w) => m.includes(w.family))?.window ?? DEFAULT_WINDOW
 }
 

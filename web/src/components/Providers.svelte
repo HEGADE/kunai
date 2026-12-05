@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
-  import type { Provider } from '../lib/types'
+  import type { Provider, ProviderKindInfo } from '../lib/types'
   import {
     getProviders,
+    getProviderKinds,
     saveProvider,
     removeProvider,
     getProviderModels,
@@ -42,7 +43,21 @@
   let loading = $state(true)
   let error = $state('')
 
-  type Step = 'idle' | 'type' | 'link' | 'model' | 'saving'
+  // Providers set up with a pasted key rather than a sign-in (GLM on z.ai). The
+  // server says what each needs, so the desktop app and this one agree.
+  let keyKinds = $state<ProviderKindInfo[]>([])
+  let keyKind = $state<ProviderKindInfo | null>(null)
+  let apiKey = $state('')
+  let slots = $state<Record<string, string>>({})
+  // Editing an existing keyed provider: its name, so a blank key keeps the saved one.
+  let editing = $state('')
+  const SLOTS = [
+    { id: 'opus', label: 'Opus slot', hint: 'what a session runs by default' },
+    { id: 'sonnet', label: 'Sonnet slot', hint: '' },
+    { id: 'haiku', label: 'Haiku slot', hint: 'quick background work' },
+  ]
+
+  type Step = 'idle' | 'type' | 'link' | 'model' | 'key' | 'saving'
   let step = $state<Step>('idle')
   let picked = $state<(typeof TYPES)[number] | null>(null)
   let loginId = $state('')
@@ -58,6 +73,7 @@
     loading = providers.length === 0
     try {
       providers = await getProviders(base)
+      keyKinds = await getProviderKinds(base).catch(() => [])
     } catch (e) {
       error = (e as Error).message
     } finally {
@@ -85,7 +101,49 @@
     flowError = ''
     models = []
     chosenModel = ''
+    keyKind = null
+    apiKey = ''
+    slots = {}
+    editing = ''
   }
+
+  // A keyed kind (GLM): no sign-in, straight to the key and the models.
+  function beginKey(k: ProviderKindInfo, existing?: Provider) {
+    keyKind = k
+    apiKey = ''
+    editing = existing?.name ?? ''
+    slots = { ...k.defaults, ...(existing?.models ?? {}) }
+    flowError = ''
+    step = 'key'
+  }
+
+  async function saveKeyed() {
+    if (!keyKind || busy) return
+    if (!editing && !apiKey.trim()) {
+      flowError = 'Paste the API key first.'
+      return
+    }
+    busy = true
+    flowError = ''
+    try {
+      await saveProvider(base, {
+        name: editing || uniqueName(keyKind.name),
+        kind: keyKind.id,
+        base_url: '',
+        token: apiKey.trim(),
+        models: { ...slots },
+      })
+      reset()
+      await load()
+      app.refresh()
+    } catch (e) {
+      flowError = (e as Error).message
+    } finally {
+      busy = false
+    }
+  }
+
+  const kindOf = (p: Provider) => keyKinds.find((k) => k.id === p.kind)
 
   // A signed-in provider whose browser hit the local callback directly finishes
   // with no paste, so poll for that and advance hands-free.
@@ -231,6 +289,11 @@
               <span class="st-name">{p.name}</span>
             </span>
             {#if modelOf(p)}<span class="st-val">{modelOf(p)}</span>{/if}
+            {#if kindOf(p)}
+              <!-- The key is never sent back, so the row can only say that one is set. -->
+              <span class="st-val">{p.has_token ? 'key set' : 'no key'}</span>
+              <button class="st-btn ghost" onclick={() => beginKey(kindOf(p)!, p)} aria-label="Edit {p.name}">Edit</button>
+            {/if}
             <button class="st-btn ghost danger" onclick={() => remove(p)} aria-label="Remove {p.name}">
               Remove
             </button>
@@ -245,7 +308,7 @@
           </span>
           <span class="st-k">
             <span class="st-name">Add provider</span>
-            <span class="st-sub-text">Sign in to Codex, Grok or Kimi</span>
+            <span class="st-sub-text">Sign in to Codex, Grok or Kimi, or paste a GLM key</span>
           </span>
         </button>
       {/if}
@@ -263,9 +326,50 @@
               <span class="th">{t.hint}</span>
             </button>
           {/each}
+          {#each keyKinds as k (k.id)}
+            <button class="type" disabled={busy} onclick={() => beginKey(k)}>
+              <span class="tn">{k.name}</span>
+              <span class="th">{k.hint}</span>
+            </button>
+          {/each}
         </div>
         {#if flowError}<p class="flowerr">{flowError}</p>{/if}
         <div class="actions"><button class="ghost" onclick={reset}>Cancel</button></div>
+      {:else if step === 'key' && keyKind}
+        <div class="fhead"><span class="fstep">{editing ? `Edit ${editing}` : `Add ${keyKind.name}`}</span></div>
+        <p class="lead">
+          The claude agent talks to {keyKind.name} directly with your API key. kunai keeps the key on
+          this machine and never shows it again.
+        </p>
+        <label class="field">
+          <span class="flabel">API key</span>
+          <input
+            class="mono"
+            type="password"
+            autocomplete="off"
+            placeholder={editing ? 'leave blank to keep the saved key' : 'paste it here'}
+            bind:value={apiKey}
+          />
+          <span class="hint"><a href={keyKind.key_url} target="_blank" rel="noopener noreferrer">Get a key on z.ai</a></span>
+        </label>
+        {#each SLOTS as s (s.id)}
+          <label class="field">
+            <span class="flabel">{s.label}{s.hint ? ` (${s.hint})` : ''}</span>
+            <div class="selectwrap">
+              <select class="mono" bind:value={slots[s.id]}>
+                {#each keyKind.models as m (m)}<option value={m}>{m}</option>{/each}
+              </select>
+              <svg class="mchev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+            </div>
+          </label>
+        {/each}
+        {#if flowError}<p class="flowerr">{flowError}</p>{/if}
+        <div class="actions">
+          <button class="ghost" onclick={reset} disabled={busy}>Cancel</button>
+          <button class="primary" disabled={busy || (!editing && !apiKey.trim())} onclick={saveKeyed}>
+            {busy ? 'Saving…' : editing ? 'Save' : 'Add provider'}
+          </button>
+        </div>
       {:else if step === 'link'}
         <div class="fhead"><span class="fstep">Sign in to {picked?.name}</span></div>
         <p class="lead">Open the sign-in page, authorize the account, then paste the URL it lands on back here.</p>

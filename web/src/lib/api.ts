@@ -1,5 +1,5 @@
 import type { UsageReport } from './usage'
-import type { AccountInfo, ChannelInfo, Attachment, CLIProfile, FunnelState, HistoryEntry, Job, Listing, MachineInfo, Meta, OlderTurns, PermissionMode, Provider, Share, ShareTier, Stats, ThermalConfig, Usage } from './types'
+import type { AccountInfo, ChannelInfo, Attachment, CLIProfile, FunnelState, HistoryEntry, Job, Listing, MachineInfo, Meta, OlderTurns, PermissionMode, Provider, ProviderKindInfo, Share, ShareTier, Stats, ThermalConfig, Usage } from './types'
 
 // Every call takes a `base` origin so the client can reach any machine directly
 // over the tailnet. base === '' means the current origin (the hub), so the hub's
@@ -423,6 +423,11 @@ export function saveProvider(base: string, p: Provider): Promise<Provider> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(p),
   }).then((r) => json<Provider>(r))
+}
+// The providers set up with a pasted key (GLM), with their models and defaults,
+// so this client and the desktop one cannot disagree about them.
+export function getProviderKinds(base: string): Promise<ProviderKindInfo[]> {
+  return fetch(at(base, '/api/providers/kinds')).then((r) => json<ProviderKindInfo[]>(r))
 }
 export function removeProvider(base: string, name: string): Promise<void> {
   return fetch(at(base, `/api/providers/${encodeURIComponent(name)}`), { method: 'DELETE' }).then(

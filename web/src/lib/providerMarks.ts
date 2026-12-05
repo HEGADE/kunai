@@ -38,9 +38,21 @@ const GROK: ProviderMark = {
   d: 'M6.469 8.776L16.512 23h-4.464L2.005 8.776H6.47zm-.004 7.9l2.233 3.164L6.467 23H2l4.465-6.324zM22 2.582V23h-3.635V7.71L22 2.582zM22 1l-9.937 14.05-2.233-3.163L17.535 1H22z',
 }
 
+// A plain Z, for a GLM provider on z.ai. Drawn here rather than copied: z.ai
+// publishes its mark (a white Z on a charcoal square) with no licence, so this
+// is kunai's own glyph standing for the provider, the same nominative use as the
+// marks above. Grey like the other monochrome marks, since z.ai's own charcoal
+// would vanish on this canvas.
+const GLM: ProviderMark = {
+  label: 'GLM',
+  color: '#9AA0A6',
+  d: 'M4 3h16v3.4L9.6 17.6H20V21H4v-3.4L14.4 6.4H4z',
+}
+
 const TABLE: Array<{ match: RegExp; mark: ProviderMark }> = [
   { match: /codex|gpt|openai|chatgpt/i, mark: CODEX },
   { match: /grok|xai/i, mark: GROK },
+  { match: /glm|z\.ai|zhipu/i, mark: GLM },
   // Claude last so a name carrying both ("claude via codex") lands on the
   // upstream that actually answers, and so an unnamed account still gets a mark.
   { match: /claude|anthropic|opus|sonnet|haiku/i, mark: CLAUDE },
