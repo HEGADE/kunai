@@ -209,7 +209,9 @@ async fn connect(t: &Target, store: &KnownHosts) -> Result<Handle<Handler>, Conn
     };
     let ok = match (&t.auth, key) {
         (Auth::Key { .. }, Some(key)) => {
-            let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+            // Only an RSA key has a hash to choose, and asking waits on the
+            // server's extension list, which some servers never send.
+            let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.ok().flatten().flatten() } else { None };
             let res = handle
                 .authenticate_publickey(&t.user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                 .await

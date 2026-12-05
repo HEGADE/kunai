@@ -159,6 +159,8 @@ struct Run {
     local_only: bool,
     no_linger: bool,
     failed: Option<String>,
+    /// The installer's last words before it stopped.
+    fail_context: Vec<String>,
     finished: bool,
 }
 
@@ -245,7 +247,23 @@ impl Run {
                     self.local_only = true;
                     self.phases.retain(|(p, _)| *p != Phase::Certificate);
                 }
-                Said::Failed(r) => self.failed = Some(r),
+                Said::Failed(r) => {
+                    // "see log above" means the terminal; the lines it means
+                    // are the last few before it, so they are shown with it.
+                    self.failed = Some(r.replace(" (see log above)", "").replace(" (see above)", ""));
+                    // Only what it printed since the last stage it reported.
+                    let mut last: Vec<String> = self
+                        .log
+                        .iter()
+                        .rev()
+                        .take_while(|l| plan::read_line(l).is_none())
+                        .filter(|l| !l.trim().is_empty())
+                        .take(4)
+                        .map(|l| l.trim().to_string())
+                        .collect();
+                    last.reverse();
+                    self.fail_context = last;
+                }
             },
             Event::Finished(res) => {
                 self.finished = true;
@@ -300,6 +318,7 @@ pub struct AddMachine {
     run: Option<Run>,
     details: bool,
     log_scroll: ScrollHandle,
+    body_scroll: ScrollHandle,
     linger: Linger,
     registering: bool,
     register_error: Option<String>,
@@ -352,6 +371,7 @@ impl AddMachine {
             run: None,
             details: false,
             log_scroll: ScrollHandle::new(),
+            body_scroll: ScrollHandle::new(),
             linger: Linger::Unneeded,
             registering: false,
             register_error: None,
@@ -451,7 +471,7 @@ impl AddMachine {
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let t2 = t.clone();
-            let res = cx.background_spawn(async move { remote::probe(&t2, &store) }).await;
+            let res = on_thread(move || remote::probe(&t2, &store)).await;
             let _ = this.update(cx, |this, cx| {
                 this.rechecking = false;
                 match res {
@@ -568,6 +588,12 @@ impl AddMachine {
                     if run.no_linger && this.linger == Linger::Unneeded {
                         this.linger = Linger::Off;
                     }
+                    // install.sh turns lingering on before it starts the
+                    // service and says so only when it could not, so a
+                    // machine that is live with no such note has it on.
+                    if live && !run.no_linger && this.linger == Linger::Off {
+                        this.linger = Linger::On;
+                    }
                     if live && !failed && this.step == Step::Install {
                         this.step = Step::Link;
                     }
@@ -604,7 +630,7 @@ impl AddMachine {
         self.linger = Linger::Working;
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let res = cx.background_spawn(async move { remote::enable_linger(&t, &store) }).await;
+            let res = on_thread(move || remote::enable_linger(&t, &store)).await;
             let _ = this.update(cx, |this, cx| {
                 this.linger = match res {
                     Ok(true) => Linger::On,
@@ -658,6 +684,17 @@ impl AddMachine {
         }
         cx.notify();
     }
+}
+
+/// Runs blocking SSH work on a thread of its own. Not the shared background
+/// executor: the fleet poller can hold its threads on a machine that does not
+/// answer, and a connection queued behind that looks like a slow machine.
+async fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.await.expect("the SSH thread ended without an answer")
 }
 
 /// `~/x` to the home folder's x, for a typed key path.
@@ -990,6 +1027,17 @@ impl AddMachine {
                     .bg(gpui::rgba(0xb3452f14))
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.del).child("The install stopped"))
                     .child(div().text_size(px(13.)).line_height(px(19.)).text_color(t.text).child(f.clone()))
+                    .when(!r.fail_context.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .mt(px(4.))
+                                .font_family(theme::MONO)
+                                .text_size(px(11.5))
+                                .line_height(px(17.))
+                                .text_color(t.text2)
+                                .children(r.fail_context.iter().map(|l| div().child(l.clone()))),
+                        )
+                    })
                     .child(small("The installer's own output is under Details. Running it again is safe: it replaces what it put there.")),
             );
         }
@@ -1011,10 +1059,15 @@ impl AddMachine {
             .child(ico(if self.details { "caret-down" } else { "caret-right" }, 13., t.text3))
             .child(if self.details { "Hide details" } else { "Show details" })
             .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(format!("{} lines", r.log.len())))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.details = !this.details;
                 if this.details {
-                    this.log_scroll.scroll_to_bottom();
+                    // Once laid out: the newest lines, with the log in view.
+                    let (log, body) = (this.log_scroll.clone(), this.body_scroll.clone());
+                    window.on_next_frame(move |_, _| {
+                        log.scroll_to_bottom();
+                        body.scroll_to_bottom();
+                    });
                 }
                 cx.notify();
             }));
@@ -1396,7 +1449,7 @@ impl Render for AddMachine {
                     )
                     .child(self.render_trail()),
             )
-            .child(div().id("am-body").flex_1().min_h_0().overflow_y_scroll().px(px(22.)).py(px(18.)).child(body))
+            .child(div().id("am-body").track_scroll(&self.body_scroll).flex_1().min_h_0().overflow_y_scroll().px(px(22.)).py(px(18.)).child(body))
             .child(
                 div()
                     .flex_none()
