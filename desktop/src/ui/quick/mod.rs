@@ -38,8 +38,8 @@ const CONTEXT: &str = "KunaiQuick";
 
 /// The panel itself: a fixed size, so it is the same place whether it lists
 /// three sessions or thirty, and opening one gives its reply room.
-pub const PANEL_W: f32 = 680.;
-pub const PANEL_H: f32 = 540.;
+pub const PANEL_W: f32 = 760.;
+pub const PANEL_H: f32 = 620.;
 /// The window is the panel plus a transparent margin its shadow falls into.
 const PAD: f32 = 36.;
 pub const WINDOW_W: f32 = PANEL_W + 2. * PAD;

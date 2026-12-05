@@ -1,5 +1,4 @@
-// Where the panel opens. The first time, centred and hung from the upper
-// third, where the eye already is when somebody reaches for a shortcut.
+// Where the panel opens. The first time, in the middle of the screen.
 // After the panel has been dragged somewhere, it opens there again for the
 // rest of the app's run: somebody who moved it out of the way of what they
 // were watching wants it out of the way the next time too.
@@ -36,8 +35,9 @@ pub fn opening(cx: &App) -> (Bounds<Pixels>, Option<DisplayId>) {
             return (Bounds::new(keep_on(origin, panel, screen.bounds()), panel), display);
         }
     }
-    let b = Bounds::centered(None, panel, cx);
-    (Bounds::new(point(b.origin.x, (b.origin.y - px(120.)).max(px(40.))), b.size), None)
+    // In the middle of the screen. It used to sit 120px above the middle,
+    // which read as stuck to the top.
+    (Bounds::centered(None, panel, cx), None)
 }
 
 /// `origin` moved just enough that a window of `panel` size lies inside `screen`.

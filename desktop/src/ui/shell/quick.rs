@@ -90,15 +90,18 @@ impl Shell {
                 // No title bar at all: on a Mac even a see-through one brings the
                 // red, yellow and green buttons with it, which a launcher has no use for.
                 titlebar: None,
-                // On a Mac a pop-up is a non-activating panel that floats over
-                // everything, a full-screen video included, and still takes
-                // the keyboard. On X11 a pop-up is an override-redirect
-                // window, which no window manager gives the keyboard to or
-                // moves, so typing, Escape and dragging all went nowhere
-                // there. A floating window is managed: it takes the keyboard
-                // as it opens and moves like any other, drawn without the
-                // system's frame where a compositor allows.
-                kind: if cfg!(target_os = "macos") { WindowKind::PopUp } else { WindowKind::Floating },
+                // A floating window on every system. On a Mac it used to be a
+                // pop-up, a non-activating panel, so it could float over a
+                // full-screen app without taking the app forward; but such a
+                // panel did not reliably get the keyboard or the drag, and on
+                // the owner's Mac Escape did nothing and it could not be moved.
+                // A floating panel that activates the app is an ordinary key
+                // window, the same as the main one, whose Escape and dragging
+                // work. The cost: over a full-screen app it opens on the
+                // app's own space rather than on top. On X11 a pop-up is an
+                // override-redirect window no window manager moves or gives
+                // the keyboard to, so this was already the choice there.
+                kind: WindowKind::Floating,
                 window_decorations: (!cfg!(target_os = "macos")).then_some(WindowDecorations::Client),
                 focus: true,
                 show: true,
@@ -174,6 +177,12 @@ impl Shell {
                 return super::toast::error(cx, "Could not open the quick panel", Some(format!("{e:#}")));
             }
         };
+        // The shortcut usually fires while another app is in front. The
+        // panel is an ordinary window now, so kunai comes forward with it and
+        // the panel is the key window: the keyboard (Escape included) and a
+        // drag reach it as they reach the main window.
+        cx.activate(true);
+        let _ = window.update(cx, |_, window, _| window.activate_window());
         let Ok(panel) = window.update(cx, |_, _, cx| cx.entity()) else { return };
         let sub = cx.subscribe(&panel, |this, _, ev: &QuickEvent, cx| this.on_quick(ev, cx));
         self.quick = Some(QuickHost { window, panel, focus: None, attached: Vec::new(), _subs: vec![sub] });

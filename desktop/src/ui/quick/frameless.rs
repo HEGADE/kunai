@@ -6,8 +6,9 @@
 // window is bigger than the panel (it has to leave room to grow when a
 // session opens), so that frame showed as a ghost box hanging behind the
 // panel. Nothing in GPUI's options turns it off, so the window is made
-// borderless here, keeping the non-activating panel bit so it can still take
-// the keyboard over a full-screen app.
+// borderless here. It is an ordinary (activating) floating panel now, so no
+// other style bit is kept: the non-activating bit it once carried is what
+// kept the keyboard and drags from reaching it on a Mac.
 
 use gpui::Window;
 
@@ -20,15 +21,15 @@ pub fn strip(window: &Window) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
     let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
     let view = h.ns_view.as_ptr() as *mut AnyObject;
-    // NSWindowStyleMaskBorderless is 0; NSWindowStyleMaskNonactivatingPanel 1 << 7.
-    const NONACTIVATING: usize = 1 << 7;
+    // NSWindowStyleMaskBorderless.
+    const BORDERLESS: usize = 0;
     unsafe {
         let win: *mut AnyObject = msg_send![view, window];
         if win.is_null() {
             return;
         }
         let was_key: Bool = msg_send![win, isKeyWindow];
-        let _: () = msg_send![win, setStyleMask: NONACTIVATING];
+        let _: () = msg_send![win, setStyleMask: BORDERLESS];
         let _: () = msg_send![win, setHasShadow: false];
         // The panel is dragged by its own header (start_window_move), which
         // AppKit refuses for a window that is not movable. GPUI sets this
