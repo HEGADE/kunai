@@ -242,7 +242,7 @@ impl SettingsView {
                     ))
                     .child(button("app-replace", "Replace", Weight::Plain, true, cx.listener(|this, _, window, cx| {
                         this.gh.show_key = true;
-                        this.inputs.app_id.read(cx).focus(window, cx);
+                        this.inputs.app_id.update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
                     }))),
             );

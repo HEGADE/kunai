@@ -527,13 +527,6 @@ struct LinePrepaint {
     scroll: Pixels,
 }
 
-impl IntoElement for LineElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for LineElement {
     type RequestLayoutState = ();
     type PrepaintState = LinePrepaint;

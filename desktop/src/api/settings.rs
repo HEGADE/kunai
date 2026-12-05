@@ -13,6 +13,7 @@
 // reaches more than one machine (a peer is addressed at its own origin), so it
 // carries its own base rather than borrowing the shell's Client.
 
+use super::rest::{Client, refusal};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -516,10 +517,13 @@ impl ThermalConfig {
 
 #[derive(Clone)]
 pub struct Api {
-    base: String,
+    /// GET, POST and DELETE go through the shell's own REST client, so a
+    /// refusal reads the same everywhere.
+    client: Client,
+    /// PUT (replacing a schedule) is the one verb that client does not speak.
     agent: ureq::Agent,
     /// No overall deadline: a self-update streams a download that can take a
-    /// minute or more on a slow link.
+    /// minute or more on a slow link, and a sign-in waits on the CLI.
     long: ureq::Agent,
 }
 
@@ -534,41 +538,51 @@ fn agent(global: Option<Duration>) -> ureq::Agent {
         .into()
 }
 
-/// The sentence a failed response carries, else its status.
-pub fn error_of(status: u16, body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("HTTP {status}"))
-}
-
 impl Api {
     /// `base` is the machine's origin, e.g. `http://127.0.0.1:8443`.
     pub fn new(base: &str) -> Api {
-        Api { base: base.trim_end_matches('/').to_string(), agent: agent(Some(Duration::from_secs(30))), long: agent(None) }
+        Api { client: Client::new(base), agent: agent(Some(Duration::from_secs(30))), long: agent(None) }
     }
 
     pub fn base(&self) -> &str {
-        &self.base
+        self.client.base()
     }
 
     /// Sends a request and returns its JSON body (Null when there is none).
     pub fn send(&self, r: &Req) -> Result<Value> {
-        let url = format!("{}{}", self.base, r.path);
-        let reached = |e: ureq::Error| anyhow!("could not reach {}: {e}", self.base);
-        let mut res = match (r.method, &r.body) {
-            (Method::Get, _) => self.agent.get(&url).call().map_err(reached)?,
-            (Method::Delete, _) => self.agent.delete(&url).call().map_err(reached)?,
-            (Method::Post, Some(b)) => self.agent.post(&url).send_json(b).map_err(reached)?,
-            (Method::Post, None) => self.agent.post(&url).send_empty().map_err(reached)?,
-            (Method::Put, Some(b)) => self.agent.put(&url).send_json(b).map_err(reached)?,
-            (Method::Put, None) => self.agent.put(&url).send_empty().map_err(reached)?,
+        // `{:#}` keeps the cause ("connection refused") after the URL, which
+        // plain Display would drop; a refusal is the server's sentence alone.
+        if r.path.contains("/login/") {
+            // A sign-in waits on the CLI: up to 30s for its link, 90s for it
+            // to finish after the code. The shared client gives up at 15.
+            return self.raw(r, &self.long);
+        }
+        let sent = match r.method {
+            Method::Get => self.client.get_json::<Value>(&r.path),
+            Method::Post => self.client.post_json::<Value>(&r.path, r.body.as_ref()),
+            Method::Delete => self.client.delete(&r.path).map(|_| Value::Null),
+            Method::Put => return self.raw(r, &self.agent),
         };
+        sent.map_err(|e| anyhow!("{e:#}"))
+    }
+
+    /// Sends on an agent of this module's own: a PUT, or a request that may
+    /// take longer than the shared client allows.
+    fn raw(&self, r: &Req, agent: &ureq::Agent) -> Result<Value> {
+        let url = format!("{}{}", self.base(), r.path);
+        let sent = match (r.method, &r.body) {
+            (Method::Get, _) => agent.get(&url).call(),
+            (Method::Delete, _) => agent.delete(&url).call(),
+            (Method::Post, Some(b)) => agent.post(&url).send_json(b),
+            (Method::Post, None) => agent.post(&url).send_empty(),
+            (Method::Put, Some(b)) => agent.put(&url).send_json(b),
+            (Method::Put, None) => agent.put(&url).send_empty(),
+        };
+        let mut res = sent.map_err(|e| anyhow!("could not reach {}: {e}", self.base()))?;
         let status = res.status().as_u16();
         let body = res.body_mut().with_config().limit(16 << 20).read_to_string().unwrap_or_default();
         if !(200..300).contains(&status) {
-            return Err(anyhow!(error_of(status, &body)));
+            return Err(anyhow!(refusal(status, &body)));
         }
         if body.trim().is_empty() {
             return Ok(Value::Null);
@@ -586,12 +600,12 @@ impl Api {
     /// and restarts. The body streams NDJSON progress; the connection dropping
     /// once the download is done is the restart, not a failure.
     pub fn update(&self, mut progress: impl FnMut(f32)) -> Result<()> {
-        let url = format!("{}/api/update", self.base);
-        let mut res = self.long.post(&url).send_empty().map_err(|e| anyhow!("could not reach {}: {e}", self.base))?;
+        let url = format!("{}/api/update", self.base());
+        let mut res = self.long.post(&url).send_empty().map_err(|e| anyhow!("could not reach {}: {e}", self.base()))?;
         let status = res.status().as_u16();
         if !(200..300).contains(&status) {
             let body = res.body_mut().read_to_string().unwrap_or_default();
-            return Err(anyhow!(error_of(status, &body)));
+            return Err(anyhow!(refusal(status, &body)));
         }
         let reader = std::io::BufReader::new(res.body_mut().with_config().limit(1 << 20).reader());
         for line in reader.lines() {
@@ -810,8 +824,8 @@ mod tests {
 
     #[test]
     fn errors_keep_the_servers_sentence() {
-        assert_eq!(error_of(400, r#"{"error":"that PIN is too easy to guess"}"#), "that PIN is too easy to guess");
-        assert_eq!(error_of(502, "<html>"), "HTTP 502");
+        assert_eq!(refusal(400, r#"{"error":"that PIN is too easy to guess"}"#), "that PIN is too easy to guess");
+        assert_eq!(refusal(502, "<html>"), "HTTP 502");
     }
 
     #[test]

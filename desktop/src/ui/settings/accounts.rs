@@ -11,7 +11,7 @@
 // moving a session to another account when one hits its limit.
 
 use super::widgets::{self, Dot, Weight, button, card, dot, row};
-use super::SettingsView;
+use super::{SettingsView, fail};
 use crate::api::settings::{AccountInfo, Api, LoginStart, LoginStatus, req};
 use crate::theme;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -221,12 +221,13 @@ impl SettingsView {
     }
 
     fn remove_account(&mut self, name: String, cx: &mut Context<Self>) {
-        self.call(req::remove_account(&name), cx, |this, res: anyhow::Result<serde_json::Value>, cx| match res {
+        let title = format!("Could not remove {name}");
+        self.call(req::remove_account(&name), cx, move |this, res: anyhow::Result<serde_json::Value>, cx| match res {
             Ok(_) => {
                 this.load_accounts(cx);
                 this.reload_stats(cx);
             }
-            Err(e) => this.acc.error = Some(e.to_string()),
+            Err(e) => fail(cx, title, e),
         });
     }
 
@@ -240,7 +241,7 @@ impl SettingsView {
             this.acc.failover_busy = false;
             match res {
                 Ok(_) => this.reload_stats(cx),
-                Err(e) => this.error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not change failover", e),
             }
         });
     }
@@ -310,7 +311,7 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.acc.success = None;
                         this.acc.step = Step::Name;
-                        this.inputs.account_name.read(cx).focus(window, cx);
+                        this.inputs.account_name.update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
                     })),
             );

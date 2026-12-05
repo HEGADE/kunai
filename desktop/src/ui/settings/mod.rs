@@ -44,7 +44,6 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, IntoElement, Render, SharedString, Window, div, prelude::*, px,
 };
 use input::{InputEvent, TextInput};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use widgets::{Dot, dot, ico};
@@ -656,6 +655,12 @@ fn fetch_fleet(hub: &Api, base: &str, known: Vec<(MachineInfo, Api)>) -> Vec<Mac
             Machine { info, api, online, stats }
         })
         .collect()
+}
+
+/// A button's request failed: say so as a toast, the server's sentence as the
+/// detail. (An error beside the FIELD that caused it stays beside the field.)
+pub(crate) fn fail(cx: &mut App, title: impl Into<String>, e: anyhow::Error) {
+    crate::ui::shell::toast::error(cx, title, Some(e.to_string()));
 }
 
 impl Render for SettingsView {

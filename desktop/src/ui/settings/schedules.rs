@@ -267,7 +267,7 @@ impl SettingsView {
                         this.sched.form = None;
                     } else {
                         this.open_form(None, cx);
-                        this.inputs.sched_prompt.read(cx).focus(window, cx);
+                        this.inputs.sched_prompt.update(cx, |i, cx| i.focus(window, cx));
                     }
                     cx.notify();
                 }),

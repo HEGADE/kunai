@@ -7,7 +7,7 @@
 // What kunai does with the login (its own proxy, or the downloaded sidecar) is
 // deliberately not said: it is the server's business and has changed before.
 
-use super::SettingsView;
+use super::{SettingsView, fail};
 use super::widgets::{self, Weight, button, card, row};
 use crate::api::settings::{Api, LoginStart, LoginStatus, Provider, req};
 use crate::theme;
@@ -226,12 +226,13 @@ impl SettingsView {
     }
 
     fn remove_provider(&mut self, name: String, cx: &mut Context<Self>) {
-        self.call(req::remove_provider(&name), cx, |this, res: anyhow::Result<serde_json::Value>, cx| match res {
+        let title = format!("Could not remove {name}");
+        self.call(req::remove_provider(&name), cx, move |this, res: anyhow::Result<serde_json::Value>, cx| match res {
             Ok(_) => {
                 this.load_providers(cx);
                 this.reload_stats(cx);
             }
-            Err(e) => this.prov.error = Some(e.to_string()),
+            Err(e) => fail(cx, title, e),
         });
     }
 

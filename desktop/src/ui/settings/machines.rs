@@ -294,7 +294,7 @@ impl SettingsView {
                     cx.listener(|this, _, window, cx| {
                         this.mach.adding_open = !this.mach.adding_open;
                         if this.mach.adding_open {
-                            this.inputs.machine_label.read(cx).focus(window, cx);
+                            this.inputs.machine_label.update(cx, |i, cx| i.focus(window, cx));
                         }
                         cx.notify();
                     }),

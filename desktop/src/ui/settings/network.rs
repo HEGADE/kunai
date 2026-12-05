@@ -338,7 +338,7 @@ impl SettingsView {
                     this.net.pin_saved = false;
                     this.net.pin_error = None;
                     Self::set_text(&this.inputs.pin, "", cx);
-                    this.inputs.pin.read(cx).focus(window, cx);
+                    this.inputs.pin.update(cx, |i, cx| i.focus(window, cx));
                     cx.notify();
                 })))
             }),
