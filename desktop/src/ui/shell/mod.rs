@@ -17,6 +17,7 @@ mod share;
 mod sidebar;
 pub mod toast;
 mod topbar;
+mod worktree;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -160,6 +161,8 @@ pub struct Shell {
     resuming: Option<String>,
     /// Whether the open session is shared by link: (session id, shared).
     shared: Option<(String, bool)>,
+    /// The open session's worktree, when it works in one.
+    wt: worktree::WtCard,
     home: HomeState,
     overlay: Option<Overlay>,
     poll_task: Option<Task<()>>,
@@ -216,6 +219,7 @@ impl Shell {
             selected: None,
             resuming: None,
             shared: None,
+            wt: worktree::WtCard::default(),
             home: HomeState {
                 project: None,
                 model: "opus".into(),
@@ -556,6 +560,8 @@ impl Shell {
             self.conversation.update(cx, |v, cx| v.set_conversation(placeholder, cx));
             return;
         }
+        self.probe_worktree(false, cx);
+        let Some(open) = self.open.as_ref() else { return };
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
         // Pictures, checkpoints and uploads go to the session's own server.
         let server = self.client.as_ref().map(|c| c.base().to_string());
@@ -1260,6 +1266,7 @@ impl Shell {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .children(self.render_worktree(cx))
                 .child(div().flex_1().min_h_0().flex().flex_col().child(self.conversation.clone()))
                 .child(
                     div()

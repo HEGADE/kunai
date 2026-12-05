@@ -112,6 +112,107 @@ pub struct BranchRef {
     pub current: bool,
 }
 
+/// GET /api/worktrees: a checkout kunai made for a session (web lib/worktrees.ts).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Worktree {
+    pub path: String,
+    pub repo: String,
+    pub branch: String,
+    pub base: String,
+    pub setup: WorktreeSetup,
+    pub shared: Vec<String>,
+    pub status: Option<WorktreeStatus>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorktreeSetup {
+    pub state: String,
+    pub command: String,
+    pub output: String,
+    pub exit_code: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorktreeStatus {
+    pub ahead: i64,
+    pub behind: i64,
+    pub dirty: i64,
+    pub files: Option<Vec<String>>,
+}
+
+/// POST /api/worktrees/merge's answer.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MergeResult {
+    pub base: String,
+    pub commits: i64,
+    pub already_merged: bool,
+}
+
+impl Worktree {
+    /// "kunai/fix-login" -> "fix-login".
+    pub fn branch_name(&self) -> &str {
+        self.branch.strip_prefix("kunai/").unwrap_or(&self.branch)
+    }
+
+    pub fn setup_failed(&self) -> bool {
+        matches!(self.setup.state.as_str(), "failed" | "timed_out")
+    }
+
+    /// The one line about where it stands, leading with whatever most needs
+    /// acting on (the web's summarise). Empty when there is nothing to say:
+    /// "no changes yet" is not news.
+    pub fn summary(&self) -> String {
+        if self.setup.state == "running" {
+            return "Preparing\u{2026}".into();
+        }
+        if self.setup_failed() {
+            return "Setup failed".into();
+        }
+        let Some(st) = &self.status else { return String::new() };
+        let mut parts = Vec::new();
+        if st.ahead > 0 {
+            parts.push(format!("{} ahead", st.ahead));
+        }
+        if st.behind > 0 {
+            parts.push(format!("{} behind", st.behind));
+        }
+        if st.dirty > 0 {
+            parts.push(format!("{} uncommitted", st.dirty));
+        }
+        parts.join(" \u{b7} ")
+    }
+
+    /// Whether there is anything to merge or open a pull request for.
+    pub fn can_land(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.ahead > 0)
+    }
+
+    /// Nothing would be lost by removing it: no unmerged commits and nothing
+    /// uncommitted.
+    pub fn clean(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.ahead == 0 && s.dirty == 0)
+    }
+
+    /// What removing it would throw away, named, because "are you sure" is
+    /// not a question anyone can answer.
+    pub fn loss(&self) -> String {
+        let Some(st) = &self.status else { return String::new() };
+        let plural = |n: i64| if n == 1 { "" } else { "s" };
+        let mut out = String::new();
+        if st.ahead > 0 {
+            out.push_str(&format!(", losing {} unmerged commit{}", st.ahead, plural(st.ahead)));
+        }
+        if st.dirty > 0 {
+            out.push_str(&format!(" and {} uncommitted change{}", st.dirty, plural(st.dirty)));
+        }
+        out
+    }
+}
+
 fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -139,8 +240,12 @@ impl Client {
     /// One request, answered with the body on success and the server's reason
     /// on failure.
     fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<String> {
+        self.request_within(method, path, body, 20)
+    }
+
+    fn request_within(&self, method: &str, path: &str, body: Option<Value>, secs: u64) -> Result<String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(Duration::from_secs(secs)))
             .http_status_as_error(false)
             .build()
             .into();
@@ -271,6 +376,34 @@ impl Client {
         v.get("path").and_then(|p| p.as_str()).map(str::to_string).ok_or_else(|| anyhow!("the server made no worktree"))
     }
 
+    /// GET /api/worktrees, narrowed to the one a session works in.
+    pub fn worktree_at(&self, cwd: &str) -> Result<Option<Worktree>> {
+        let all: Vec<Worktree> = self.fetch("GET", "/api/worktrees", None)?;
+        Ok(all.into_iter().find(|w| w.path == cwd))
+    }
+
+    /// POST /api/worktrees/merge: the branch into the base it was cut from.
+    pub fn merge_worktree(&self, path: &str) -> Result<MergeResult> {
+        let text = self.request_within("POST", "/api/worktrees/merge", Some(json!({ "path": path })), 120)?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// POST /api/worktrees/pr: the server pushes the branch and opens a pull
+    /// request with the machine's own gh; returns its URL. Pushing and gh can
+    /// take a while, hence the longer wait.
+    pub fn pull_request_worktree(&self, path: &str) -> Result<String> {
+        let text = self.request_within("POST", "/api/worktrees/pr", Some(json!({ "path": path })), 180)?;
+        let v: Value = serde_json::from_str(&text)?;
+        Ok(v.get("url").and_then(|u| u.as_str()).unwrap_or_default().to_string())
+    }
+
+    /// DELETE /api/worktrees: removes the checkout and its branch. `force`
+    /// throws away unmerged commits and uncommitted changes.
+    pub fn delete_worktree(&self, path: &str, force: bool) -> Result<()> {
+        let q = if force { "&force=1" } else { "" };
+        self.request("DELETE", &format!("/api/worktrees?path={}{q}", encode(path)), None).map(|_| ())
+    }
+
     /// POST /api/schedule: a prompt armed for later.
     pub fn create_schedule(&self, job: Value) -> Result<()> {
         self.request("POST", "/api/schedule", Some(job)).map(|_| ())
@@ -286,6 +419,69 @@ mod tests {
         assert_eq!(refusal(409, r#"{"error":"session is running; close it first"}"#).to_string(), "session is running; close it first");
         assert_eq!(refusal(500, "").to_string(), "HTTP 500");
         assert_eq!(refusal(400, "bad tier\n").to_string(), "bad tier");
+    }
+
+    /// A one-request server on a free loopback port: answers `reply` as JSON
+    /// and hands back the request it read (request line, headers, body).
+    pub(crate) fn serve_once(status: u16, reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = s.read(&mut chunk).unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .unwrap_or(0);
+                    if buf.len() >= end + 4 + len || n == 0 {
+                        break;
+                    }
+                }
+            }
+            let resp = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
+            s.write_all(resp.as_bytes()).unwrap();
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (base, h)
+    }
+
+    #[test]
+    fn a_pull_request_is_asked_for_by_worktree_path() {
+        let (base, h) = serve_once(200, r#"{"url":"https://github.com/o/r/pull/7"}"#);
+        let url = Client::new(&base).pull_request_worktree("/tmp/agent-rest/wt/fix one").unwrap();
+        assert_eq!(url, "https://github.com/o/r/pull/7");
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/worktrees/pr HTTP/1.1\r\n"), "{req}");
+        let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "path": "/tmp/agent-rest/wt/fix one" }));
+    }
+
+    #[test]
+    fn a_refused_pull_request_says_why() {
+        let (base, h) = serve_once(412, r#"{"error":"gh is not installed on this machine"}"#);
+        let err = Client::new(&base).pull_request_worktree("/x").unwrap_err();
+        assert_eq!(err.to_string(), "gh is not installed on this machine");
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn worktree_lines() {
+        let mut w = Worktree { branch: "kunai/fix-login".into(), ..Default::default() };
+        assert_eq!(w.branch_name(), "fix-login");
+        assert_eq!(w.summary(), "");
+        w.status = Some(WorktreeStatus { ahead: 1, dirty: 2, ..Default::default() });
+        assert_eq!(w.summary(), "1 ahead \u{b7} 2 uncommitted");
+        assert_eq!(w.loss(), ", losing 1 unmerged commit and 2 uncommitted changes");
+        assert!(w.can_land() && !w.clean());
+        w.setup.state = "failed".into();
+        assert_eq!(w.summary(), "Setup failed");
     }
 
     #[test]
