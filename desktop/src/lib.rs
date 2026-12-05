@@ -13,5 +13,6 @@ pub mod app;
 pub mod assets;
 pub mod drive;
 pub mod model;
+pub mod remote;
 pub mod theme;
 pub mod ui;
