@@ -30,6 +30,8 @@ pub(super) struct QuickHost {
 /// How long the panel may be without focus before that counts as the person
 /// having gone elsewhere: longer than a focus blip, shorter than anyone notices.
 const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+/// The longest a drag may keep the panel open without the keyboard.
+const MOVE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Plain text of a reply, for a panel that shows words rather than cards.
 fn reply_text(blocks: &[Block]) -> String {
@@ -58,6 +60,13 @@ fn turn_start(conn: Option<&super::OpenSession>, m: &Meta) -> Option<i64> {
     conn.and_then(|o| o.chat.turn_started_ms).or((m.turn_started_at > 0).then_some(m.turn_started_at))
 }
 
+/// A title as one line. A title taken from a first prompt can carry line
+/// breaks, and a row drawn with them grew taller than its slot and ran into
+/// the rows below it.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn first_line(s: &str) -> String {
     s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string()
 }
@@ -69,7 +78,7 @@ impl Shell {
             eprintln!("kunai: toggle quick (open: {})", self.quick.is_some());
         }
         if self.quick.is_some() {
-            return self.close_quick(cx);
+            return self.close_quick("the shortcut again", cx);
         }
         // Where it was last dragged to, else the upper third of the screen.
         let (bounds, display_id) = place::opening(cx);
@@ -126,22 +135,31 @@ impl Shell {
                             panel.settle();
                             return;
                         }
-                        if !held || panel.is_moving() {
+                        if !held {
                             return;
                         }
                         let s = s.clone();
                         let handle = window.window_handle();
                         cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(FOCUS_GRACE).await;
-                            let back = cx.update_window(handle, |_, window, _| window.is_window_active()).unwrap_or(true);
-                            let moving = this.read_with(cx, |p, _| p.is_moving()).unwrap_or(false);
-                            if back || moving {
-                                return;
+                            // Waits out a move: focus that left for the
+                            // length of a drag is judged once the drag is
+                            // over. A drag the panel never hears the end of
+                            // (the pointer left it with the button already
+                            // up) is given up on after MOVE_WAIT.
+                            let mut waited = std::time::Duration::ZERO;
+                            loop {
+                                cx.background_executor().timer(FOCUS_GRACE).await;
+                                waited += FOCUS_GRACE;
+                                let back = cx.update_window(handle, |_, window, _| window.is_window_active()).unwrap_or(true);
+                                if back {
+                                    return;
+                                }
+                                let moving = this.read_with(cx, |p, _| p.is_moving()).unwrap_or(false);
+                                if !moving || waited >= MOVE_WAIT {
+                                    break;
+                                }
                             }
-                            if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
-                                eprintln!("kunai: quick panel lost focus");
-                            }
-                            let _ = s.update(cx, |this, cx| this.close_quick(cx));
+                            let _ = s.update(cx, |this, cx| this.close_quick("focus went to another window", cx));
                         })
                         .detach();
                     })
@@ -162,10 +180,13 @@ impl Shell {
         self.push_quick(cx);
     }
 
-    pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
+    /// Closes the panel. `why` goes to the debug log, because a panel that
+    /// vanishes on its own is otherwise impossible to tell from one that was
+    /// closed on purpose.
+    pub(super) fn close_quick(&mut self, why: &str, cx: &mut Context<Self>) {
         let Some(host) = self.quick.take() else { return };
         if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
-            eprintln!("kunai: close quick");
+            eprintln!("kunai: quick panel closed: {why}");
         }
         // Connections opened only for the panel go with it.
         for id in host.attached {
@@ -222,16 +243,11 @@ impl Shell {
             QuickEvent::Stop(id) => self.send_to(id, Command::interrupt()),
             QuickEvent::OpenInApp(id) => {
                 let id = id.clone();
-                self.close_quick(cx);
+                self.close_quick("opened in kunai", cx);
                 self.open_any(&id, cx);
                 cx.activate(true);
             }
-            QuickEvent::Dismiss => {
-                if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
-                    eprintln!("kunai: quick panel dismissed");
-                }
-                self.close_quick(cx)
-            }
+            QuickEvent::Dismiss(why) => self.close_quick(why, cx),
         }
         cx.notify();
     }
@@ -291,7 +307,7 @@ impl Shell {
                 let title = if m.title.trim().is_empty() {
                     crate::api::chat::project_name(&m.cwd).unwrap_or_else(|| "Session".into())
                 } else {
-                    crate::api::chat::display_title(&m.title)
+                    one_line(&crate::api::chat::display_title(&m.title))
                 };
                 QuickSession {
                     id: m.id.clone(),
@@ -314,7 +330,7 @@ impl Shell {
                 .flatten();
             Some(QuickFocus {
                 id: id.to_string(),
-                title: if c.title.trim().is_empty() { c.project.clone().unwrap_or_default() } else { c.title.clone() },
+                title: if c.title.trim().is_empty() { c.project.clone().unwrap_or_default() } else { one_line(&c.title) },
                 project: c.project.clone(),
                 state: Some(state),
                 started_ms,

@@ -113,7 +113,7 @@ fn main() {
                     QuickEvent::Answer { id, request, allow } => println!("answer {id} {request} allow={allow}"),
                     QuickEvent::Stop(id) => println!("stop {id}"),
                     QuickEvent::OpenInApp(id) => println!("open in app {id}"),
-                    QuickEvent::Dismiss => println!("dismiss"),
+                    QuickEvent::Dismiss(why) => println!("dismiss: {why}"),
                 })
                 .detach();
                 if let Some(id) = open.clone() {

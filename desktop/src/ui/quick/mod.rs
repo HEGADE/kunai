@@ -104,8 +104,9 @@ pub enum QuickEvent {
     Stop(String),
     /// Open the session in the main window and close the panel.
     OpenInApp(String),
-    /// The panel should close (Escape from the list).
-    Dismiss,
+    /// The panel should close, and why (Escape from the list, a press beside
+    /// it, the shortcut again), for the log when somebody asks why it went.
+    Dismiss(&'static str),
 }
 
 #[derive(Clone, PartialEq)]
@@ -220,7 +221,7 @@ impl QuickPanel {
             return self.back(window, cx);
         }
         if self.query_text.is_empty() {
-            cx.emit(QuickEvent::Dismiss);
+            cx.emit(QuickEvent::Dismiss("escape"));
         } else {
             self.query_text.clear();
             self.query.update(cx, |q, cx| q.set_text("", cx));

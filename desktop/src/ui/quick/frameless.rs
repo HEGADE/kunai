@@ -30,6 +30,12 @@ pub fn strip(window: &Window) {
         let was_key: Bool = msg_send![win, isKeyWindow];
         let _: () = msg_send![win, setStyleMask: NONACTIVATING];
         let _: () = msg_send![win, setHasShadow: false];
+        // The panel is dragged by its own header (start_window_move), which
+        // AppKit refuses for a window that is not movable. GPUI sets this
+        // from is_movable when it builds the window; it is said again here
+        // so the panel's one way of moving never rests on what a style
+        // change does or does not keep.
+        let _: () = msg_send![win, setMovable: Bool::YES];
         // Taking the title bar away rebuilds the window's frame around the
         // content, and AppKit can leave the window itself as the first
         // responder when it does. Keys then stop at the window instead of

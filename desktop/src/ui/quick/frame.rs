@@ -49,7 +49,7 @@ impl QuickPanel {
         self.moved
     }
 
-    fn on_card_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_card_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
         match (self.drag, ev.pressed_button) {
             (Drag::Armed, Some(MouseButton::Left)) => {
                 self.drag = Drag::Moving;
@@ -57,15 +57,11 @@ impl QuickPanel {
                 window.start_window_move();
             }
             (Drag::Armed, _) => self.drag = Drag::Idle,
-            // The pointer is moving with no button held: the move is over. If
-            // the window ended it without the keyboard, the person has gone
-            // elsewhere, which is the same as a click beside the panel.
-            (Drag::Moving, None) => {
-                self.drag = Drag::Idle;
-                if !window.is_window_active() {
-                    cx.emit(QuickEvent::Dismiss);
-                }
-            }
+            // The pointer is moving with no button held: the move is over.
+            // Whether the keyboard came back with it is the host's question
+            // (it is already watching, see shell/quick.rs), since the window
+            // manager may hand focus back a moment after the button comes up.
+            (Drag::Moving, None) => self.drag = Drag::Idle,
             _ => {}
         }
     }
@@ -172,7 +168,7 @@ impl Render for QuickPanel {
                 }
             }))
             // The shortcut that opened the panel closes it again.
-            .on_action(cx.listener(|_, _: &crate::app::ToggleQuick, _, cx| cx.emit(QuickEvent::Dismiss)))
+            .on_action(cx.listener(|_, _: &crate::app::ToggleQuick, _, cx| cx.emit(QuickEvent::Dismiss("the shortcut again"))))
             .on_action(cx.listener(|this, _: &Allow, _, cx| this.answer(true, cx)))
             .on_action(cx.listener(|this, _: &Deny, _, cx| this.answer(false, cx)))
             .on_action(cx.listener(|this, _: &StopTurn, _, cx| {
@@ -201,7 +197,7 @@ impl Render for QuickPanel {
         div()
             .size_full()
             .p(px(PAD))
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Dismiss)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Dismiss("a press beside the panel"))))
             .child(panel)
     }
 }
