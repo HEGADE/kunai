@@ -1295,7 +1295,16 @@ whole backlog arrives at once on open, so `Chat.svelte` waits for `chat.ready` (
 client's `lastSeq` reaching the hello's `high_seq`) and then mounts only a trailing
 window of turns, pinned to the bottom, in one paint. Scrolling up reveals more and
 re-anchors by distance from the bottom; the window only grows, so what you are
-reading never shifts. Mounting turns as they stream is what made opening a long
+reading never shifts.
+Leaving the bottom is decided by what the reader DID (an upward wheel, touch
+drag, key or scrollbar drag), never by the scroll position alone: while a
+reply streams the column grows under them, and a nudge up still measured as
+"near the bottom" was pinned straight back on the next token, so scrolling up
+through a streaming reply was impossible. Only reaching the bottom again
+re-pins (`web/tests/scrollup.spec.mjs` drives it against a real stream). The
+desktop app had the same symptom for a different reason: each token replaced
+the streaming row in its list, which reset the reader's place in that row, so
+changed rows are now remeasured rather than spliced. Mounting turns as they stream is what made opening a long
 session crawl from the top.
 
 Tool outputs flow end to end: `internal/claude/toolresult.go`

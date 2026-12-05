@@ -268,12 +268,51 @@
   // The connection whose window we've already initialised (once its backlog landed).
   let initedFor: ChatConnection | undefined
 
-  function nearBottom(): boolean {
-    if (!scroller) return true
-    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90
+  // Whether the reader has LEFT the bottom is decided by what they did, not by
+  // where the scroll position happens to be. Position alone cannot tell: while a
+  // reply streams the column grows under the reader, and a nudge up of a few
+  // dozen pixels still measured as "near the bottom" (the old 90px band), so
+  // the next token pinned them straight back and scrolling up through a
+  // streaming reply was impossible. The guest page learned the same lesson.
+  // So an upward wheel, touch drag, key or scrollbar drag leaves at once, and
+  // only actually reaching the bottom again re-pins.
+  const AWAY = 90 // further than this from the bottom is away, however it got there
+  const BACK = 4 // this close is back at the bottom
+  let touchY = 0
+  let dragging = false
+  function fromEnd(): number {
+    if (!scroller) return 0
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+  }
+  function leave() {
+    atBottom = false
+  }
+  function onWheel(e: WheelEvent) {
+    if (e.deltaY < 0) leave()
+  }
+  function onTouchStart(e: TouchEvent) {
+    touchY = e.touches[0]?.clientY ?? 0
+  }
+  function onTouchMove(e: TouchEvent) {
+    const y = e.touches[0]?.clientY ?? touchY
+    // A finger moving down drags the content down: the reader is going back.
+    if (y > touchY + 2) leave()
+    touchY = y
+  }
+  function onKeyDown(e: KeyboardEvent) {
+    if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) leave()
+  }
+  function onPointerDown(e: PointerEvent) {
+    // A press on the scroller itself (not its content) is its scrollbar.
+    if (e.target === scroller) dragging = true
+  }
+  function onPointerUp() {
+    dragging = false
   }
   function onScroll() {
-    atBottom = nearBottom()
+    const d = fromEnd()
+    if (d <= BACK) atBottom = true
+    else if (d > AWAY || dragging) atBottom = false
     maybeReveal()
   }
   function toBottom(smooth = false) {
@@ -335,7 +374,7 @@
     chat.thinking
     chat.sessionState // so the "Working…" line, which appears on state change alone, is followed too
     chat.pending.length
-    if (atBottom) requestAnimationFrame(() => toBottom(false))
+    if (atBottom) requestAnimationFrame(() => atBottom && !dragging && toBottom(false))
   })
 
   async function addFiles(files: File[]) {
@@ -449,6 +488,9 @@
   }
 </script>
 
+<!-- A scrollbar drag ends wherever the pointer is released. -->
+<svelte:window onpointerup={onPointerUp} />
+
 <div class="screen">
   <!-- One tidy line: the way out (back/home), the open sessions (Tabs), then the
        session's actions. Everything you act on, nothing to merely read: the cwd,
@@ -553,7 +595,18 @@
        nothing at all for an ordinary session, so nothing changes for one. -->
   <WorktreeCard base={chat.apiBase} cwd={chat.cwd} />
 
-  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
+  <div
+    class="scroll"
+    bind:this={scroller}
+    onscroll={onScroll}
+    onwheel={onWheel}
+    ontouchstart={onTouchStart}
+    ontouchmove={onTouchMove}
+    onkeydown={onKeyDown}
+    onpointerdown={onPointerDown}
+    role="region"
+    aria-label="Conversation"
+  >
     <!-- Wait for the backlog to fully arrive, then mount it in one paint (see the
          init effect). This is what keeps opening a long session smooth. -->
     {#if chat.ready}
