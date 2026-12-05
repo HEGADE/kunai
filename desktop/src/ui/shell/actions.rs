@@ -13,7 +13,7 @@ use crate::api::wire::Command;
 use crate::theme;
 use crate::ui::motion::{self, lerp};
 use gpui::{
-    AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, ElementId, IntoElement, Render, Rgba, SharedString, SpringAnimation,
+    AnimationExt, AnyElement, App, ClickEvent, Context, ElementId, IntoElement, Render, Rgba, SharedString, SpringAnimation,
     WeakEntity, Window, div, point, prelude::*, px,
 };
 use std::time::Duration;
@@ -291,16 +291,10 @@ fn slot(s: Slot, lead: f32, p: f32) -> impl IntoElement {
 }
 
 /// A tooltip: the action's name, and a quieter line saying what it does.
-pub(super) struct Tip {
+struct Tip {
     title: SharedString,
     note: Option<SharedString>,
     arm: Option<(WeakEntity<Shell>, String)>,
-}
-
-/// A plain tooltip (no arming), for other small icon buttons in the shell.
-pub(super) fn tip(title: impl Into<SharedString>, note: Option<SharedString>, cx: &mut App) -> AnyView {
-    let title = title.into();
-    cx.new(move |_| Tip { title, note, arm: None }).into()
 }
 
 impl Render for Tip {
@@ -312,20 +306,7 @@ impl Render for Tip {
             .and_then(|(s, id)| s.upgrade().map(|s| s.read(cx).acts.armed.as_deref() == Some(id.as_str())))
             .unwrap_or(false);
         let title: SharedString = if armed { "Click again to close".into() } else { self.title.clone() };
-        div()
-            .font_family(theme::SANS)
-            .px(px(9.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .bg(t.box_bg)
-            .border_1()
-            .border_color(t.line)
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .child(div().text_size(px(12.5)).text_color(if armed { t.del } else { t.text }).child(title))
-            .children(self.note.clone().map(|n| div().text_size(px(12.)).text_color(t.text3).child(n)))
+        crate::ui::tip::card(title, if armed { t.del } else { t.text }, self.note.clone(), false)
     }
 }
 

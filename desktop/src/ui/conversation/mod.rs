@@ -1,8 +1,8 @@
 // Renders a crate::model::Conversation in the Calm design: the user's bubble,
 // markdown replies in Newsreader, folded tool steps that open to what each call
 // asked and what came back, diff cards that open to the whole change, the live
-// activity line, running agents as a card in the chat, queued messages as
-// dashed bubbles, the turn's footer, and the boundaries between turns.
+// activity line, queued messages as dashed bubbles, running agents as a pill
+// under the log (agentpill.rs), the turn's footer, and the boundaries between turns.
 //
 // The log is a GPUI `list`: rows are measured lazily and only the visible ones
 // (plus overdraw) are rendered, so a long session costs what one screen costs.
@@ -11,6 +11,8 @@
 
 pub mod markdown;
 mod media;
+mod older;
+mod agentpill;
 mod parts;
 mod question;
 pub mod select;
@@ -38,7 +40,7 @@ use markdown::{MdBlock, MdCx};
 use media::Pics;
 use parts::{GUTTER, ic};
 use select::{SelHandle, Selection};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -138,6 +140,11 @@ pub struct ConversationView {
     /// they ease into place. Rows already there when it opened, and older
     /// turns paged in above, never animate (nothing arrived; it was loaded).
     born: HashMap<u64, Instant>,
+    /// The pointer is over the agents pill, which spreads it.
+    agents_spread: bool,
+    /// The width of the agents pill's row as last laid out: the room it may
+    /// spread into, read a frame late since the pill is built before layout.
+    pill_room: Rc<Cell<f32>>,
 }
 
 impl EventEmitter<ConversationEvent> for ConversationView {}
@@ -171,6 +178,8 @@ impl ConversationView {
             copied: None,
             question: None,
             born: HashMap::new(),
+            agents_spread: false,
+            pill_room: Rc::new(Cell::new(704.)),
         };
         this.refresh_markdown();
         this
@@ -462,12 +471,6 @@ impl ConversationView {
                 }
                 None => div().into_any_element(),
             },
-            RowKind::Agents => div()
-                .pl(px(GUTTER))
-                .child(parts::agents_card(&self.conversation.agents, self.running_extra_ms(), &t, |id| {
-                    Box::new(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| cx.emit(ConversationEvent::OpenAgent(id.clone()))))
-                }))
-                .into_any_element(),
             RowKind::Queued(qi) => match self.conversation.queued.get(qi) {
                 Some(q) => self.render_queued(qi, q.clone(), &t, cx),
                 None => div().into_any_element(),
@@ -513,53 +516,6 @@ impl ConversationView {
             )
             .into_any_element()
     }
-
-    /// The top of what is loaded when older turns are on disk. Reaching it
-    /// pages them in by itself (as scrolling up does on the web); it is also a
-    /// button, so it never depends on a scroll gesture.
-    ///
-    /// The list only draws rows in or near the viewport, so being drawn IS
-    /// having been reached. Asking the list where it is scrolled would be
-    /// wrong as well as redundant: this runs inside the list's own layout,
-    /// which holds its state borrowed, and the query panics.
-    fn render_older(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let loading = self.conversation.loading_older || self.older_asked;
-        if !loading {
-            self.older_asked = true;
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(ConversationEvent::LoadOlder));
-            })
-            .detach();
-        }
-        div()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("older")
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(30.))
-                    .px(px(12.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .text_color(t.text3)
-                    .when(!loading, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text2)))
-                    .when(loading, |d| d.child(spinner::Spinner::new("older-spin", t.line, t.text3)))
-                    .child(if loading { "Loading earlier messages\u{2026}" } else { "Earlier messages" })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.conversation.loading_older && !this.older_asked {
-                            this.older_asked = true;
-                            cx.emit(ConversationEvent::LoadOlder);
-                            cx.notify();
-                        }
-                    })),
-            )
-            .into_any_element()
-    }
-
 }
 
 impl Focusable for ConversationView {
@@ -576,6 +532,9 @@ impl Render for ConversationView {
         // The pill appears once the reader has scrolled away from the newest.
         let away = self.list.is_scrolled_to_end() == Some(false);
         let sheet = self.render_sheet(window, cx);
+        let agents = self.render_agents(window, cx);
+        // "Latest" floats over the log, so it rises above the agents pill.
+        let latest_at = if agents.is_some() { 14. + 8. + agentpill::ROW } else { 14. };
         div()
             .relative()
             .flex_1()
@@ -593,9 +552,10 @@ impl Render for ConversationView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx))).flex_1().w_full())
+            .children(agents)
             .when(away, |d| {
                 d.child(
-                    div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(
+                    div().absolute().bottom(px(latest_at)).left_0().right_0().flex().justify_center().child(
                         div()
                             .id("to-latest")
                             .flex()

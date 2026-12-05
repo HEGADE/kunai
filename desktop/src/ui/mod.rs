@@ -7,4 +7,5 @@ pub mod quick;
 pub mod reviews;
 pub mod settings;
 pub mod shell;
+pub mod tip;
 pub mod usage;

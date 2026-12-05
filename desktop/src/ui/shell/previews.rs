@@ -4,7 +4,7 @@
 // width, and is not there at all while the session serves nothing.
 
 use super::net::Preview;
-use super::actions::tip;
+use crate::ui::tip::tip;
 use super::sidebar::ico;
 use super::{Screen, Shell, now_ms, toast};
 use crate::theme;
