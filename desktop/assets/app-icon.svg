@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf8f2"/>
+      <stop offset="1" stop-color="#efe7da"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d9583a"/>
+      <stop offset="1" stop-color="#c0402a"/>
+    </linearGradient>
+    <clipPath id="sky"><rect x="100" y="100" width="824" height="470"/></clipPath>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#3a2a1a" flood-opacity=".22"/>
+    </filter>
+  </defs>
+  <!-- the tile, on Apple's icon grid: 824 body inside 1024 -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)" filter="url(#shadow)"/>
+  <!-- the sun, setting: only the half above the horizon shows -->
+  <circle cx="512" cy="570" r="210" fill="url(#sun)" clip-path="url(#sky)"/>
+  <!-- the horizon line -->
+  <rect x="176" y="567" width="696" height="6" rx="3" fill="#c0402a"/>
+  <!-- the kunai, lying flat on the horizon, point to the right -->
+  <g transform="translate(0 0)">
+    <circle cx="262" cy="570" r="30" fill="none" stroke="#1b1a19" stroke-width="15"/>
+    <rect x="290" y="562" width="22" height="16" rx="3" fill="#1b1a19"/>
+    <rect x="308" y="551" width="120" height="38" rx="7" fill="#1b1a19"/>
+    <g fill="#efe7da">
+      <rect x="330" y="551" width="7" height="38"/>
+      <rect x="356" y="551" width="7" height="38"/>
+      <rect x="382" y="551" width="7" height="38"/>
+    </g>
+    <path d="M424 540 L446 540 L446 600 L424 600 Z" fill="#1b1a19"/>
+    <path d="M446 570 L500 528 L840 570 Z" fill="#2c2a28"/>
+    <path d="M446 570 L500 612 L840 570 Z" fill="#141312"/>
+  </g>
+</svg>
