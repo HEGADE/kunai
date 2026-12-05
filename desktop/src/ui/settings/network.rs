@@ -13,7 +13,7 @@
 // cannot use from the tablet. Whether a PIN is too obvious is the server's
 // call; its sentence is shown as it is.
 
-use super::SettingsView;
+use super::{SettingsView, fail};
 use super::clock;
 use super::widgets::{self, Dot, Weight, button, card, dot, row};
 use crate::api::settings::{LanDevice, LanPin, TailnetNode, req};
@@ -24,7 +24,6 @@ use gpui::{AnyElement, ClipboardItem, Context, FontWeight, IntoElement, div, pre
 pub struct State {
     node: Option<TailnetNode>,
     node_busy: bool,
-    node_error: Option<String>,
     /// kunai is restarting: briefly unreachable, which is not a fault.
     restarting: bool,
     copied: bool,
@@ -110,24 +109,22 @@ impl SettingsView {
 
     fn flip_node(&mut self, on: bool, cx: &mut Context<Self>) {
         self.net.node_busy = true;
-        self.net.node_error = None;
-        self.call(req::set_tailnet_node(on), cx, |this, res: anyhow::Result<TailnetNode>, _| {
+        self.call(req::set_tailnet_node(on), cx, move |this, res: anyhow::Result<TailnetNode>, cx| {
             this.net.node_busy = false;
             match res {
                 Ok(n) => this.net.node = Some(n),
-                Err(e) => this.net.node_error = Some(e.to_string()),
+                Err(e) => fail(cx, if on { "Could not turn the device on" } else { "Could not turn the device off" }, e),
             }
         });
     }
 
     fn restart_kunai(&mut self, cx: &mut Context<Self>) {
         self.net.node_busy = true;
-        self.net.node_error = None;
-        self.call(req::restart(), cx, |this, res: anyhow::Result<serde_json::Value>, _| {
+        self.call(req::restart(), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             this.net.node_busy = false;
             match res {
                 Ok(_) => this.net.restarting = true,
-                Err(e) => this.net.node_error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not restart kunai", e),
             }
         });
     }
@@ -163,7 +160,7 @@ impl SettingsView {
             this.net.arm_remove = false;
             match res {
                 Ok(_) => this.load_pin(cx),
-                Err(e) => this.net.pin_error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not remove the PIN", e),
             }
         });
     }
@@ -174,7 +171,7 @@ impl SettingsView {
             this.net.pin_busy = false;
             match res {
                 Ok(_) => this.load_pin(cx),
-                Err(e) => this.net.pin_error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not sign the devices out", e),
             }
         });
     }
@@ -307,9 +304,6 @@ impl SettingsView {
                     .child(div().flex_1().child(widgets::sub_text("Turning it off keeps the sign-in, so turning it back on is one click.")))
                     .child(button("node-off", "Turn off", Weight::Ghost, !busy, cx.listener(|this, _, _, cx| this.flip_node(false, cx)))),
             );
-        }
-        if let Some(e) = &n.node_error {
-            c = c.child(row(false).child(widgets::bad_text(e.clone())));
         }
         c.into_any_element()
     }
