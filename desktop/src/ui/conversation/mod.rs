@@ -251,8 +251,21 @@ impl ConversationView {
             let max_suffix = old.len().min(rows.len()) - prefix;
             let suffix =
                 old.iter().rev().zip(rows.iter().rev()).take(max_suffix).take_while(|(a, b)| a.sig == b.sig).count();
-            if prefix != old.len() || prefix != rows.len() {
-                self.list.splice(prefix..old.len() - suffix, rows.len() - suffix - prefix);
+            // Rows that are still there but read differently (a reply growing
+            // token by token) are REMEASURED, not replaced: replacing a row
+            // the reader has scrolled into resets their place to the top of
+            // that row on every token, which made scrolling up through a
+            // streaming reply impossible. Remeasuring keeps the offset inside
+            // the row. Only a real change in the number of rows is a splice,
+            // and it starts after the rows that were remeasured.
+            let old_mid = old.len() - suffix - prefix;
+            let new_mid = rows.len() - suffix - prefix;
+            let common = old_mid.min(new_mid);
+            if common > 0 {
+                self.list.remeasure_items(prefix..prefix + common);
+            }
+            if old_mid != new_mid {
+                self.list.splice(prefix + common..prefix + old_mid, new_mid - common);
             }
             // What is new at the END arrived just now; what is new at the top
             // was paged in from disk and must not animate.
