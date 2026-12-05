@@ -3,6 +3,7 @@
 // at the bottom). Sizes are the mockup's CSS (calm-base.html) in pixels. What
 // goes in which section is api::sidebar's to decide (the web's rules).
 
+use super::tint::{self, Tint, square};
 use super::{Screen, Shell, lights_inset, no_drag, now_ms};
 use crate::api::chat::clock;
 use crate::app::{NewSession, Search, ToggleSidebar};
@@ -20,6 +21,9 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
 
 /// A row's hover, and the active nav item's fill.
 pub(super) const HOVER: u32 = 0xf4f2ee;
+/// The account card at the foot of the sidebar, and its hover.
+const CARD: u32 = 0xf6f4f0;
+const CARD_HOVER: u32 = 0xf0ede8;
 
 impl Shell {
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -60,15 +64,8 @@ impl Shell {
             .child(div().font_family(theme::SERIF).font_weight(FontWeight::MEDIUM).text_size(px(21.)).child("kunai"))
             .child(self.toggle_button(cx));
 
-        let new_icon = div()
-            .size(px(22.))
-            .ml(px(-3.))
-            .rounded_full()
-            .bg(t.accent)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ico("plus", 14., rgb(0xffffff)));
+        // Each item's icon sits in a tinted square of its own (tint.rs).
+        let new_icon = square("plus", Tint::Clay);
         let nav = div()
             .flex()
             .flex_col()
@@ -76,30 +73,30 @@ impl Shell {
             .mt(px(10.))
             .mb(px(6.))
             .child(
-                nav_item("nav-new", new_icon.into_any_element(), "New session", Some(shortcut("N")), None, screen == Screen::Home)
+                nav_item("nav-new", new_icon, "New session", Some(shortcut("N")), None, screen == Screen::Home)
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx))),
             )
             .child(
-                nav_item("nav-search", ico("magnifying-glass", 18., t.text2).into_any_element(), "Search", Some(shortcut("K")), None, false)
+                nav_item("nav-search", square("magnifying-glass", Tint::Blue), "Search", Some(shortcut("K")), None, false)
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(Search), cx))),
             )
             .child(
-                nav_item("nav-needs", ico("bell", 18., t.text2).into_any_element(), "Needs you", None, (needs > 0).then(|| needs.to_string()), false)
+                nav_item("nav-needs", square("bell", Tint::Peach), "Needs you", None, (needs > 0).then(|| needs.to_string()), false)
                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                         let y = f32::from(ev.position().y);
                         this.open_needs(point(px(262.), px(y - 10.)), cx)
                     })),
             )
             .child(
-                nav_item("nav-reviews", ico("eye", 18., t.text2).into_any_element(), "Reviews", None, None, screen == Screen::Reviews)
+                nav_item("nav-reviews", square("eye", Tint::Purple), "Reviews", None, None, screen == Screen::Reviews)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Reviews, cx))),
             )
             .child(
-                nav_item("nav-usage", ico("chart-bar", 18., t.text2).into_any_element(), "Usage", None, None, screen == Screen::Usage)
+                nav_item("nav-usage", square("chart-bar", Tint::Green), "Usage", None, None, screen == Screen::Usage)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
             )
             .child(
-                nav_item("nav-settings", ico("gear-six", 18., t.text2).into_any_element(), "Settings", None, None, screen == Screen::Settings)
+                nav_item("nav-settings", square("gear-six", Tint::Grey), "Settings", None, None, screen == Screen::Settings)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Settings, cx))),
             );
 
@@ -185,15 +182,19 @@ impl Shell {
         let default = self.stats.clis.first().cloned().unwrap_or_else(|| "Claude".into());
         let brand = self.brand_for(if row.account.is_empty() { &default } else { &row.account });
         let mark = (brand != self.brand_for(&default)).then(|| crate::ui::brand::mark(brand, 14.));
+        // The status square sits in a 26px slot, the width of the nav's icon
+        // squares, so every title starts where the nav's labels do.
+        let square = div().flex_none().w(px(26.)).flex().justify_center().child(tint::status(&row.id, row.state));
         div()
             .id(id)
             .flex_none()
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(px(8.))
+            .h(px(34.))
+            .px(px(8.))
+            .rounded(px(10.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
+            .child(square)
             .text_size(px(13.5))
             .cursor_pointer()
             .when(on, |d| d.bg(t.sunk))
@@ -261,19 +262,16 @@ impl Shell {
         } else {
             None
         };
-        let card = div()
-            .id("account")
-            .flex_none()
-            .mt(px(6.))
-            .h(px(36.))
-            .px(px(10.))
-            .rounded(px(10.))
+        // A soft card: the account in its tinted square, its name and where it
+        // runs, how much of the 5-hour window is gone, and that as a thin bar
+        // under it, so the number has a shape too.
+        let frac = session.map(|p| (p / 100.).clamp(0., 1.) as f32);
+        let warm = |f: f32| if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.accent };
+        let line = div()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme::calm().sunk))
-            .child(mark)
+            .gap(px(10.))
+            .child(tint::mark_square(mark))
             .child(
                 div()
                     .flex_1()
@@ -288,17 +286,35 @@ impl Shell {
                         div().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.5)).text_color(c).child(p)
                     })),
             )
-            // How much of the 5-hour window is gone, as a number: the card it
-            // opens draws the bars.
             .children(session.map(|p| {
-                let f = (p / 100.).clamp(0., 1.);
-                let c = if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.text3 };
-                div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(c).child(format!("{}%", p.round() as i64))
+                div().flex_none().text_size(px(11.5)).text_color(t.text3).child(format!("{}% of 5h", p.round() as i64))
             }))
             // It is a switcher, and says so.
-            .child(ico("caret-up-down", 14., t.text3))
-            .on_click(open);
-        div().flex_none().mt(px(4.)).pt(px(4.)).border_t_1().border_color(t.line).child(card).into_any_element()
+            .child(ico("caret-up-down", 13., t.text3));
+        div()
+            .id("account")
+            .flex_none()
+            .mt(px(8.))
+            .px(px(8.))
+            .py(px(8.))
+            .rounded(px(12.))
+            .bg(rgb(CARD))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(CARD_HOVER)))
+            .flex()
+            .flex_col()
+            .child(line)
+            .children(frac.map(|f| {
+                div()
+                    .mt(px(9.))
+                    .mx(px(2.))
+                    .h(px(3.))
+                    .rounded(px(2.))
+                    .bg(rgb(0xece8e1))
+                    .child(div().h_full().w(gpui::relative(f.max(0.02))).rounded(px(2.)).bg(warm(f)))
+            }))
+            .on_click(open)
+            .into_any_element()
     }
 
     fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -411,11 +427,11 @@ fn nav_item(
     div()
         .id(id)
         .h(px(36.))
-        .px(px(10.))
+        .px(px(8.))
         .rounded(px(10.))
         .flex()
         .items_center()
-        .gap(px(11.))
+        .gap(px(10.))
         .text_size(px(14.))
         .cursor_pointer()
         .when(active, |d| d.bg(t.sunk).font_weight(FontWeight::MEDIUM))
@@ -430,7 +446,9 @@ fn nav_item(
                 .min_w(px(18.))
                 .px(px(6.))
                 .rounded(px(9.))
-                .bg(t.ask)
+                // A count is the one loud thing in the nav, in the same warm red
+                // as its square.
+                .bg(rgb(0xef6a4c))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -447,7 +465,7 @@ pub(super) fn group_label(label: SharedString, _named: bool) -> impl IntoElement
     div()
         .flex_none()
         .pt(px(18.))
-        .px(px(10.))
+        .px(px(8.))
         .pb(px(4.))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)

@@ -20,6 +20,12 @@ impl Spinner {
     pub fn new(id: impl Into<ElementId>, ring: Rgba, arc: Rgba) -> Self {
         Self { id: id.into(), size: px(14.), ring, arc }
     }
+
+    /// The same spinner at another size (the sidebar's status squares want 11px).
+    pub fn sized(mut self, size: f32) -> Self {
+        self.size = px(size);
+        self
+    }
 }
 
 #[derive(IntoElement)]

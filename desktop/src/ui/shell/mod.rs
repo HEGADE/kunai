@@ -26,6 +26,7 @@ mod worktree;
 mod previews;
 mod quick;
 mod sessions;
+mod tint;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
