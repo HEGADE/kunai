@@ -22,25 +22,34 @@ use gpui::{
     prelude::*, px, rgb, svg,
 };
 use std::time::Instant;
-mod marks;
-mod list;
+mod clock;
 mod detail;
+mod frame;
 pub mod frameless;
+mod list;
+mod marks;
+pub mod place;
+use frame::{Drag, control};
 use marks::*;
 
-actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn]);
+actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn, Back]);
 
 const CONTEXT: &str = "KunaiQuick";
 
-/// The panel's own width. The window around it is larger and transparent, so
-/// the shadow has room and the panel can grow into it.
-pub const PANEL_W: f32 = 640.;
-pub const WINDOW_W: f32 = 720.;
-pub const WINDOW_H: f32 = 620.;
+/// The panel itself: a fixed size, so it is the same place whether it lists
+/// three sessions or thirty, and opening one gives its reply room.
+pub const PANEL_W: f32 = 680.;
+pub const PANEL_H: f32 = 540.;
+/// The window is the panel plus a transparent margin its shadow falls into.
+const PAD: f32 = 36.;
+pub const WINDOW_W: f32 = PANEL_W + 2. * PAD;
+pub const WINDOW_H: f32 = PANEL_H + 2. * PAD;
 
-const ROW_H: f32 = 58.;
-/// Rows the list shows before it scrolls.
-const MAX_ROWS: usize = 7;
+const HEADER_H: f32 = 62.;
+const FOOTER_H: f32 = 44.;
+const ROW_H: f32 = 62.;
+/// Space above the first row, which the selection's spring counts from.
+const LIST_PAD: f32 = 8.;
 
 /// One session as the list shows it.
 #[derive(Clone, Debug)]
@@ -51,8 +60,8 @@ pub struct QuickSession {
     pub state: SessionState,
     /// What it is doing now, or the start of what it last said.
     pub activity: Option<String>,
-    /// The turn clock while working ("1:42").
-    pub clock: Option<String>,
+    /// When the running turn started (epoch ms), so its clock can be shown live.
+    pub started_ms: Option<i64>,
 }
 
 /// The opened session.
@@ -62,7 +71,8 @@ pub struct QuickFocus {
     pub title: String,
     pub project: Option<String>,
     pub state: Option<SessionState>,
-    pub clock: Option<String>,
+    /// When the running turn started (epoch ms).
+    pub started_ms: Option<i64>,
     /// What you last asked it.
     pub asked: Option<String>,
     /// Its last reply, as text.
@@ -117,6 +127,11 @@ pub struct QuickPanel {
     mode_changed: Instant,
     /// A sent reply, to say so for a moment.
     sent_at: Option<Instant>,
+    /// Whether the one-second beat that moves running clocks is going.
+    beating: bool,
+    drag: Drag,
+    /// Dragged since it opened, so its place is worth remembering.
+    moved: bool,
     focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -141,6 +156,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(keys[1], Allow, c),
         KeyBinding::new(keys[2], Deny, c),
         KeyBinding::new(keys[3], StopTurn, c),
+        // Escape belongs to the panel, not only to whichever field has the
+        // keyboard: a field answers it first while it is focused, and this
+        // catches it wherever else focus may be.
+        KeyBinding::new("escape", Back, c),
     ]);
 }
 
@@ -180,8 +199,32 @@ impl QuickPanel {
             shown: 0,
             mode_changed: Instant::now(),
             sent_at: None,
+            beating: false,
+            drag: Drag::Idle,
+            moved: false,
             focus_handle: cx.focus_handle(),
             _subs: subs,
+        }
+    }
+
+    /// Gives the keyboard to the field the current view types into.
+    fn focus_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = if self.mode == Mode::List { &self.query } else { &self.reply };
+        field.update(cx, |f, cx| f.focus(window, cx));
+    }
+
+    /// Escape: out of a session's detail to the list, then out of a search,
+    /// then the panel closes.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Mode::Detail(_) = self.mode {
+            return self.back(window, cx);
+        }
+        if self.query_text.is_empty() {
+            cx.emit(QuickEvent::Dismiss);
+        } else {
+            self.query_text.clear();
+            self.query.update(cx, |q, cx| q.set_text("", cx));
+            cx.notify();
         }
     }
 
@@ -208,11 +251,13 @@ impl QuickPanel {
         self.sessions = sessions;
         let vis = self.visible();
         self.sel = selected.and_then(|id| vis.iter().position(|s| s.id == id)).unwrap_or(self.sel).min(vis.len().saturating_sub(1));
+        self.keep_time(cx);
         cx.notify();
     }
 
     pub fn set_focus(&mut self, focus: Option<QuickFocus>, cx: &mut Context<Self>) {
         self.focus = focus;
+        self.keep_time(cx);
         cx.notify();
     }
 
@@ -263,14 +308,7 @@ impl QuickPanel {
             }
             InputEvent::Up => self.sel = self.sel.saturating_sub(1),
             InputEvent::Down => self.sel = (self.sel + 1).min(n.saturating_sub(1)),
-            InputEvent::Cancel => {
-                if self.query_text.is_empty() {
-                    cx.emit(QuickEvent::Dismiss);
-                } else {
-                    self.query_text.clear();
-                    self.query.update(cx, |q, cx| q.set_text("", cx));
-                }
-            }
+            InputEvent::Cancel => return self.escape(window, cx),
             InputEvent::Submit => {
                 if let Some(id) = self.visible().get(self.sel).map(|s| s.id.clone()) {
                     self.enter(id, window, cx);
@@ -284,10 +322,13 @@ impl QuickPanel {
     fn on_reply(&mut self, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Mode::Detail(id) = self.mode.clone() else { return };
         match ev {
-            InputEvent::Cancel => self.back(window, cx),
+            InputEvent::Cancel => self.escape(window, cx),
             InputEvent::Submit => {
                 let text = self.reply.read(cx).text().trim().to_string();
-                if !text.is_empty() {
+                // Until the session's connection has answered there is nothing
+                // to send through; the text stays put rather than being shown
+                // as sent and lost.
+                if !text.is_empty() && self.focus.is_some() {
                     self.reply.update(cx, |r, cx| r.set_text("", cx));
                     self.sent_at = Some(Instant::now());
                     cx.emit(QuickEvent::Send { id, text });
@@ -319,136 +360,5 @@ impl QuickPanel {
             f.ask = None;
         }
         cx.notify();
-    }
-}
-
-// --- drawing ---
-
-impl QuickPanel {
-
-    fn render_footer(&self, t: &Theme) -> AnyElement {
-        let p = primary();
-        let hints: Vec<AnyElement> = match &self.mode {
-            Mode::List => vec![
-                hint("\u{2191}\u{2193}", "choose", t).into_any_element(),
-                hint("\u{21b5}", "open", t).into_any_element(),
-                hint(&format!("{p}\u{21b5}"), "open in kunai", t).into_any_element(),
-                hint("esc", "close", t).into_any_element(),
-            ],
-            Mode::Detail(_) => {
-                let mut v = vec![hint("\u{21b5}", "send", t).into_any_element()];
-                if self.focus.as_ref().is_some_and(|f| f.ask.is_some()) {
-                    v.push(hint(&format!("{p}Y"), "allow", t).into_any_element());
-                }
-                if self.focus.as_ref().is_some_and(|f| f.state == Some(SessionState::Running)) {
-                    v.push(hint(&format!("{p}."), "stop", t).into_any_element());
-                }
-                v.push(hint(&format!("{p}\u{21b5}"), "open in kunai", t).into_any_element());
-                v.push(hint("esc", "back", t).into_any_element());
-                v
-            }
-        };
-        div()
-            .h(px(38.))
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .border_t_1()
-            .border_color(t.line)
-            .text_size(px(12.))
-            .children(hints)
-            .into_any_element()
-    }
-}
-
-impl Render for QuickPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        let overall = self
-            .sessions
-            .iter()
-            .map(|s| s.state)
-            .min_by_key(|s| rank(*s))
-            .filter(|s| rank(*s) < 2);
-        let content = match self.mode.clone() {
-            Mode::List => {
-                let search = div()
-                    .h(px(58.))
-                    .px(px(18.))
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .border_b_1()
-                    .border_color(t.line)
-                    .child(horizon(overall, &t))
-                    .child(div().flex_1().min_w_0().text_size(px(16.)).child(self.query.clone()))
-                    .child(kbd("esc", &t));
-                div().flex().flex_col().child(search).child(self.render_list(&t, cx)).into_any_element()
-            }
-            Mode::Detail(id) => self.render_detail(&id, &t, cx),
-        };
-        // Changing mode slides the new content in a few pixels as it fades.
-        let since = self.mode_changed.elapsed().as_secs_f32() / motion::SETTLE.as_secs_f32();
-        let p = if since < 1. { Some(motion::ease_out(since)) } else { None };
-        if p.is_some() {
-            _window.request_animation_frame();
-        }
-        let content = div()
-            .when_some(p, |d, p| d.relative().top(px(motion::travel::RISE * (1. - p))).opacity(p))
-            .child(content);
-
-        let shadow = vec![
-            BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.10), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius: px(0.), inset: false },
-            BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.14), offset: point(px(0.), px(12.)), blur_radius: px(30.), spread_radius: px(-6.), inset: false },
-        ];
-        let panel = div()
-            .id("quick-panel")
-            // A click on the panel stays on the panel; one beside it closes it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .key_context(CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &OpenInApp, _, cx| {
-                if let Some(id) = this.selected_id() {
-                    cx.emit(QuickEvent::OpenInApp(id));
-                }
-            }))
-            // The shortcut that opened the panel closes it again.
-            .on_action(cx.listener(|_, _: &crate::app::ToggleQuick, _, cx| cx.emit(QuickEvent::Dismiss)))
-            .on_action(cx.listener(|this, _: &Allow, _, cx| this.answer(true, cx)))
-            .on_action(cx.listener(|this, _: &Deny, _, cx| this.answer(false, cx)))
-            .on_action(cx.listener(|this, _: &StopTurn, _, cx| {
-                if let Mode::Detail(id) = &this.mode {
-                    cx.emit(QuickEvent::Stop(id.clone()));
-                }
-            }))
-            .w(px(PANEL_W))
-            .bg(t.canvas)
-            .rounded(px(18.))
-            .border_1()
-            .border_color(t.line_strong)
-            .shadow(shadow)
-            .overflow_hidden()
-            .font_family(theme::SANS)
-            .text_color(t.text)
-            .flex()
-            .flex_col()
-            .child(content)
-            .child(self.render_footer(&t))
-            .with_animation(ElementId::NamedInteger("quick-in".into(), self.shown), motion::arrive(motion::SETTLE), |d, p| {
-                d.opacity(p).relative().top(px(-motion::travel::DROP * 2. * (1. - p)))
-            });
-        // The panel hugs its content and hangs from the top, so opening a
-        // session grows it downward rather than re-centring it.
-        div()
-            .size_full()
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(24.))
-            // The window is larger than the panel, to leave it room to grow; the
-            // empty part behaves as the screen beside it would.
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Dismiss)))
-            .child(panel)
     }
 }

@@ -9,12 +9,12 @@
 
 use super::{Shell, now_ms};
 use crate::api::sidebar::state_of;
-use crate::api::wire::Command;
+use crate::api::wire::{Command, Meta};
 use crate::model::{Block, SessionState};
-use crate::ui::quick::{QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickSession, WINDOW_H, WINDOW_W};
+use crate::ui::quick::{QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickSession, place};
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, Subscription, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, point, px, size,
+    AppContext as _, Context, Entity, Subscription, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowHandle, WindowKind, WindowOptions,
 };
 
 pub(super) struct QuickHost {
@@ -26,6 +26,10 @@ pub(super) struct QuickHost {
     attached: Vec<String>,
     _subs: Vec<Subscription>,
 }
+
+/// How long the panel may be without focus before that counts as the person
+/// having gone elsewhere: longer than a focus blip, shorter than anyone notices.
+const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Plain text of a reply, for a panel that shows words rather than cards.
 fn reply_text(blocks: &[Block]) -> String {
@@ -47,6 +51,13 @@ fn reply_text(blocks: &[Block]) -> String {
     out
 }
 
+/// When a session's running turn started: what its open connection heard
+/// (the hello carries the real start, so attaching mid-turn knows it), else
+/// the session list's. The same order the sidebar reads them in.
+fn turn_start(conn: Option<&super::OpenSession>, m: &Meta) -> Option<i64> {
+    conn.and_then(|o| o.chat.turn_started_ms).or((m.turn_started_at > 0).then_some(m.turn_started_at))
+}
+
 fn first_line(s: &str) -> String {
     s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string()
 }
@@ -60,23 +71,34 @@ impl Shell {
         if self.quick.is_some() {
             return self.close_quick(cx);
         }
-        let bounds = {
-            let b = Bounds::centered(None, size(px(WINDOW_W), px(WINDOW_H)), cx);
-            // Hang it from the upper third rather than the middle, where the
-            // eye already is when somebody reaches for a shortcut.
-            Bounds::new(point(b.origin.x, (b.origin.y - px(120.)).max(px(40.))), b.size)
-        };
+        // Where it was last dragged to, else the upper third of the screen.
+        let (bounds, display_id) = place::opening(cx);
         let shell = cx.entity().downgrade();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id,
                 // No title bar at all: on a Mac even a see-through one brings the
                 // red, yellow and green buttons with it, which a launcher has no use for.
                 titlebar: None,
-                kind: WindowKind::PopUp,
+                // On a Mac a pop-up is a non-activating panel that floats over
+                // everything, a full-screen video included, and still takes
+                // the keyboard. On X11 a pop-up is an override-redirect
+                // window, which no window manager gives the keyboard to or
+                // moves, so typing, Escape and dragging all went nowhere
+                // there. A floating window is managed: it takes the keyboard
+                // as it opens and moves like any other, drawn without the
+                // system's frame where a compositor allows.
+                kind: if cfg!(target_os = "macos") { WindowKind::PopUp } else { WindowKind::Floating },
+                window_decorations: (!cfg!(target_os = "macos")).then_some(WindowDecorations::Client),
                 focus: true,
                 show: true,
-                is_movable: false,
+                // The panel moves itself by its header and empty space
+                // (start_window_move). On a Mac a window that is not movable
+                // refuses even that, so this must stay on; a borderless
+                // window has no title bar for the system to drag it by, so
+                // it moves nowhere else.
+                is_movable: true,
                 is_resizable: false,
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
@@ -90,13 +112,38 @@ impl Shell {
                     // key release moves focus about on some systems, and
                     // reading that as "clicked elsewhere" closed the panel
                     // the instant it opened.
+                    // Nor while the panel is being dragged: a window manager
+                    // may take the keyboard for the length of a move, and
+                    // that is not the person going elsewhere.
+                    // And only if focus stays away: the shortcut that opened
+                    // it holds the keyboard until its keys come up, which on
+                    // X11 takes focus from the new panel and hands it straight
+                    // back, and that blip closed the panel as it appeared.
                     let mut held = false;
-                    cx.observe_window_activation(window, move |_, window, cx| {
+                    cx.observe_window_activation(window, move |panel: &mut QuickPanel, window, cx| {
                         if window.is_window_active() {
                             held = true;
-                        } else if held {
-                            let _ = s.update(cx, |this, cx| this.close_quick(cx));
+                            panel.settle();
+                            return;
                         }
+                        if !held || panel.is_moving() {
+                            return;
+                        }
+                        let s = s.clone();
+                        let handle = window.window_handle();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(FOCUS_GRACE).await;
+                            let back = cx.update_window(handle, |_, window, _| window.is_window_active()).unwrap_or(true);
+                            let moving = this.read_with(cx, |p, _| p.is_moving()).unwrap_or(false);
+                            if back || moving {
+                                return;
+                            }
+                            if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
+                                eprintln!("kunai: quick panel lost focus");
+                            }
+                            let _ = s.update(cx, |this, cx| this.close_quick(cx));
+                        })
+                        .detach();
                     })
                     .detach();
                     QuickPanel::new(window, cx)
@@ -126,7 +173,24 @@ impl Shell {
                 self.parked.retain(|o| o.id != id);
             }
         }
-        let _ = host.window.update(cx, |_, window, _| window.remove_window());
+        // The window goes once the current update is over. Closing is often
+        // asked from inside the panel's own window (its focus moving
+        // elsewhere), where that window cannot be updated a second time: the
+        // removal used to fail there in silence, leaving the panel on screen
+        // with nobody listening to it, so Escape, Enter and every button in
+        // it did nothing and a session opened in it never finished opening.
+        let window = host.window;
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |panel, window, cx| {
+                // Where it was dragged to is where it opens next time. A
+                // panel nobody moved remembers nothing, so it keeps finding
+                // the middle of whatever screen it opens on.
+                if panel.was_moved() {
+                    place::remember(window.bounds().origin, window.display(cx).map(|d| d.id()));
+                }
+                window.remove_window()
+            });
+        });
     }
 
     fn on_quick(&mut self, ev: &QuickEvent, cx: &mut Context<Self>) {
@@ -162,7 +226,12 @@ impl Shell {
                 self.open_any(&id, cx);
                 cx.activate(true);
             }
-            QuickEvent::Dismiss => self.close_quick(cx),
+            QuickEvent::Dismiss => {
+                if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
+                    eprintln!("kunai: quick panel dismissed");
+                }
+                self.close_quick(cx)
+            }
         }
         cx.notify();
     }
@@ -203,11 +272,8 @@ impl Shell {
             .map(|m| {
                 let conn = self.tab_session(&m.id).filter(|o| o.chat.heard);
                 let state = conn.map(|o| state_of(&o.chat.state)).unwrap_or_else(|| state_of(&m.state));
-                let started = conn.and_then(|o| o.chat.turn_started_ms).or((m.turn_started_at > 0).then_some(m.turn_started_at));
-                let clock = (state == SessionState::Running)
-                    .then_some(started)
-                    .flatten()
-                    .map(|t| crate::api::chat::clock((now - t).max(0)));
+                // The start, not a clock string: the panel shows it ticking.
+                let started_ms = (state == SessionState::Running).then(|| turn_start(conn, m)).flatten();
                 // What it is doing, when its connection can say.
                 let activity = conn.filter(|o| o.chat.ready).and_then(|o| {
                     let c = o.chat.conversation(now, &versions);
@@ -233,7 +299,7 @@ impl Shell {
                     project: crate::api::chat::project_name(if m.repo.is_empty() { &m.cwd } else { &m.repo }),
                     state,
                     activity,
-                    clock,
+                    started_ms,
                 }
             })
             .collect();
@@ -242,16 +308,16 @@ impl Shell {
             let c = o.chat.conversation(now, &versions);
             let last = c.turns.last();
             let state = state_of(&o.chat.state);
-            let clock = (state == SessionState::Running)
-                .then_some(o.chat.turn_started_ms)
-                .flatten()
-                .map(|t| crate::api::chat::clock((now - t).max(0)));
+            let meta = self.live.iter().find(|m| m.id == id);
+            let started_ms = (state == SessionState::Running)
+                .then(|| o.chat.turn_started_ms.or(meta.and_then(|m| (m.turn_started_at > 0).then_some(m.turn_started_at))))
+                .flatten();
             Some(QuickFocus {
                 id: id.to_string(),
                 title: if c.title.trim().is_empty() { c.project.clone().unwrap_or_default() } else { c.title.clone() },
                 project: c.project.clone(),
                 state: Some(state),
-                clock,
+                started_ms,
                 asked: last.and_then(|t| t.user.as_ref()).map(|u| u.text.clone()).filter(|s| !s.trim().is_empty()),
                 reply: last.map(|t| reply_text(&t.blocks)).unwrap_or_default(),
                 live: c.live.as_ref().map(|l| l.label.clone()),

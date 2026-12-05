@@ -15,23 +15,31 @@ impl QuickPanel {
         });
         let loading = self.focus.is_none();
         let state = f.state.unwrap_or(SessionState::Idle);
+        // Until the session's own connection answers, the list's start time
+        // keeps the clock going rather than blanking it.
+        let started = f.started_ms.or(listed.as_ref().and_then(|s| s.started_ms));
         let status: Option<(String, Rgba)> = match state {
             SessionState::AwaitingPermission => Some(("Needs you".into(), t.ask)),
-            SessionState::Running => Some((f.clock.clone().map(|c| format!("Working {c}")).unwrap_or("Working".into()), t.run)),
+            SessionState::Running => Some((
+                clock::label(started, clock::now()).map(|c| format!("Working {c}")).unwrap_or_else(|| "Working".into()),
+                t.run,
+            )),
             _ => None,
         };
         let header = div()
-            .h(px(52.))
-            .px(px(12.))
+            .flex_none()
+            .h(px(HEADER_H))
+            .pl(px(14.))
+            .pr(px(22.))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .border_b_1()
             .border_color(t.line)
-            .child(
+            .child(control(
                 div()
                     .id("quick-back")
-                    .size(px(30.))
+                    .size(px(32.))
                     .rounded(px(9.))
                     .flex()
                     .items_center()
@@ -40,7 +48,7 @@ impl QuickPanel {
                     .hover(|s| s.bg(theme::calm().sunk))
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
                     .child(svg().path(icon("caret-left")).size(px(16.)).text_color(t.text2)),
-            )
+            ))
             .child(dot(state, t))
             .child(
                 div()
@@ -52,7 +60,7 @@ impl QuickPanel {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(15.))
+                            .text_size(px(15.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -63,7 +71,8 @@ impl QuickPanel {
             )
             .when_some(status, |d, (label, color)| d.child(div().flex_none().font_family(theme::MONO).text_size(px(12.)).text_color(color).child(label)));
 
-        let mut body = div().id("quick-body").flex().flex_col().gap(px(12.)).px(px(20.)).py(px(16.)).max_h(px(330.)).overflow_y_scroll();
+        // The reply has the rest of the panel, and scrolls within it.
+        let mut body = div().id("quick-body").flex_1().min_h_0().flex().flex_col().gap(px(16.)).px(px(26.)).py(px(20.)).overflow_y_scroll();
         if loading {
             body = body.child(
                 div()
@@ -80,13 +89,13 @@ impl QuickPanel {
                 body = body.child(
                     div().flex().justify_end().child(
                         div()
-                            .max_w(px(440.))
-                            .px(px(12.))
-                            .py(px(7.))
+                            .max_w(px(460.))
+                            .px(px(13.))
+                            .py(px(8.))
                             .rounded(px(14.))
                             .bg(t.me_bg)
                             .text_size(px(13.5))
-                            .line_height(px(19.))
+                            .line_height(px(20.))
                             .text_color(t.text)
                             .child(q),
                     ),
@@ -96,8 +105,8 @@ impl QuickPanel {
                 body = body.child(
                     div()
                         .font_family(theme::SERIF)
-                        .text_size(px(16.))
-                        .line_height(px(24.))
+                        .text_size(px(17.))
+                        .line_height(px(27.))
                         .text_color(t.text)
                         .child(SharedString::from(f.reply.clone())),
                 );
@@ -121,11 +130,12 @@ impl QuickPanel {
 
         let ask = f.ask.clone().map(|a| self.render_ask(a, f.more_asks, t, cx));
         let sent = self.sent_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1600));
-        let composer = div()
-            .m(px(12.))
-            .mt(px(0.))
-            .h(px(46.))
-            .px(px(14.))
+        let composer = control(div())
+            .flex_none()
+            .mx(px(16.))
+            .mb(px(14.))
+            .h(px(48.))
+            .px(px(16.))
             .rounded(px(14.))
             .bg(t.box_bg)
             .border_1()
@@ -158,6 +168,8 @@ impl QuickPanel {
             });
 
         div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .child(header)
@@ -170,8 +182,7 @@ impl QuickPanel {
     pub(super) fn render_ask(&mut self, a: QuickAsk, more: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let p = primary();
         let button = |id: &'static str, label: &'static str, keys: String, primary_btn: bool| {
-            div()
-                .id(id)
+            control(div().id(id))
                 .h(px(32.))
                 .pl(px(12.))
                 .pr(px(8.))
@@ -197,8 +208,9 @@ impl QuickPanel {
                 )
         };
         div()
-            .mx(px(12.))
-            .mb(px(10.))
+            .flex_none()
+            .mx(px(16.))
+            .mb(px(12.))
             .p(px(14.))
             .rounded(px(14.))
             .bg(rgb(0xfdf3e6))

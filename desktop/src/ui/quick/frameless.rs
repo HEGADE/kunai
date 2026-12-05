@@ -13,7 +13,7 @@ use gpui::Window;
 
 #[cfg(target_os = "macos")]
 pub fn strip(window: &Window) {
-    use objc2::runtime::AnyObject;
+    use objc2::runtime::{AnyObject, Bool};
     use objc2::msg_send;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -27,8 +27,20 @@ pub fn strip(window: &Window) {
         if win.is_null() {
             return;
         }
+        let was_key: Bool = msg_send![win, isKeyWindow];
         let _: () = msg_send![win, setStyleMask: NONACTIVATING];
         let _: () = msg_send![win, setHasShadow: false];
+        // Taking the title bar away rebuilds the window's frame around the
+        // content, and AppKit can leave the window itself as the first
+        // responder when it does. Keys then stop at the window instead of
+        // reaching GPUI's view: Escape, the arrows and Enter, which GPUI
+        // routes through the view's text input, would do nothing. So the view
+        // is handed the keyboard back, and the panel stays the key window it
+        // was opened as.
+        let _: Bool = msg_send![win, makeFirstResponder: view];
+        if was_key.as_bool() {
+            let _: () = msg_send![win, makeKeyWindow];
+        }
     }
 }
 

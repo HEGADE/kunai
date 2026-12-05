@@ -29,18 +29,23 @@ impl Render for Root {
     }
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
 fn sessions() -> Vec<QuickSession> {
-    let s = |id: &str, title: &str, project: &str, state, activity: &str, clock: Option<&str>| QuickSession {
+    // Running for this many seconds, so the clocks tick from there.
+    let s = |id: &str, title: &str, project: &str, state, activity: &str, secs: Option<i64>| QuickSession {
         id: id.into(),
         title: title.into(),
         project: Some(project.into()),
         state,
         activity: Some(activity.into()),
-        clock: clock.map(Into::into),
+        started_ms: secs.map(|s| now_ms() - s * 1000),
     };
     vec![
-        s("s3", "Candidate table pagination", "hiring", SessionState::Running, "Running npm test -- table.spec.ts", Some("0:18")),
-        s("s1", "Ring buffer stops copying", "kunai", SessionState::Running, "Writing the wrap-around test", Some("1:42")),
+        s("s3", "Candidate table pagination", "hiring", SessionState::Running, "Running npm test -- table.spec.ts", Some(18)),
+        s("s1", "Ring buffer stops copying", "kunai", SessionState::Running, "Writing the wrap-around test", Some(102)),
         s("s2", "Tailnet device sign-in", "kunai", SessionState::AwaitingPermission, "Wants to run git push origin refs/heads/nightly", None),
         s("s4", "Flaky share-gate test", "kunai", SessionState::Idle, "Fixed: the gate now waits for the listener before dialing.", None),
         s("s5", "Usage page across machines", "kunai", SessionState::Idle, "The fleet total now names a machine that did not answer.", None),
@@ -69,7 +74,7 @@ fn focus(id: &str) -> QuickFocus {
             title: "Ring buffer stops copying".into(),
             project: Some("kunai".into()),
             state: Some(SessionState::Running),
-            clock: Some("1:42".into()),
+            started_ms: Some(now_ms() - 102_000),
             asked: Some("Make the ring grow lazily and go circular.".into()),
             reply: "Each AppEvent is 744 bytes, so an empty session reserved 5.7 MB before it held anything. The ring now keeps a head index and grows as events arrive: adding to a full ring takes 78 ns instead of 0.49 ms.".into(),
             live: Some("Writing the wrap-around test".into()),
