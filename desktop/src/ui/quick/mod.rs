@@ -36,20 +36,32 @@ actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn, Back]);
 
 const CONTEXT: &str = "KunaiQuick";
 
-/// The panel itself: a fixed size, so it is the same place whether it lists
-/// three sessions or thirty, and opening one gives its reply room.
-pub const PANEL_W: f32 = 760.;
-pub const PANEL_H: f32 = 620.;
-/// The window is the panel plus a transparent margin its shadow falls into.
+/// The panel's width. Its height follows what it shows: the list is as tall
+/// as its rows (up to MAX_ROWS, then it scrolls), and an opened session gets
+/// DETAIL_H so its reply has room to be read.
+pub const PANEL_W: f32 = 640.;
+const DETAIL_H: f32 = 500.;
+const MAX_ROWS: usize = 6;
+/// The panel's top edge sits this far above the middle of the window (and the
+/// window opens centred on the screen), so a short list sits just above the
+/// middle where the eye already is, and the search field never moves as the
+/// list grows or shrinks under it.
+const LIFT: f32 = 150.;
+/// The window is the tallest panel plus a transparent margin its shadow falls
+/// into. Everything outside the panel is transparent, and a press there
+/// closes it like a press on the screen beside it.
 const PAD: f32 = 36.;
 pub const WINDOW_W: f32 = PANEL_W + 2. * PAD;
-pub const WINDOW_H: f32 = PANEL_H + 2. * PAD;
+pub const WINDOW_H: f32 = 2. * (DETAIL_H - LIFT + PAD);
 
-const HEADER_H: f32 = 62.;
-const FOOTER_H: f32 = 44.;
-const ROW_H: f32 = 62.;
+const HEADER_H: f32 = 56.;
+const FOOTER_H: f32 = 38.;
+const ROW_H: f32 = 54.;
 /// Space above the first row, which the selection's spring counts from.
-const LIST_PAD: f32 = 8.;
+const LIST_PAD: f32 = 6.;
+/// The footer's band, a step under the canvas so the key hints read as the
+/// panel's floor rather than one more row.
+const FOOTER_BG: u32 = 0xf4f1eb;
 
 /// One session as the list shows it.
 #[derive(Clone, Debug)]

@@ -1,10 +1,10 @@
 // The panel's frame: the card everything sits on, its footer of key hints,
 // and moving it about.
 //
-// The panel is a fixed size rather than hugging its content. Three sessions
-// used to make a short strip that jumped taller the moment one was opened;
-// a launcher reads better as a place of its own, with the list given room
-// and a session's reply given room to be read.
+// The panel is as tall as what it shows. A fixed 620px panel holding one
+// session was mostly empty space. The list hugs its rows, an opened session
+// gets room for its reply, and the height moves between the two on a spring
+// from a fixed top edge, so the search field never jumps.
 //
 // It moves by its header and by any part of it that is not a control: a
 // press there arms a drag, and the first movement with the button still down
@@ -66,6 +66,18 @@ impl QuickPanel {
         }
     }
 
+    /// How tall the panel is for what it shows now.
+    fn panel_h(&self) -> f32 {
+        match self.mode {
+            Mode::Detail(_) => DETAIL_H,
+            Mode::List => {
+                let rows = self.visible().len().clamp(1, MAX_ROWS) as f32;
+                // The two hairlines (header and footer) and the card's border.
+                HEADER_H + 2. * LIST_PAD + rows * ROW_H + FOOTER_H + 2.
+            }
+        }
+    }
+
     fn render_footer(&self, t: &Theme) -> AnyElement {
         let p = primary();
         let hints: Vec<AnyElement> = match &self.mode {
@@ -94,13 +106,17 @@ impl QuickPanel {
         div()
             .flex_none()
             .h(px(FOOTER_H))
-            .px(px(20.))
+            .px(px(16.))
             .flex()
             .items_center()
-            .gap(px(18.))
+            .gap(px(16.))
+            .bg(rgb(FOOTER_BG))
+            // GPUI clips children to a rectangle, so the band rounds its own
+            // corners to the card's (14, less the card's 1px border).
+            .rounded_b(px(13.))
             .border_t_1()
             .border_color(t.line)
-            .text_size(px(12.))
+            .text_size(px(11.5))
             .children(hints)
             // Escape sits apart at the far end: it is the way out, not an action.
             .child(div().ml_auto().child(hint("esc", esc, t)))
@@ -135,10 +151,14 @@ impl Render for QuickPanel {
             .when_some(p, |d, p| d.relative().top(px(motion::travel::RISE * (1. - p))).opacity(p))
             .child(content);
 
+        // Two layers: a tight one that seats the card, and a deep soft one
+        // that lifts it off whatever is behind, a video included.
         let shadow = vec![
-            BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.10), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius: px(0.), inset: false },
-            BoxShadow { color: hsla(30. / 360., 0.25, 0.12, 0.16), offset: point(px(0.), px(14.)), blur_radius: px(32.), spread_radius: px(-8.), inset: false },
+            BoxShadow { color: hsla(30. / 360., 0.25, 0.10, 0.12), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
+            BoxShadow { color: hsla(30. / 360., 0.25, 0.08, 0.26), offset: point(px(0.), px(16.)), blur_radius: px(36.), spread_radius: px(-10.), inset: false },
         ];
+        let height = self.panel_h();
+        let top = (f32::from(window.viewport_size().height) / 2. - LIFT).max(PAD);
         let panel = div()
             .id("quick-panel")
             .key_context(CONTEXT)
@@ -176,9 +196,10 @@ impl Render for QuickPanel {
                     cx.emit(QuickEvent::Stop(id.clone()));
                 }
             }))
-            .size_full()
+            .w(px(PANEL_W))
+            .flex_none()
             .bg(t.canvas)
-            .rounded(px(16.))
+            .rounded(px(14.))
             .border_1()
             .border_color(t.line_strong)
             .shadow(shadow)
@@ -189,14 +210,21 @@ impl Render for QuickPanel {
             .flex_col()
             .child(content)
             .child(self.render_footer(&t))
+            .with_spring("quick-h", gpui::SpringAnimation::new(motion::spring::TOGGLE).to(height), |d, h| d.h(px(h)));
+        let panel = div()
+            .flex_none()
+            .child(panel)
             .with_animation(ElementId::NamedInteger("quick-in".into(), self.shown), motion::arrive(motion::SETTLE), |d, p| {
                 d.opacity(p).relative().top(px(-motion::travel::DROP * 2. * (1. - p)))
             });
-        // The window is the card plus a margin for its shadow; a press in
-        // that margin behaves as the screen beside the panel would.
+        // The rest of the window is transparent; a press there behaves as the
+        // screen beside the panel would.
         div()
             .size_full()
-            .p(px(PAD))
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(top))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Dismiss("a press beside the panel"))))
             .child(panel)
     }
