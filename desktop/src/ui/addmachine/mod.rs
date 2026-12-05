@@ -1500,9 +1500,14 @@ mod tests {
         for p in [Phase::Prerequisites, Phase::Binary, Phase::Certificate] {
             r.apply(Event::Said(Said::Done(p)));
         }
+        r.apply(Event::Line("  \u{25b8} certificate ━━━━ 60%".into()));
+        r.apply(Event::Line("kunai: bind: address already in use".into()));
         r.apply(Event::Said(Said::Failed("service failed to start (see log above)".into())));
         r.apply(Event::Finished(Ok(Some(1))));
-        assert_eq!(r.failed.as_deref(), Some("service failed to start (see log above)"));
+        // "see log above" names a terminal the reader does not have; the
+        // lines it means are carried with it instead.
+        assert_eq!(r.failed.as_deref(), Some("service failed to start"));
+        assert_eq!(r.fail_context, vec!["kunai: bind: address already in use".to_string()]);
         assert!(r.phases.iter().any(|(p, m)| *p == Phase::Service && *m == Mark::Failed));
     }
 
