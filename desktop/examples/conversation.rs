@@ -119,7 +119,7 @@ fn sample_agents(spec: &str) -> Vec<model::AgentRun> {
         ("cargo build --release --all-targets", true),
         ("Every caller of ring.since", false),
         ("Benchmark the new add", false),
-        ("npm run check", true),
+        ("cp -r /home/ninja/coding/kunai/desktop/target /home/ninja/coding/kunai/.claude/worktrees/agent-a00c764090b461cf7/desktop/target && cd /home/ninja/coding/kunai/.claude/worktrees/agent-a00c764090b461cf7/desktop && cargo build 2>&1 | grep -E \"^(error|warning)\" | head -60", true),
         ("Find where hello is built", false),
         ("Read the replay path", false),
     ];
