@@ -142,8 +142,6 @@ pub struct SettingsView {
     machines_loaded: bool,
     /// The machine the machine sections are about; None means this one.
     picked: Option<String>,
-    /// Why the last fleet-level action failed (the web's machErr).
-    error: Option<String>,
     /// Which picker menu is open, and the one a click outside just closed (a
     /// click on its own picker closes it first and must not reopen it).
     menu: Option<String>,
@@ -240,7 +238,6 @@ impl SettingsView {
             machines: Vec::new(),
             machines_loaded: false,
             picked: None,
-            error: None,
             menu: None,
             menu_closed: None,
             drawn: Instant::now(),
@@ -400,7 +397,6 @@ impl SettingsView {
         if self.section != section {
             self.leave_section(cx);
             self.section = section;
-            self.error = None;
             self.menu = None;
         }
         self.load_section(cx);
@@ -457,7 +453,7 @@ impl SettingsView {
             Section::Providers => self.poll_provider_login(cx),
             // Anyone waiting to be let in should appear without a refresh: a
             // code read out over the phone.
-            Section::Channels if self.ticks % 5 == 0 => self.load_channels(cx),
+            Section::Channels if self.ticks.is_multiple_of(5) => self.load_channels(cx),
             Section::Network => self.poll_network(cx),
             _ => {}
         }
@@ -681,7 +677,6 @@ impl Render for SettingsView {
                     .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(section.title()))
                     .child(div().mt(px(4.)).text_size(px(13.)).line_height(px(19.)).text_color(t.text3).child(section.blurb())),
             )
-            .children(self.error.clone().map(|e| widgets::bad_text(e).mb(px(12.))))
             .child(body);
         div()
             .id("settings")

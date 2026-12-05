@@ -163,7 +163,7 @@ impl SettingsView {
             match res {
                 Ok(_) => {
                     this.prov.login_id.clear();
-                    this.to_model_step(cx);
+                    this.enter_model_step(cx);
                 }
                 Err(e) => this.prov.flow_error = Some(e.to_string()),
             }
@@ -181,12 +181,12 @@ impl SettingsView {
             this.prov.polling = false;
             if epoch == this.prov.epoch && this.prov.step == Step::Link && res.is_ok_and(|s| s.done) {
                 this.prov.login_id.clear(); // consumed on the server
-                this.to_model_step(cx);
+                this.enter_model_step(cx);
             }
         });
     }
 
-    fn to_model_step(&mut self, cx: &mut Context<Self>) {
+    fn enter_model_step(&mut self, cx: &mut Context<Self>) {
         self.prov.step = Step::Model;
         self.prov.busy = true;
         let epoch = self.prov.epoch;

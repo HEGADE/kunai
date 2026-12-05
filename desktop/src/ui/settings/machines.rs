@@ -7,7 +7,7 @@
 // have fixed it. Settings is where you go to act on a machine.
 
 use super::widgets::{self, Dot, Weight, button, card, dot, row};
-use super::SettingsView;
+use super::{SettingsView, fail};
 use crate::api::settings::{MachineStats, latest_version, req, update_available};
 use crate::theme;
 use futures::StreamExt;
@@ -106,6 +106,7 @@ impl SettingsView {
             let latest = this.update(cx, |this, _| this.mach.latest.clone()).ok().flatten().unwrap_or_default();
             let start = Instant::now();
             let mut seen = String::new();
+            let mut back = false;
             loop {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let api = api.clone();
@@ -113,6 +114,7 @@ impl SettingsView {
                 if let Ok(s) = &stats {
                     seen = s.kunai_version.clone();
                     if seen == latest || seen != before {
+                        back = true;
                         break;
                     }
                 }
@@ -135,6 +137,10 @@ impl SettingsView {
             }
             let _ = this.update(cx, |this, cx| {
                 this.mach.updating.remove(&id);
+                if back {
+                    let name = this.machines.iter().find(|m| m.info.id == id).map(|m| m.info.label.clone()).unwrap_or_default();
+                    crate::ui::shell::toast::success(cx, format!("{name} updated"), Some(format!("Now on {seen}.")));
+                }
                 this.load_machines(false, cx);
                 cx.notify();
             });
@@ -149,7 +155,6 @@ impl SettingsView {
             return;
         }
         self.mach.adding = true;
-        self.error = None;
         let hub = self.hub.clone();
         self.spawn(cx, move || hub.send(&req::add_machine(&label, &url)), |this, res, cx| {
             this.mach.adding = false;
@@ -160,17 +165,16 @@ impl SettingsView {
                     this.mach.adding_open = false;
                     this.load_machines(false, cx);
                 }
-                Err(e) => this.error = Some(e.to_string()),
+                Err(e) => fail(cx, "Could not add the machine", e),
             }
         });
     }
 
     fn remove_machine(&mut self, id: String, cx: &mut Context<Self>) {
-        self.error = None;
         let hub = self.hub.clone();
         self.spawn(cx, move || hub.send(&req::remove_machine(&id)), |this, res, cx| match res {
             Ok(_) => this.load_machines(false, cx),
-            Err(e) => this.error = Some(e.to_string()),
+            Err(e) => fail(cx, "Could not remove the machine", e),
         });
     }
 
@@ -179,12 +183,11 @@ impl SettingsView {
             return;
         }
         self.mach.discovering = true;
-        self.error = None;
         let hub = self.hub.clone();
         self.spawn(cx, move || hub.send(&req::discover()), |this, res, cx| {
             this.mach.discovering = false;
             if let Err(e) = res {
-                this.error = Some(e.to_string());
+                fail(cx, "Could not look for machines", e);
             }
             this.load_machines(false, cx);
         });

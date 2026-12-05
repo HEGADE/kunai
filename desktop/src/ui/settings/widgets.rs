@@ -46,7 +46,7 @@ pub fn label(name: impl Into<SharedString>, sub: Option<SharedString>) -> Div {
         .flex_col()
         .gap(px(2.))
         .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(name.into()))
-        .children(sub.map(|s| sub_text(s)))
+        .children(sub.map(sub_text))
 }
 
 /// The quiet line under a name.

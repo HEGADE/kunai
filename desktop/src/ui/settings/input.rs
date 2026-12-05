@@ -358,11 +358,11 @@ impl TextInput {
     }
 
     /// A content offset as an offset into `display()`.
-    fn to_display(&self, offset: usize) -> usize {
+    fn display_offset(&self, offset: usize) -> usize {
         if self.secret { self.content[..offset.min(self.content.len())].chars().count() * '\u{2022}'.len_utf8() } else { offset }
     }
 
-    fn from_display(&self, offset: usize) -> usize {
+    fn content_offset(&self, offset: usize) -> usize {
         if !self.secret {
             return offset.min(self.content.len());
         }
@@ -373,7 +373,7 @@ impl TextInput {
     fn index_for_point(&self, p: Point<Pixels>) -> usize {
         let (Some(line), Some(bounds)) = (self.last_line.as_ref(), self.last_bounds) else { return self.content.len() };
         let x = p.x - bounds.left() + self.scroll_x;
-        self.from_display(line.closest_index_for_x(x))
+        self.content_offset(line.closest_index_for_x(x))
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -503,7 +503,7 @@ impl EntityInputHandler for TextInput {
     fn bounds_for_range(&mut self, range_utf16: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let line = self.last_line.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
-        let (a, b) = (self.to_display(range.start), self.to_display(range.end));
+        let (a, b) = (self.display_offset(range.start), self.display_offset(range.end));
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(a) - self.scroll_x, bounds.top()),
             point(bounds.left() + line.x_for_index(b) - self.scroll_x, bounds.bottom()),
@@ -579,7 +579,7 @@ impl Element for LineElement {
         let line = window.text_system().shape_line(text.into(), px(TEXT), &runs, None);
 
         // Keep the cursor inside the box.
-        let cursor = if empty { 0 } else { input.to_display(input.cursor()) };
+        let cursor = if empty { 0 } else { input.display_offset(input.cursor()) };
         let cx_ = line.x_for_index(cursor);
         let width = bounds.size.width;
         let mut scroll = input.scroll_x;
@@ -594,7 +594,7 @@ impl Element for LineElement {
         let mut quads = Vec::new();
         let sel = input.selected.clone();
         if !empty && !sel.is_empty() {
-            let (a, b) = (line.x_for_index(input.to_display(sel.start)), line.x_for_index(input.to_display(sel.end)));
+            let (a, b) = (line.x_for_index(input.display_offset(sel.start)), line.x_for_index(input.display_offset(sel.end)));
             quads.push(fill(
                 Bounds::from_corners(point(bounds.left() + a - scroll, bounds.top()), point(bounds.left() + b - scroll, bounds.bottom())),
                 t.run_soft,
