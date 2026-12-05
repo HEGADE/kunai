@@ -10,7 +10,7 @@ use crate::model::LoopRun;
 use crate::theme;
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, ImageSource, IntoElement, ParentElement, PathBuilder,
-    PathPromptOptions, SharedString, Styled, anchored, canvas, deferred, div, img, point, prelude::*, px, svg,
+    PathPromptOptions, SharedString, Styled, anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, svg,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -220,7 +220,11 @@ impl Composer {
         let t = theme::calm();
         let (used, window) = self.context;
         let frac = if window > 0 { (used as f32 / window as f32).clamp(0., 1.) } else { 0. };
-        let (track, fill) = (t.line_strong, t.text2);
+        // A ring on its own read as a loading spinner; the number beside it
+        // makes it a gauge. It warms as the window fills, when it matters.
+        let fill = if frac >= 0.9 { t.ask } else if frac >= 0.75 { rgb(0xc98a4a) } else { t.text2 };
+        let track = t.line_strong;
+        let pct = (frac * 100.).round() as i64;
         let ring = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -254,7 +258,9 @@ impl Composer {
         div()
             .id("context")
             .relative()
-            .size(px(34.))
+            .h(px(34.))
+            .px(px(8.))
+            .gap(px(6.))
             .rounded(px(10.))
             .flex()
             .items_center()
@@ -262,6 +268,7 @@ impl Composer {
             .cursor_pointer()
             .hover(|s| s.bg(theme::calm().sunk))
             .child(ring)
+            .child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(if frac >= 0.75 { fill } else { t.text3 }).child(format!("{pct}%")))
             .on_click(cx.listener(|this, _, _, cx| this.toggle(Menu::Context, cx)))
             .when(self.menu == Some(Menu::Context), |d| d.child(self.render_menu(Menu::Context, cx)))
             .into_any_element()
