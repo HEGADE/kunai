@@ -1,6 +1,6 @@
 // Renders a crate::model::Conversation in the Calm design: the user's bubble,
 // markdown replies in Newsreader, folded tool steps that open to what each call
-// asked and what came back, diff cards that open to the whole change, the live
+// asked and what came back, diff cards that fold open (diffcard.rs), the live
 // activity line, queued messages as dashed bubbles, running agents as a pill
 // under the log (agentpill.rs), the turn's footer, and the boundaries between turns.
 //
@@ -20,6 +20,7 @@ pub mod spinner;
 mod tools;
 mod rows;
 mod steps;
+mod diffcard;
 mod footer;
 mod cards;
 mod sheet;
@@ -111,6 +112,8 @@ pub struct ConversationView {
     open_step: HashSet<(u64, usize, usize)>,
     /// Outputs shown in full rather than clamped.
     full_output: HashSet<(u64, usize, usize)>,
+    /// Changed-file cards the reader folded or opened, by (turn key, path).
+    diff_open: HashMap<(u64, u64), diffcard::Fold>,
     /// When the current conversation arrived, so running clocks can tick
     /// between updates.
     received: Instant,
@@ -162,6 +165,7 @@ impl ConversationView {
             all_steps_open: false,
             open_step: HashSet::new(),
             full_output: HashSet::new(),
+            diff_open: HashMap::new(),
             received: Instant::now(),
             sel: Rc::new(RefCell::new(Selection::default())),
             focus: OnceCell::new(),
@@ -220,6 +224,7 @@ impl ConversationView {
             self.open_steps.clear();
             self.open_step.clear();
             self.full_output.clear();
+            self.diff_open.clear();
             self.checkpoints.clear();
             self.checkpoints_for = None;
             self.reverted.clear();

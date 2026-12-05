@@ -311,20 +311,27 @@ pub fn step_row(s: &Step, open: bool, t: &Theme) -> gpui::Div {
         .child(ic(if open { "caret-down" } else { "caret-right" }, 13., t.text3))
 }
 
-pub fn file_header(diff: &FileDiff, t: &Theme) -> gpui::Div {
+/// A changed file's card header. `open` runs 0 (folded) to 1 (open) and
+/// turns the caret with it; the rule under the header shows only while
+/// there is a body beneath it to separate.
+pub fn file_header(diff: &FileDiff, open: f32, t: &Theme) -> gpui::Div {
+    use gpui::{Transformation, radians};
     div()
         .flex()
         .items_center()
         .gap(px(10.))
         .h(px(40.))
-        .pl(px(14.))
+        .pl(px(10.))
         .pr(px(6.))
         .bg(t.box_bg)
-        .border_b_1()
-        .border_color(t.line)
+        .when(open > 0., |d| d.border_b_1().border_color(t.line))
         .text_size(px(13.))
         .text_color(t.text2)
-        .child(ic("pencil-simple-line", 16., t.text2))
+        .child(
+            ic("caret-right", 13., t.text3)
+                .with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2 * open.clamp(0., 1.)))),
+        )
+        .child(div().ml(px(-4.)).flex_none().child(ic("pencil-simple-line", 16., t.text2)))
         .child(
             div()
                 .flex_1()
