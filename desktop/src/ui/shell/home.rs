@@ -47,7 +47,7 @@ impl Shell {
             .items_center()
             .gap(px(8.))
             .mt(px(10.))
-            .px(px(12.))
+            .px(px(28.))
             .child(self.pill("pill-project", "folder-simple", project, Pick::Project, open, cx))
             .child(self.pill("pill-machine", "hard-drives", self.machine_name(), Pick::Machine, open, cx));
         if self.stats.clis.len() > 1 {
@@ -240,7 +240,7 @@ impl Shell {
         }
         // Three equal columns under the box, so the cards line up with it
         // whatever their names; a long path is cut, never allowed to widen one.
-        let mut row = div().w_full().flex().gap(px(10.)).mt(px(18.)).px(px(12.));
+        let mut row = div().w_full().flex().gap(px(10.)).mt(px(18.)).px(px(28.));
         for (i, (name, path, n, branch)) in cards.into_iter().take(3).enumerate() {
             let mut parts = Vec::new();
             if n > 0 {
