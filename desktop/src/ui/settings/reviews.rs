@@ -13,7 +13,7 @@
 // the browser, and nothing in this app reads it yet, so it is not offered.
 
 use super::{SettingsView, fail};
-use super::widgets::{self, Dot, Weight, button, card, dot, row};
+use super::widgets::{self, Dot, Weight, button, dot, row};
 use crate::api::settings::{GitHubAppState, ReviewConfig, req};
 use crate::theme;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
@@ -118,7 +118,7 @@ impl SettingsView {
             return widgets::sub_text("Checking with GitHub\u{2026}").into_any_element();
         };
         let busy = g.busy;
-        let mut c = card();
+        let mut c = widgets::list();
         if app.configured {
             let check = app.check.clone().unwrap_or_default();
             let installed = !check.orgs.is_empty();
@@ -197,8 +197,7 @@ impl SettingsView {
             let can = !busy && !self.text(&self.inputs.app_id, cx).trim().is_empty() && !self.text(&self.inputs.app_key, cx).trim().is_empty();
             c = c.child(
                 div()
-                    .px(px(16.))
-                    .py(px(14.))
+                    .py(px(16.))
                     .border_t_1()
                     .border_color(t.line)
                     .flex()
@@ -279,12 +278,10 @@ impl SettingsView {
                     "A review is long and arrives when a colleague opens a pull request, not when you are ready for it. Point it at a second account or a provider and it can never spend the window you are working in.",
                 ).max_w(px(600.)))
                 .child(
-                    div()
-                        .mt(px(12.))
-                        .flex()
-                        .gap(px(12.))
-                        .child(div().flex_1().child(widgets::field_label("Account")).child(acc_picker))
-                        .child(div().flex_1().child(widgets::field_label("Model")).child(model_picker)),
+                    widgets::list()
+                        .mt(px(6.))
+                        .child(row(true).child(widgets::label("Account", None)).child(div().w(px(260.)).child(acc_picker)))
+                        .child(row(false).child(widgets::label("Model", None)).child(div().w(px(260.)).child(model_picker))),
                 );
         } else {
             out = out.child(widgets::note(

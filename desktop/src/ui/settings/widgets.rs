@@ -11,8 +11,8 @@
 use crate::assets::icon;
 use crate::theme;
 use gpui::{
-    AnyElement, Anchor, App, ClickEvent, Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful,
-    Window, anchored, deferred, div, prelude::*, px, rgb, svg,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful,
+    Window, deferred, div, prelude::*, px, rgb, svg,
 };
 
 pub fn ico(name: &str, size: f32, color: Rgba) -> impl IntoElement {
@@ -360,6 +360,8 @@ pub fn picker(id: impl Into<ElementId>, value: impl Into<SharedString>, open: bo
 }
 
 /// The open list under a picker: (value, label) rows, the current one marked.
+/// It hangs from the picker's own box (the picker is `relative`) rather than
+/// from an anchored overlay, which placed it over the field it belongs to.
 pub fn menu_list(
     id: &str,
     items: Vec<(String, String)>,
@@ -407,5 +409,5 @@ pub fn menu_list(
                 .on_click(move |_, w, cx| pick(value.clone(), w, cx)),
         );
     }
-    deferred(anchored().anchor(Anchor::TopLeft).snap_to_window_with_margin(px(8.)).child(div().mt(px(38.)).child(list))).priority(2)
+    deferred(div().absolute().top(px(38.)).left_0().child(list)).priority(2)
 }

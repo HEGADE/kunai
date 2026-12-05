@@ -24,13 +24,13 @@ use std::time::Instant;
 const COL: f32 = 720.;
 const PAD: f32 = 32.;
 /// The contents list's width, and the room it needs beside the column.
-const TOC_W: f32 = 168.;
-const TOC_ROOM: f32 = TOC_W + 24.;
+const TOC_W: f32 = 150.;
+const TOC_ROOM: f32 = TOC_W + 16.;
 /// Where on the page a section counts as the one being read.
 const READING_LINE: f32 = 140.;
 
 impl SettingsView {
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, toc_room: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let mut tabs = div().flex().flex_wrap().items_end().gap_x(px(22.)).border_b_1().border_color(t.line);
         tabs = tabs.child(self.tab(
@@ -86,6 +86,7 @@ impl SettingsView {
             .w_full()
             .flex()
             .justify_center()
+            .when(toc_room, |d| d.pr(px(TOC_ROOM)))
             .child(
                 div()
                     .w_full()
@@ -123,18 +124,19 @@ impl SettingsView {
             .on_click(click)
     }
 
-    /// A section: its heading, what it is, then its rows. Every block but the
-    /// first starts with a hairline and room to breathe.
-    fn block(s: Section, first: bool, body: AnyElement) -> AnyElement {
+    /// A section: its heading, what it is, then its rows. A hairline closes
+    /// every block but the last, so a section brought to the top of the page
+    /// starts with its own heading rather than with the rule above it.
+    fn block(s: Section, first: bool, last: bool, body: AnyElement) -> AnyElement {
         let t = theme::calm();
         div()
             .w_full()
             .max_w(px(COL + 2. * PAD))
             .px(px(PAD))
-            .when(!first, |d| d.pt(px(44.)))
+            .when(!first, |d| d.pt(px(40.)))
             .child(
                 div()
-                    .when(!first, |d| d.pt(px(36.)).border_t_1().border_color(t.line))
+                    .when(!last, |d| d.pb(px(44.)).border_b_1().border_color(t.line))
                     .child(div().font_family(theme::SERIF).text_size(px(22.)).line_height(px(28.)).text_color(t.text).child(s.title()))
                     .child(div().mt(px(4.)).text_size(px(13.5)).line_height(px(20.)).text_color(t.text2).max_w(px(560.)).child(s.blurb()))
                     .child(div().mt(px(14.)).child(body)),
@@ -151,8 +153,8 @@ impl SettingsView {
     /// when the page is not sectioned).
     fn render_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<Section>) {
         match self.page {
-            Page::App => (vec![Self::block(Section::App, true, self.render_app(window, cx))], Vec::new()),
-            Page::Fleet => (vec![Self::block(Section::Machines, true, self.render_machines(cx))], Vec::new()),
+            Page::App => (vec![Self::block(Section::App, true, true, self.render_app(window, cx))], Vec::new()),
+            Page::Fleet => (vec![Self::block(Section::Machines, true, true, self.render_machines(cx))], Vec::new()),
             Page::Machine => {
                 let Some(m) = self.sel() else {
                     let msg = if self.machines_loaded { "No machines yet." } else { "Reading the machine\u{2026}" };
@@ -174,7 +176,7 @@ impl SettingsView {
                         Section::Reviews => self.render_reviews(cx),
                         Section::Machines | Section::App => unreachable!(),
                     };
-                    blocks.push(Self::block(s, i == 0, body));
+                    blocks.push(Self::block(s, i == 0, i + 1 == Section::MACHINE.len(), body));
                 }
                 (blocks, Section::MACHINE.to_vec())
             }
@@ -203,25 +205,29 @@ impl SettingsView {
         active
     }
 
-    fn render_toc(&self, sections: &[Section], cx: &mut Context<Self>) -> Option<AnyElement> {
-        let width = self.scroll.bounds().size.width;
-        if sections.len() < 2 || (width - px(COL + 2. * PAD)) / 2. < px(TOC_ROOM) {
+    /// Whether the page is wide enough to give the contents list its own room
+    /// beside the full column. Read from the last layout.
+    fn has_toc_room(&self) -> bool {
+        self.scroll.bounds().size.width >= px(COL + 2. * PAD + TOC_ROOM + 24.)
+    }
+
+    fn render_toc(&self, sections: &[Section], toc_room: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if sections.len() < 2 || !toc_room {
             return None;
         }
         let t = theme::calm();
         let active = self.in_view(sections.len());
         let waiting: usize = self.chan.channels.iter().map(|c| c.waiting.len()).sum();
-        let mut list = div().w(px(TOC_W)).mt(px(6.)).flex().flex_col().border_l_1().border_color(t.line);
+        let mut list = div().w(px(TOC_W)).mt(px(6.)).flex().flex_col();
         for (i, s) in sections.iter().copied().enumerate() {
             let on = i == active;
             list = list.child(
                 div()
                     .id(SharedString::from(format!("toc-{}", s.title().to_lowercase())))
-                    .ml(px(-1.))
                     .pl(px(14.))
                     .py(px(5.))
                     .border_l_1()
-                    .border_color(if on { t.text } else { gpui::transparent_black().into() })
+                    .border_color(if on { t.text } else { t.line })
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -239,8 +245,8 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.scroll_to(s, cx))),
             );
         }
-        // The overlay repeats the page's geometry: two equal margins and the
-        // column between them, so the list sits just right of the column.
+        // The overlay repeats the page's geometry: the column and the list's
+        // room centred together, so the list sits just right of the column.
         Some(
             div()
                 .absolute()
@@ -249,8 +255,9 @@ impl SettingsView {
                 .right_0()
                 .flex()
                 .child(div().flex_1().flex_basis(px(0.)))
-                .child(div().w_full().max_w(px(COL + 2. * PAD)).flex_shrink_0())
-                .child(div().flex_1().flex_basis(px(0.)).pt(px(40.)).child(list))
+                .child(div().w(px(COL + 2. * PAD)).flex_shrink_0())
+                .child(div().w(px(TOC_ROOM)).flex_shrink_0().pt(px(36.)).child(list))
+                .child(div().flex_1().flex_basis(px(0.)))
                 .into_any_element(),
         )
     }
@@ -260,9 +267,14 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Instant::now();
         let t = theme::calm();
-        let header = self.render_header(cx).into_any_element();
+        // Only a sectioned page has contents to list; when it does and the
+        // window has room, the column moves left to make space for the list,
+        // and the tabs move with it so their edges stay the column's.
+        let sectioned = self.page == Page::Machine && self.sel().is_some_and(|m| m.online);
+        let toc_room = sectioned && self.has_toc_room();
+        let header = self.render_header(toc_room, cx).into_any_element();
         let (blocks, sections) = self.render_blocks(window, cx);
-        let toc = self.render_toc(&sections, cx);
+        let toc = self.render_toc(&sections, toc_room, cx);
         // The contents list needs the page's width, which is known only once
         // the page has been laid out: draw again once it is.
         if !sections.is_empty() && self.scroll.bounds().size.width <= px(0.) {
@@ -278,6 +290,7 @@ impl Render for SettingsView {
             .items_center()
             .pt(px(32.))
             .pb(px(120.))
+            .when(toc_room, |d| d.pr(px(TOC_ROOM)))
             .on_scroll(cx.listener(|this, _, _, _| this.toc_pick = None))
             .children(blocks);
         div()

@@ -8,7 +8,7 @@
 // waiting list is polled so a code read out over the phone shows up on its own.
 
 use super::{SettingsView, fail};
-use super::widgets::{self, Dot, Weight, button, card, checkbox, dot};
+use super::widgets::{self, Dot, Weight, button, checkbox, dot};
 use crate::api::settings::{ChannelInfo, req, who};
 use crate::theme;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
@@ -67,24 +67,20 @@ impl SettingsView {
     pub(super) fn render_channels(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let c = &self.chan;
-        let mut out = div().flex().flex_col().child(
-            div()
-                .mb(px(14.))
-                .text_size(px(13.5))
-                .line_height(px(20.))
-                .text_color(t.text2)
-                .child("Your files and command output stay here. A channel carries the conversation and the buttons, nothing else."),
-        );
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .child(widgets::lead("Your files and command output stay here. A channel carries the conversation and the buttons, nothing else."));
         let waiting: usize = c.channels.iter().map(|c| c.waiting.len()).sum();
         if waiting > 0 {
             out = out.child(
-                widgets::warn_text(format!("{waiting} {} waiting to be let in.", if waiting == 1 { "person is" } else { "people are" })).mb(px(10.)),
+                widgets::warn_text(format!("{waiting} {} waiting to be let in.", if waiting == 1 { "person is" } else { "people are" })).mb(px(4.)),
             );
         }
         if let Some(e) = &c.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(10.)));
+            out = out.child(widgets::bad_text(e.clone()).mb(px(4.)));
         }
-        let mut list = card();
+        let mut list = widgets::list();
         if !c.loaded {
             list = list.child(widgets::row(true).child(dot(Dot::Checking)).child(widgets::sub_text("Checking\u{2026}")));
         }
@@ -99,33 +95,17 @@ impl SettingsView {
                 "not connected".into()
             };
             let id = ch.id.clone();
-            let mut head = div()
+            let mut head = widgets::row(i == 0)
                 .id(SharedString::from(format!("channel-{}", ch.id)))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .px(px(16.))
-                .min_h(px(54.))
-                .when(i > 0, |d| d.border_t_1().border_color(t.line))
                 .child(dot(if ch.connected { Dot::On } else { Dot::Off }))
                 .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(ch.name.clone()))
                 .when(!ch.waiting.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(theme::calm().sunk)
-                            .text_size(px(11.5))
-                            .text_color(theme::calm().ask)
-                            .child(format!("{} waiting", ch.waiting.len())),
-                    )
+                    d.child(div().text_size(px(12.5)).text_color(theme::calm().ask).child(format!("{} waiting", ch.waiting.len())))
                 })
                 .child(widgets::mono_text(sub).text_color(t.text3));
             if ch.available {
                 head = head
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme::calm().canvas))
                     .child(widgets::ico(if open { "caret-up" } else { "caret-down" }, 14., t.text3))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.chan.open = if this.chan.open.as_deref() == Some(&id) { None } else { Some(id.clone()) };
@@ -147,51 +127,40 @@ impl SettingsView {
         let t = theme::calm();
         let busy = self.chan.busy.clone();
         let is_busy = |k: &str| busy.as_deref() == Some(k);
-        let mut body = div().px(px(16.)).pb(px(16.)).pt(px(4.)).flex().flex_col().gap(px(12.));
+        let mut body = widgets::flow().mt(px(0.)).mb(px(16.)).gap(px(12.));
 
         // Anyone waiting comes first: it is the only thing here blocking a
         // person on the other end.
-        for r in &ch.waiting {
-            let (cid, code) = (ch.id.clone(), r.code.clone());
-            let (cid2, code2) = (cid.clone(), code.clone());
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .p(px(12.))
-                    .rounded(px(10.))
-                    .bg(t.canvas)
-                    .border_1()
-                    .border_color(t.line)
-                    .child(div().font_family(theme::MONO).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(r.code.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(who(&r.name, &r.username, "")))
-                            .child(widgets::sub_text("wants access")),
-                    )
-                    .child(button(
-                        SharedString::from(format!("deny-{code}")),
-                        "Deny",
-                        Weight::Ghost,
-                        !is_busy(&code),
-                        cx.listener(move |this, _, _, cx| {
-                            this.channel_change(req::answer_channel_request(&cid, &code, false), code.clone(), cx, |_, _| {})
-                        }),
-                    ))
-                    .child(button(
-                        SharedString::from(format!("approve-{code2}")),
-                        "Approve",
-                        Weight::Solid,
-                        !is_busy(&code2),
-                        cx.listener(move |this, _, _, cx| {
-                            this.channel_change(req::answer_channel_request(&cid2, &code2, true), code2.clone(), cx, |_, _| {})
-                        }),
-                    )),
-            );
+        if !ch.waiting.is_empty() {
+            let mut asks = widgets::list();
+            for (i, r) in ch.waiting.iter().enumerate() {
+                let (cid, code) = (ch.id.clone(), r.code.clone());
+                let (cid2, code2) = (cid.clone(), code.clone());
+                asks = asks.child(
+                    widgets::row(i == 0)
+                        .child(div().font_family(theme::MONO).text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(r.code.clone()))
+                        .child(widgets::label(who(&r.name, &r.username, ""), Some("wants access".into())))
+                        .child(button(
+                            SharedString::from(format!("deny-{code}")),
+                            "Deny",
+                            Weight::Ghost,
+                            !is_busy(&code),
+                            cx.listener(move |this, _, _, cx| {
+                                this.channel_change(req::answer_channel_request(&cid, &code, false), code.clone(), cx, |_, _| {})
+                            }),
+                        ))
+                        .child(button(
+                            SharedString::from(format!("approve-{code2}")),
+                            "Approve",
+                            Weight::Solid,
+                            !is_busy(&code2),
+                            cx.listener(move |this, _, _, cx| {
+                                this.channel_change(req::answer_channel_request(&cid2, &code2, true), code2.clone(), cx, |_, _| {})
+                            }),
+                        )),
+                );
+            }
+            body = body.child(asks);
         }
 
         if !ch.has_secret {
@@ -212,17 +181,13 @@ impl SettingsView {
             if ch.people.is_empty() {
                 body = body.child(widgets::sub_text("Nobody can use it yet. Message the bot and approve the code it gives you."));
             } else {
-                let mut people = div().flex().flex_col().rounded(px(10.)).border_1().border_color(t.line);
+                let mut people = widgets::list();
                 for (i, p) in ch.people.iter().enumerate() {
                     let (cid, pid) = (ch.id.clone(), p.id.clone());
                     people = people.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(12.))
+                        widgets::row(i == 0)
+                            .min_h(px(44.))
                             .py(px(8.))
-                            .when(i > 0, |d| d.border_t_1().border_color(t.line))
                             .child(div().flex_1().text_size(px(13.5)).child(who(&p.name, &p.username, &p.id)))
                             .child(widgets::mono_text(p.id.clone()).text_color(t.text3))
                             .child(
@@ -265,7 +230,7 @@ impl SettingsView {
                 cx.listener(move |this, _, _, cx| this.channel_change(req::set_channel_detail(&cid, !detail), cid.clone(), cx, |_, _| {})),
             ));
             let cid = ch.id.clone();
-            body = body.child(div().flex().child(button(
+            body = body.child(div().flex().ml(px(-12.)).child(button(
                 "channel-disconnect",
                 format!("Disconnect {}", ch.name),
                 Weight::Danger,

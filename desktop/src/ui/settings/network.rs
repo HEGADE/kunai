@@ -15,7 +15,7 @@
 
 use super::{SettingsView, fail};
 use super::clock;
-use super::widgets::{self, Dot, Weight, button, card, dot, row};
+use super::widgets::{self, Dot, Weight, button, dot, row};
 use crate::api::settings::{LanDevice, LanPin, TailnetNode, req};
 use crate::theme;
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, IntoElement, div, prelude::*, px};
@@ -191,7 +191,7 @@ impl SettingsView {
     fn render_node(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let n = &self.net;
         if n.restarting {
-            return card()
+            return widgets::list()
                 .child(
                     row(true)
                         .child(dot(Dot::Warn))
@@ -203,7 +203,7 @@ impl SettingsView {
             return widgets::sub_text("Reading the device\u{2026}").into_any_element();
         };
         let busy = n.node_busy;
-        let mut c = card();
+        let mut c = widgets::list();
         if !st.enabled {
             c = c.child(
                 row(true)
@@ -325,7 +325,7 @@ impl SettingsView {
         } else {
             ("PIN ready \u{2014} network access is off".into(), "A PIN is set, but no network address was found to serve.".into())
         };
-        let mut c = card().child(
+        let mut c = widgets::list().child(
             row(true).child(widgets::label(title, Some(sub.into()))).when(!n.editing, |d| {
                 d.child(button("pin-edit", if p.set { "Change" } else { "Set a PIN" }, Weight::Plain, true, cx.listener(|this, _, window, cx| {
                     this.net.editing = true;
@@ -343,7 +343,7 @@ impl SettingsView {
             let can = ok && pin.len() <= max && !n.pin_busy;
             c = c.child(
                 div()
-                    .px(px(16.))
+                    .pt(px(4.))
                     .pb(px(14.))
                     .flex()
                     .flex_col()
@@ -366,10 +366,10 @@ impl SettingsView {
             );
         }
         if n.pin_saved {
-            c = c.child(div().px(px(16.)).pb(px(12.)).text_size(px(12.5)).text_color(t.ok).child("PIN saved. Every device was signed out."));
+            c = c.child(div().pb(px(12.)).text_size(px(12.5)).text_color(t.ok).child("PIN saved. Every device was signed out."));
         }
         if let Some(e) = &n.pin_error {
-            c = c.child(div().px(px(16.)).pb(px(12.)).child(widgets::bad_text(e.clone())));
+            c = c.child(div().pb(px(12.)).child(widgets::bad_text(e.clone())));
         }
         if p.set && !p.urls.is_empty() {
             let mut left = div()
