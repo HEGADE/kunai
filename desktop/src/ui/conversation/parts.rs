@@ -30,6 +30,25 @@ pub fn ic(name: &str, size: f32, color: Rgba) -> gpui::Svg {
     svg().path(icon(name)).flex_none().size(px(size)).text_color(color)
 }
 
+/// An icon that answers a click: when it becomes the check mark (Copy just
+/// copied), the check pops in from small rather than swapping silently, so the
+/// eye catches that the click landed. Any other icon draws as usual. The
+/// animation is keyed inside its button, so each copy replays it.
+pub fn ic_answer(name: &'static str, size: f32, color: Rgba) -> AnyElement {
+    use crate::ui::motion;
+    use gpui::{AnimationExt as _, Transformation, size as gsize};
+    if name != "check" {
+        return ic(name, size, color).into_any_element();
+    }
+    ic(name, size, color)
+        .with_animation("answer", motion::arrive(motion::QUICK), |svg, p| {
+            // From 55% to full, ending exactly at rest.
+            let s = motion::lerp(0.55, 1., p);
+            svg.with_transformation(Transformation::scale(gsize(s, s)))
+        })
+        .into_any_element()
+}
+
 /// m:ss, or h:mm:ss past an hour.
 pub fn clock(ms: u64) -> String {
     let s = ms / 1000;

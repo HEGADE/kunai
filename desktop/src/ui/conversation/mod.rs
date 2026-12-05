@@ -950,7 +950,7 @@ impl ConversationView {
                 .justify_center()
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::calm().sunk))
-                .child(ic(name, 16., tip_color))
+                .child(parts::ic_answer(name, 16., tip_color))
         };
         let diff = Arc::new(d.clone());
         let open_diff = diff.clone();
@@ -1021,7 +1021,7 @@ impl ConversationView {
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text))
-                .child(ic(icon, 13., color))
+                .child(parts::ic_answer(icon, 13., color))
                 .child(label)
         };
         let mut row = div().flex().items_center().gap(px(4.)).ml(px(-7.));
@@ -1406,7 +1406,7 @@ impl ConversationView {
                 .text_color(if done { t.ok } else { t.text3 })
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::calm().line).text_color(theme::calm().text))
-                .child(ic(if done { "check" } else { "copy" }, 13., if done { t.ok } else { t.text3 }))
+                .child(parts::ic_answer(if done { "check" } else { "copy" }, 13., if done { t.ok } else { t.text3 }))
                 .child(if done { "Copied" } else { "Copy" })
                 .on_click(move |_, _, cx: &mut App| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
