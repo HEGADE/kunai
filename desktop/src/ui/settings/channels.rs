@@ -7,7 +7,7 @@
 // somebody messages the bot, gets a code, and it appears here to approve. The
 // waiting list is polled so a code read out over the phone shows up on its own.
 
-use super::SettingsView;
+use super::{SettingsView, fail};
 use super::widgets::{self, Dot, Weight, button, card, checkbox, dot};
 use crate::api::settings::{ChannelInfo, req, who};
 use crate::theme;
@@ -47,7 +47,10 @@ impl SettingsView {
                     }
                     after(this, cx);
                 }
-                Err(e) => this.chan.error = Some(e.to_string()),
+                Err(e) => {
+                    fail(cx, "Telegram did not take that", e);
+                    this.load_channels(cx);
+                }
             }
         });
     }
