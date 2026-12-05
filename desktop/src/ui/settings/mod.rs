@@ -73,7 +73,7 @@ impl Section {
             Section::Schedules => "Schedules",
             Section::Network => "Network",
             Section::Unattended => "Unattended",
-            Section::Reviews => "Reviews",
+            Section::Reviews => "GitHub",
         }
     }
 
