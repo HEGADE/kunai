@@ -29,9 +29,13 @@ type Stats struct {
 	ClaudeVersion string  `json:"claude_version"`    //
 	KunaiVersion  string  `json:"kunai_version"`     // build revision
 	Channel       string  `json:"channel,omitempty"` // release channel: "nightly", else stable/omitted
-	KunaiUptime   int64   `json:"kunai_uptime_sec"`
-	KeepAwake     bool    `json:"keep_awake"`           // idle-sleep hold currently held
-	KeepAwakeSupp bool    `json:"keep_awake_supported"` // platform can hold it
+	// UpdatedBy is "app" when the Mac app keeps this server current and it
+	// refuses to update itself (appmanaged.go), so a client offers the newer
+	// app rather than an Update button that cannot work.
+	UpdatedBy     string `json:"updated_by,omitempty"`
+	KunaiUptime   int64  `json:"kunai_uptime_sec"`
+	KeepAwake     bool   `json:"keep_awake"`           // idle-sleep hold currently held
+	KeepAwakeSupp bool   `json:"keep_awake_supported"` // platform can hold it
 	// CPUTempC is the hottest CPU sensor in degrees Celsius, 0 on macOS (which has
 	// no unprivileged die temperature; it reports ThermalPressure instead, and the
 	// client shows whichever the host has). ThermalTrip is set while the guardian
@@ -108,6 +112,9 @@ func (s *Server) collectStats() *Stats {
 		RateResets:    s.sched.Resets(),
 	}
 	st.Hostname, _ = os.Hostname()
+	if s.updatedByApp() {
+		st.UpdatedBy = "app"
+	}
 	st.UptimeSec, st.Load1 = hostUptimeLoad()
 	st.MemTotal, st.MemAvailable = memInfo()
 	st.DiskTotal, st.DiskFree = diskInfo(s.cfg.DataDir)

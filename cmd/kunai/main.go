@@ -23,6 +23,9 @@ import (
 
 func main() {
 	tuneGC()
+	// Before any flag is defined: the options file can set the environment
+	// several flag defaults are read from (options.go).
+	logPath := applyOptionsFile()
 	cfg := server.Config{}
 	flag.StringVar(&cfg.Addr, "addr", envOr("KUNAI_ADDR", "127.0.0.1:8443"), "bind address (use the tailnet IP in production)")
 	flag.StringVar(&cfg.TLSCert, "tls-cert", os.Getenv("KUNAI_TLS_CERT"), "TLS certificate (tailscale cert); empty = plain HTTP (dev only)")
@@ -50,7 +53,10 @@ func main() {
 	flag.BoolVar(&cfg.NativeGrok, "native-grok", envBool("KUNAI_NATIVE_GROK", true), "route a Grok provider through kunai's own in-process proxy, reading the grok CLI login (default on; falls back to the sidecar if the login is missing)")
 	useNode := flag.Bool("tsnet", envBool("KUNAI_TSNET", false), "join your tailnet as a device of its own and serve the app there on 443, with no Tailscale app needed on this machine")
 	nodeName := flag.String("tsnet-hostname", os.Getenv("KUNAI_TSNET_HOSTNAME"), "device name for -tsnet (default kunai-<this machine>)")
+	flag.String(optionsFlag, "", "read startup options from this JSON file ({args, env, log}); a leading ~/ is the home folder. Used by the Mac app's background agent")
+	flag.BoolVar(&cfg.NoSelfUpdate, "no-self-update", envBool("KUNAI_NO_SELF_UPDATE", false), "refuse the in-place self-update (always on for a server inside the Mac app)")
 	flag.Parse()
+	redirectLog(logPath)
 	cfg.DataDir = *dataDir
 	// The host's own address, as configured, before a tailnet device may take
 	// over PublicURL. The host certificate is renewed from this one.

@@ -57,6 +57,9 @@ func nightlyChannel() string {
 }
 
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.refuseAppUpdate(w) {
+		return
+	}
 	self, err := os.Executable()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "cannot locate own binary")

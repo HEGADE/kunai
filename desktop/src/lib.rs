@@ -14,6 +14,7 @@ pub mod assets;
 pub mod config;
 pub mod drive;
 pub mod hotkey;
+pub mod local;
 pub mod model;
 pub mod remote;
 pub mod theme;

@@ -10,7 +10,8 @@ LDFLAGS   := -s -w -X 'github.com/hegade/kunai/internal/server.buildVersion=$(VE
 # Tailscale features the tailnet device does not use; see tailscale.tags.
 TAGS      := $(shell grep -v '^\#' tailscale.tags | grep -v '^$$' | tr '\n' ',' | sed 's/,$$//')
 
-.PHONY: build web bin release deploy test clean
+.PHONY: build web bin release mac-server deploy test clean
+GO        ?= go
 
 ## build: web app + local binary
 build: web bin
@@ -30,6 +31,13 @@ release: web
 	done
 	cp install.sh dist/
 	ls -la dist/
+
+## mac-server: the server kunai.app carries, darwin-arm64, written to $(OUT).
+## Called by desktop/scripts/mac-bundle.sh; works from Linux too (CGO off).
+## The app updates it, so it is always the stable channel's data dir and name.
+mac-server:
+	@test -n "$(OUT)" || { echo "set OUT=<path>"; exit 1; }
+	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 $(GO) build -tags "$(TAGS)" -ldflags="$(LDFLAGS)" -o "$(OUT)" ./cmd/kunai
 
 ## deploy: push a fresh linux build to $(HOST) and restart the service
 deploy:

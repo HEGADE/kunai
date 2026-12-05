@@ -90,6 +90,10 @@ type Config struct {
 	// the default (kunai-<machine>). Used by the Settings switch, which can
 	// start a node at runtime.
 	TSNetHostname string
+	// NoSelfUpdate refuses the in-place self-update, for an install something
+	// else keeps current. A binary inside a Mac app bundle is treated the same
+	// way without being told (see appmanaged.go).
+	NoSelfUpdate bool
 }
 
 // Server wires the manager, config, and embedded PWA into an http.Handler.

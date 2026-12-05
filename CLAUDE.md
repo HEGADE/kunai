@@ -2453,6 +2453,63 @@ workspace and is not part of the Go build or the release workflow yet.
   `WindowBounds` the y is measured from the BOTTOM of the screen, and the title
   bar is 32pt on macOS 27, so the art runs 40px long rather than end short.
   An ad hoc build is named `kunai-TEST-adhoc.dmg`, volume "kunai TEST".
+- **kunai.app carries the server** (`src/local/`, `ui/serversetup/`,
+  `cmd/kunai/options.go`, `internal/server/appmanaged.go`), so installing the
+  app from the DMG is the whole install. `scripts/mac-bundle.sh` builds it
+  for darwin-arm64 exactly as a release is built (`make mac-server`: version
+  stamp, `buildChannel=stable`, the `tailscale.tags`; it cross-compiles from
+  Linux too, and `KUNAI_SERVER_BIN` takes a prebuilt one) and puts it at
+  `Contents/MacOS/kunai-server`. Signing is **inside out and never
+  `--deep`**: the server first, hardened runtime and timestamp, under its own
+  identifier `dev.kunai.server`, then the app, whose seal covers it; `--deep`
+  would re-sign it as the app.
+  It runs as the app's own background agent, registered the system's way
+  (SMAppService, through objc2 in `local/appservice.rs`, no new dependency)
+  from `Contents/Library/LaunchAgents/dev.kunai.server.plist`. Chosen over
+  writing `~/Library/LaunchAgents` ourselves because the system then knows
+  the server is the app's: it runs only the signed binary inside the bundle,
+  shows under the app's name in Login Items, can be switched off there, and
+  leaves with the app. The plain LaunchAgent pointing into the bundle is
+  still written if registration is refused, so an ad hoc build still works.
+  KeepAlive is in both, so the server outlives the app and comes back from a
+  crash. The cost of the system's way is that **the definition is static**,
+  inside a signed app, while each person's options (the address and
+  certificate an earlier install used, its `-public-url`, the PATH that finds
+  their `claude`) differ. So the plist says only `-options-file
+  ~/.kunai/server.json`, and the server reads `{args, env, log}` from there
+  before any flag is defined (env first, since several flag defaults are
+  `KUNAI_*` variables; args in front of the command line so a flag still
+  wins; log because a static plist cannot name a per-person log either).
+  launchd expands nothing, so the server expands the `~`.
+  **A server inside an `.app` never updates itself** (`updatedByApp`,
+  decided from where the binary is, with `-no-self-update` for anything
+  else): the swap would rewrite a file under the app's signature and the next
+  launch would be refused. `/api/update` answers 409 with who updates it, and
+  `/api/stats` says `updated_by: "app"` so the desktop's machine list shows
+  "Newer app available" instead of an Update that cannot work. The app being
+  the updater is later work.
+  **On launch** (only from a bundle, only against the default server) the app
+  probes once (`system::probe`: port 8443, the agent's status, install.sh's
+  `com.kunai.agent.plist`, where `claude` is) and `state::choose` decides.
+  Nothing here: register and start, silently, and only speak if `claude` is
+  missing (with its install line). Ours: nothing. An install.sh server: a
+  small sheet offering to take it over, counting working sessions and
+  offering "Switch when they finish". **Nightly is never touched** (label,
+  binary name, data dir or port 8444 each rule it out), and nor is anything
+  this app did not recognise. The handover (`local/handover.rs`) carries the
+  old service's ProgramArguments verbatim plus its environment and log,
+  `launchctl bootout`s it (stopping the process is not enough: KeepAlive
+  restarts it, and a bootout that errors but worked is judged by whether the
+  job is still loaded), MOVES the binary and plist to `~/.kunai/old-server/`,
+  registers ours with the same options and data dir, and waits 30s for
+  `/api/stats` to answer **as the app's server** (`updated_by`), not merely
+  for something to answer. Every step that changed something records its
+  undo, and a failure undoes them last first and says why; `~/.kunai` and
+  `~/.claude` are never otherwise touched. All of that is plain values in and
+  out, tested against an in-memory Mac. `kunai --server-check` (the app's
+  own binary) prints what it would do here and changes nothing, and
+  `KUNAI_DESKTOP_SERVER_SHEET=offer|busy|running|failed|...` shows each state
+  of the sheet without touching anything.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app; a signed, notarised app bundle (needed
   for desktop notifications on macOS); the motion pass beyond arrivals, Copy

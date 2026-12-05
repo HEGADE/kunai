@@ -233,6 +233,9 @@ impl Shell {
                 this.refresh_machines(cx);
                 cx.notify();
             }),
+            // The server setup sheet (taking over an earlier install) floats
+            // over every screen the same way.
+            cx.observe_global::<crate::ui::serversetup::Sheet>(|_, cx| cx.notify()),
         ];
         input::bind_keys(cx);
         let focus = cx.focus_handle();
@@ -1639,6 +1642,7 @@ impl Render for Shell {
         let dock = self.render_dock(window, cx);
         let overlay = self.render_overlay(window, cx);
         let add_machine = crate::ui::addmachine::render(cx);
+        let server_setup = crate::ui::serversetup::render(cx);
         let toasts = toast::render(cx, 62.);
 
         div()
@@ -1680,6 +1684,7 @@ impl Render for Shell {
             .children(dock)
             .children(overlay)
             .children(add_machine)
+            .children(server_setup)
             .children(toasts)
     }
 }

@@ -277,6 +277,9 @@ pub struct MachineStats {
     pub claude_version: String,
     pub kunai_version: String,
     pub channel: String,
+    /// "app" when the Mac app keeps this server current and it will not
+    /// update itself: a newer version is a newer app, not an Update button.
+    pub updated_by: String,
     pub keep_awake: bool,
     pub keep_awake_supported: bool,
     pub cpu_temp_c: f64,
