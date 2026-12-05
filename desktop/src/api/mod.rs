@@ -11,13 +11,17 @@
 //   poller   the list poll thread (sessions, history, stats, usage)
 //   chat     a session's event reducer and its mapping into model::Conversation
 //   sidebar  the lists mapped into sidebar rows
+//   usage    the Usage screen: cost report, fleet, quota
+//   reviews  the Reviews screen: pull requests and review drafts
 
 pub mod chat;
 pub mod poller;
 pub mod rest;
+pub mod reviews;
 pub mod settings;
 pub mod sidebar;
 pub mod socket;
+pub mod usage;
 pub mod wire;
 
 pub use rest::Client;

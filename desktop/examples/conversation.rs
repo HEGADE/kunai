@@ -52,7 +52,7 @@ impl Render for Root {
 const MARKDOWN: &str = "## What changed\n\nThe ring is now **circular**: `add` writes at `head` and wraps, and *nothing* is copied. See [the issue](https://example.com/issue/12).\n\n- Preallocation is gone; the slice grows as events arrive.\n- A full ring overwrites its oldest slot.\n  1. `since(seq)` walks from the tail.\n  2. The gap is replayed in order.\n\n> A reconnecting phone asks for everything after the last sequence it saw.\n\n```go\nfunc (r *ring) add(ev AppEvent) {\n\tif len(r.buf) < cap(r.buf) {\n\t\tr.buf = append(r.buf, ev)\n\t\treturn\n\t}\n\tr.buf[r.head] = ev\n\tr.head = (r.head + 1) % len(r.buf)\n}\n```\n\n| Case | Before | After |\n|---|---|---|\n| add, full | 0.49 ms | 78 ns |\n| idle session | 5.7 MB | 48 KB |\n\n---\n\nThat is all; ~~nothing~~ else moved.";
 
 fn step(kind: StepKind, verb: &str, target: &str, note: &str, ok: Option<bool>) -> Step {
-    Step { kind, verb: verb.into(), target: target.into(), note: Some(note.into()), ok }
+    Step { kind, verb: verb.into(), target: target.into(), note: Some(note.into()), ok, ..Default::default() }
 }
 
 fn long_fixture() -> Conversation {
@@ -92,6 +92,8 @@ fn long_fixture() -> Conversation {
             user: Some(UserMessage { text: format!("Question number {i}: what does this part of the ring do?"), attachments: vec![] }),
             blocks,
             duration_ms: Some(12_000),
+            key: i as u64,
+            ..Default::default()
         });
     }
     turns.extend(base.turns.clone());
@@ -106,9 +108,10 @@ fn main() {
     let mut conv = if has("--long") { long_fixture() } else { model::fixture() };
     if has("--markdown") {
         conv.turns.push(Turn {
-            user: Some(UserMessage { text: "Summarise it with every kind of formatting.".into(), attachments: vec!["ring.go".into()] }),
+            user: Some(UserMessage { text: "Summarise it with every kind of formatting.".into(), attachments: vec![model::FileChip { name: "ring.go".into(), media_type: "text/plain".into() }] }),
             blocks: vec![Block::Text(MARKDOWN.into())],
             duration_ms: None,
+            ..Default::default()
         });
     }
     if has("--idle") {
@@ -125,8 +128,9 @@ fn main() {
                 title: "Claude wants to run a command".into(),
                 detail: Some("git push origin refs/heads/nightly".into()),
                 question: false,
+                questions: vec![],
             },
-            PermissionAsk { id: "r2".into(), tool: "Write".into(), title: "Claude wants to write a file".into(), detail: None, question: false },
+            PermissionAsk { id: "r2".into(), tool: "Write".into(), title: "Claude wants to write a file".into(), detail: None, question: false, questions: vec![] },
         ];
     }
     if has("--question") {
@@ -136,6 +140,7 @@ fn main() {
             title: "Which branch should the fix land on?".into(),
             detail: None,
             question: true,
+            questions: vec![],
         }];
     }
     let open = has("--open");
@@ -149,6 +154,7 @@ fn main() {
             user: Some(UserMessage { text: "Now explain the replay path.".into(), attachments: vec![] }),
             blocks: vec![Block::Text(String::new())],
             duration_ms: None,
+            ..Default::default()
         });
     }
 
@@ -196,17 +202,17 @@ fn main() {
                 cx.subscribe(&composer, |_, ev: &ComposerEvent, _| match ev {
                     ComposerEvent::Send(s) => println!("send: {s:?}"),
                     ComposerEvent::Stop => println!("stop"),
-                    ComposerEvent::Attach => println!("attach"),
                     ComposerEvent::SetModel(m) => println!("model {m}"),
                     ComposerEvent::SetEffort(e) => println!("effort {e}"),
                     ComposerEvent::SetMode(m) => println!("mode {m}"),
+                    other => println!("composer {other:?}"),
                 })
                 .detach();
                 cx.subscribe(&conversation, |_, ev: &ConversationEvent, _| match ev {
                     ConversationEvent::EditQueued(id) => println!("edit queued {id}"),
                     ConversationEvent::RemoveQueued(id) => println!("remove queued {id}"),
-                    ConversationEvent::OpenFile(p) => println!("open {p}"),
                     ConversationEvent::Answer { id, allow, always } => println!("answer {id} allow={allow} always={always}"),
+                    _ => println!("conversation event"),
                 })
                 .detach();
                 cx.new(|_| Root { conversation, composer })

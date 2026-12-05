@@ -28,6 +28,9 @@ pub struct AppEvent {
     pub high_seq: u64,
     pub pending: Vec<AppEvent>,
     pub queued: Vec<AppEvent>,
+    /// Transcript byte offset older-than-seed history begins before; 0 when
+    /// there is nothing older to page in.
+    pub hist_before: i64,
 
     // queued / unqueued
     pub queue_id: String,
@@ -52,9 +55,23 @@ pub struct AppEvent {
     // result
     pub is_error: bool,
     pub duration_ms: i64,
+    pub tokens: i64,
+    pub cost_usd: f64,
+    pub new_tokens: i64,
+    pub cached_tokens: i64,
+    pub output_tokens: i64,
+
+    // compact
+    pub pre_tokens: i64,
+    pub post_tokens: i64,
+    pub trigger: String,
+
+    // project
+    pub project: Option<ProjectInfo>,
 
     // tool_result
     pub content: String,
+    pub truncated: bool,
 
     pub parent_tool_use_id: String,
 
@@ -94,6 +111,9 @@ pub struct Attachment {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub media_type: String,
+    /// What the server did to make it sendable ("resized"); never sent back.
+    #[serde(skip_serializing)]
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -112,8 +132,58 @@ pub struct AgentInfo {
 #[serde(default)]
 pub struct LoopStatus {
     pub state: String,
+    pub prompt: String,
+    pub promise: String,
     pub iteration: i64,
     pub max_iters: i64,
+    pub spent_usd: f64,
+    pub max_usd: f64,
+    pub reason: String,
+}
+
+/// A codebase the session has context for (project.Info), the fields shown.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProjectInfo {
+    pub name: String,
+    pub path: String,
+}
+
+/// GET /api/sessions/{id}/history?before=N: one page of older turns.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct OlderTurns {
+    pub events: Vec<AppEvent>,
+    pub older: i64,
+}
+
+/// GET /api/sessions/{id}/checkpoints: a turn with a pre-turn snapshot.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Checkpoint {
+    pub seq: u64,
+}
+
+/// GET /api/sessions/{id}/revert?seq=N: what a revert would change, asked of git.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RevertPreview {
+    pub changed: Vec<RevertChange>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RevertChange {
+    pub status: String,
+    pub path: String,
+}
+
+/// POST /api/sessions/{id}/revert: the safety ref that undoes it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RevertResult {
+    pub safety_ref: String,
 }
 
 /// A client->server frame (session.Command).
@@ -122,6 +192,8 @@ pub struct Command {
     pub t: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub queue_id: String,
     // permission: the answer to an ask (session.Command RequestID/Behavior/Always)
@@ -131,14 +203,34 @@ pub struct Command {
     pub behavior: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub always: bool,
+    /// AskUserQuestion only: question text -> chosen answer (comma-joined).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<std::collections::BTreeMap<String, String>>,
     // set_model / set_mode
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mode: String,
+    // add_project: the folder to hand the session
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    // start_loop: the loop's task and limits (session.LoopConfig)
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_config: Option<Value>,
 }
 
 impl Command {
+    /// Hands another codebase to the session (the web's ChatConnection.addProject).
+    pub fn add_project(path: impl Into<String>) -> Self {
+        Command { t: "add_project".into(), path: path.into(), ..Default::default() }
+    }
+    /// Starts a self-prompting run: {prompt, promise, max_iters, max_usd}.
+    pub fn start_loop(config: Value) -> Self {
+        Command { t: "start_loop".into(), loop_config: Some(config), ..Default::default() }
+    }
+    pub fn stop_loop() -> Self {
+        Command { t: "stop_loop".into(), ..Default::default() }
+    }
     pub fn prompt(text: impl Into<String>) -> Self {
         Command { t: "prompt".into(), text: text.into(), ..Default::default() }
     }
@@ -164,6 +256,14 @@ impl Command {
     /// (a shared session cannot go Yolo) and echoes a `mode` event when it does not.
     pub fn set_mode(mode: impl Into<String>) -> Self {
         Command { t: "set_mode".into(), mode: mode.into(), ..Default::default() }
+    }
+    /// A prompt with files that were uploaded first (POST /api/upload).
+    pub fn prompt_with(text: impl Into<String>, attachments: Vec<Attachment>) -> Self {
+        Command { t: "prompt".into(), text: text.into(), attachments, ..Default::default() }
+    }
+    /// The answer to an AskUserQuestion: an allow carrying the chosen answers.
+    pub fn answer(request_id: impl Into<String>, answers: std::collections::BTreeMap<String, String>) -> Self {
+        Command { answers: Some(answers), ..Command::permission(request_id, true, false) }
     }
     /// What the web's ChatConnection.cancelQueued sends.
     pub fn cancel_queued(queue_id: impl Into<String>) -> Self {
@@ -191,6 +291,9 @@ pub struct Meta {
     pub project: String,
     pub branch: String,
     pub review: bool,
+    /// How many codebases the session holds (more than one makes naming its
+    /// workspace worth offering).
+    pub projects: i64,
 }
 
 /// GET /api/history: a past session (a transcript on disk).
@@ -217,6 +320,8 @@ pub struct Stats {
     pub hostname: String,
     pub clis: Vec<String>,
     pub model_versions: std::collections::HashMap<String, String>,
+    /// Provider name -> the model it serves ("Codex" -> "gpt-5.4").
+    pub provider_models: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -253,6 +358,9 @@ pub struct CreateSession {
     pub resume: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub cli: String,
+    /// A worktree made by POST /api/worktrees; the server makes it the cwd.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub worktree: String,
 }
 
 #[cfg(test)]

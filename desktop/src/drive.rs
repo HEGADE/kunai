@@ -7,8 +7,15 @@
 // A script is whitespace-separated steps:
 //   click:X,Y      a left click at that window position (logical pixels)
 //   dbl:X,Y        a double click
+//   rclick:X,Y     a right click
+//   shot:PATH      grab the screen into PATH (ffmpeg x11grab of $DISPLAY at
+//                  the window's size; the virtual display scripts/shot.sh uses)
 //   move:X,Y       the pointer moves there (hover)
 //   wait:MS        pause
+//   drag:X1,Y1,X2,Y2  press, move with the button held, release
+//   wheel:X,Y,DY   the wheel turned there (positive DY scrolls up)
+//   drop:X,Y,PATH  a file dragged in and dropped there
+//   clip:PATH      a PNG put on the clipboard as an image
 //   t:word         type each character of the word ("t:hi" types h, i)
 //   anything else  a keystroke as GPUI spells it: "enter", "cmd-k", "escape"
 // Every step is echoed to stderr as "drive: <step>", so a log shows where a
@@ -50,14 +57,99 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
         cx.background_executor().timer(Duration::from_millis(80)).await;
         return;
     }
-    let click = step.strip_prefix("click:").map(|s| (s, 1)).or_else(|| step.strip_prefix("dbl:").map(|s| (s, 2)));
+    if let Some(path) = step.strip_prefix("shot:") {
+        // A frame or two for the last input to paint.
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        let disp = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        let _ = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0", "-video_size", "1280x820", "-i"])
+            .arg(&disp)
+            .args(["-frames:v", "1", path])
+            .status();
+        return;
+    }
+    // drag:X1,Y1,X2,Y2 -- press at the first point, move with the button held,
+    // release at the second (selecting text).
+    if let Some(rest) = step.strip_prefix("drag:") {
+        let v: Vec<f32> = rest.split(',').filter_map(|s| s.parse().ok()).collect();
+        let [x1, y1, x2, y2] = v[..] else { return };
+        let (from, to) = (point(px(x1), px(y1)), point(px(x2), px(y2)));
+        let _ = cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, ..Default::default() }), cx);
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                click_count: 1,
+                modifiers: Modifiers::default(),
+                first_mouse: false,
+            };
+            w.dispatch_event(PlatformInput::MouseDown(down), cx);
+            for n in 1..=8 {
+                let f = n as f32 / 8.;
+                let position = point(px(x1 + (x2 - x1) * f), px(y1 + (y2 - y1) * f));
+                let mv = MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), ..Default::default() };
+                w.dispatch_event(PlatformInput::MouseMove(mv), cx);
+            }
+            let up = MouseUpEvent { button: MouseButton::Left, position: to, click_count: 1, modifiers: Modifiers::default() };
+            w.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+        cx.background_executor().timer(Duration::from_millis(150)).await;
+        return;
+    }
+    // wheel:X,Y,DY -- the wheel turned over that point; positive DY scrolls up.
+    if let Some(rest) = step.strip_prefix("wheel:") {
+        let v: Vec<f32> = rest.split(',').filter_map(|s| s.parse().ok()).collect();
+        let [x, y, dy] = v[..] else { return };
+        let _ = cx.update_window(window, |_, w, cx| {
+            let position = point(px(x), px(y));
+            w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+            w.dispatch_event(
+                PlatformInput::Scroll(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        cx.background_executor().timer(Duration::from_millis(150)).await;
+        return;
+    }
+    // drop:X,Y,PATH -- a file dragged in from outside and released there.
+    if let Some(rest) = step.strip_prefix("drop:") {
+        let mut parts = rest.splitn(3, ',');
+        let (Some(x), Some(y), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return };
+        let Some(position) = pos(&format!("{x},{y}")) else { return };
+        let paths = gpui::ExternalPaths(std::iter::once(std::path::PathBuf::from(path)).collect());
+        let _ = cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position, paths }), cx);
+            w.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Pending { position }), cx);
+            w.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position }), cx);
+        });
+        cx.background_executor().timer(Duration::from_millis(150)).await;
+        return;
+    }
+    // clip:PATH -- a PNG put on the clipboard as an image, for a paste to read.
+    if let Some(path) = step.strip_prefix("clip:") {
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let _ = cx.update(|cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
+        });
+        return;
+    }
+    let button = if step.starts_with("rclick:") { MouseButton::Right } else { MouseButton::Left };
+    let click = step
+        .strip_prefix("click:")
+        .map(|s| (s, 1))
+        .or_else(|| step.strip_prefix("dbl:").map(|s| (s, 2)))
+        .or_else(|| step.strip_prefix("rclick:").map(|s| (s, 1)));
     if let Some((at, count)) = click {
         let Some(position) = pos(at) else { return };
         let _ = cx.update_window(window, |_, w, cx| {
             w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
             for n in 1..=count {
                 let down = MouseDownEvent {
-                    button: MouseButton::Left,
+                    button,
                     position,
                     click_count: n,
                     modifiers: Modifiers::default(),
@@ -65,7 +157,7 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
                 };
                 w.dispatch_event(PlatformInput::MouseDown(down), cx);
                 let up = MouseUpEvent {
-                    button: MouseButton::Left,
+                    button,
                     position,
                     click_count: n,
                     modifiers: Modifiers::default(),
