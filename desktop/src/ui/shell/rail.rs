@@ -1,47 +1,46 @@
-// The sidebar folded: a narrow rail of the open sidebar's own tinted squares,
-// on the same warm ground and behind the same hairline, with the account at
-// the foot.
+// The sidebar folded: a narrow column of the open sidebar's own tinted
+// squares, centred top to bottom, with the account at the foot.
 //
-// The rail runs the full height of the window, as the open sidebar does, and
-// on a Mac the window buttons sit at its top with every icon centred under the
-// middle one. The top bar starts after the rail, with the toggle first.
+// It has no ground of its own: folded, the rail is part of the page, so it
+// takes the page's canvas and keeps only a hairline. On a Mac the window
+// buttons (18 to 78pt) are wider than the column and run on into the top
+// bar; with one colour under both they need no box around them, the top
+// bar's content starts after them (`bar_pad`), and the hairline starts under
+// the title row, since through it the hairline would cut the green button.
 
-use super::sidebar::{HOVER, QUOTA_TRACK, SELECTED, count_badge, quota_color, shortcut};
+use super::sidebar::{QUOTA_TRACK, count_badge, quota_color, shortcut};
 use super::tint::{self, Tint, square};
-use super::{SIDE_BG, SIDE_EDGE, Screen, Shell, lights_inset};
-use crate::app::TRAFFIC_X;
+use super::{SIDE_EDGE, Screen, Shell, lights_inset};
 use crate::app::{NewSession, Search};
+use crate::theme;
 use crate::ui::tip::tip;
 use gpui::{
     AnyElement, ClickEvent, Context, IntoElement, SharedString, Stateful, Div, Window, div, point, prelude::*, px, rgb,
 };
 
-/// The rail's column off a Mac (and in full screen, where macOS hides the
-/// window buttons). 62 puts each square's centre at x=31, exactly where the
+/// The rail's column. 62 puts each square's centre at x=31, exactly where the
 /// open sidebar's squares sit, so folding leaves the icons where they were.
 const COLUMN: f32 = 62.;
-/// On a Mac the rail runs the full height and the window buttons sit at its
-/// top, so it is as wide as the buttons with the same margin either side
-/// (TRAFFIC_X), and every icon is centred under the middle button.
-const MAC_COLUMN: f32 = TRAFFIC_X * 2. + LIGHTS_W;
-/// The three window buttons from the left edge of the first to the right
-/// edge of the last: 14px each, 9px apart, measured on a real Mac (an
-/// assumed 6px gap put the icons 3px left of the middle button).
-const LIGHTS_W: f32 = 60.;
-/// The height of the rail's top, which is the window's title bar on that side
-/// and matches the top bar beside it.
+/// The title row's height: the top bar beside the rail is as tall, and the
+/// rail's top is the window's title bar on this side.
 const TOP_H: f32 = 54.;
 
 /// The rail's whole width, its hairline included.
-pub(super) fn rail_w(window: &Window) -> f32 {
-    let column = if lights_inset(window) > 0. { MAC_COLUMN } else { COLUMN };
-    column + 1.
+pub(super) const RAIL_W: f32 = COLUMN + 1.;
+
+/// Where the top bar's content starts, measured from the page's left edge,
+/// while the sidebar is folded: 10px off a Mac, and on a Mac 8px clear of the
+/// window buttons, which overhang the rail into the bar (the same 8px the
+/// open sidebar's header leaves them, sidebar.rs).
+pub(super) fn bar_pad(window: &Window) -> f32 {
+    let inset = lights_inset(window);
+    if inset > 0. { (8. + inset - RAIL_W).max(10.) } else { 10. }
 }
 
 impl Shell {
-    pub(super) fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let needs = self.needs_you().len();
-        let rail_w = rail_w(window);
+        let rail_w = RAIL_W;
         let screen = self.screen;
         let needs_note = match needs {
             0 => None,
@@ -49,7 +48,7 @@ impl Shell {
             n => Some(format!("{n} sessions are waiting")),
         };
         let badge = (needs > 0).then(|| {
-            // Ringed in the ground colour so it reads as sitting on the square.
+            // Ringed in the page colour so it reads as sitting on the square.
             count_badge(needs.to_string())
                 .absolute()
                 .top(px(-1.))
@@ -59,7 +58,7 @@ impl Shell {
                 .px(px(4.))
                 .text_size(px(10.5))
                 .border_2()
-                .border_color(rgb(SIDE_BG))
+                .border_color(theme::calm().canvas)
         });
         let nav = div()
             .flex()
@@ -104,26 +103,31 @@ impl Shell {
             );
 
         // The top of the rail is the window's title bar on this side: it
-        // drags the window, and on a Mac the window buttons sit on it.
+        // drags the window, and on a Mac the window buttons sit on it. An
+        // empty block as tall at the foot balances it, so the squares sit in
+        // the middle of the window rather than of what is left below the top.
         let top = self.drag_area(div().id("rail-top"), cx).w_full().h(px(TOP_H)).flex_none();
-        let nav = div().flex().flex_col().items_center().child(top).child(nav.mt(px(3.)));
+        let middle = div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().child(nav);
+        // The account floats at the foot, outside that balance.
+        let account = div().absolute().bottom(px(12.)).left_0().w(px(COLUMN)).flex().justify_center().child(self.rail_account(cx));
+        // The hairline before the page, from under the title row down.
+        let hairline = div().absolute().top(px(TOP_H)).bottom_0().right_0().w(px(1.)).bg(rgb(SIDE_EDGE));
 
         div()
             .id("rail")
-            .w(px(rail_w))
+            .relative()
+            .w(px(RAIL_W))
             .flex_none()
             .h_full()
-            .bg(rgb(SIDE_BG))
-            // The same hairline the open sidebar has before the page.
-            .border_r_1()
-            .border_color(rgb(SIDE_EDGE))
+            // The page's own colour: folded, the rail has no ground of its own.
+            .bg(theme::calm().canvas)
             .flex()
             .flex_col()
-            .items_center()
-            .justify_between()
-            .pb(px(12.))
-            .child(nav)
-            .child(self.rail_account(cx))
+            .child(top)
+            .child(middle)
+            .child(div().h(px(TOP_H)).flex_none())
+            .child(hairline)
+            .child(account)
             .into_any_element()
     }
 
@@ -147,7 +151,7 @@ impl Shell {
             .items_center()
             .gap(px(5.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(theme::calm().sunk))
             .child(tint::mark_square(mark))
             .children(frac.map(|f| {
                 div()
@@ -162,10 +166,12 @@ impl Shell {
     }
 }
 
-/// One rail icon: the open nav's tinted square in a 40px target, selected and
-/// hovered the way the open nav's rows are, named by a tooltip.
+/// One rail icon: the open nav's tinted square in a 40px target, named by a
+/// tooltip. The rail is on the page's canvas, so a hover sinks as the top
+/// bar's controls do and the selected one is raised in white.
 fn item(id: &'static str, icon: AnyElement, label: &'static str, note: Option<String>, active: bool) -> Stateful<Div> {
     let note: Option<SharedString> = note.map(Into::into);
+    let t = theme::calm();
     div()
         .id(id)
         .w(px(40.))
@@ -176,8 +182,8 @@ fn item(id: &'static str, icon: AnyElement, label: &'static str, note: Option<St
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(active, |d| d.bg(rgb(SELECTED)).shadow_xs())
-        .when(!active, |d| d.hover(|s| s.bg(rgb(HOVER))))
+        .when(active, |d| d.bg(t.box_bg).shadow_xs())
+        .when(!active, |d| d.hover(|s| s.bg(t.sunk)))
         .child(icon)
         .tooltip(move |_, cx| tip(label, note.clone(), cx))
 }

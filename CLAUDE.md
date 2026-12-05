@@ -2392,11 +2392,17 @@ workspace and is not part of the Go build or the release workflow yet.
   yourself needs no signing to run.
 - **The Mac title bar is ours:** transparent, its window buttons placed in the
   sidebar header (`TRAFFIC_X/Y`), the header and top bar drag the window. With
-  the sidebar closed the rail still runs the full height and is as wide as the
-  buttons plus their margin either side (`rail::rail_w`), so the buttons sit on
-  its top and every icon is centred under the middle one. Starting the rail
-  under a full-width title row instead left a notch that read as a cut-out. Usage, Reviews and Settings name
-  themselves in their own header; the top bar does not repeat it.
+  the sidebar closed the rail is the 62px column again (`rail::RAIL_W`, icon
+  centres at x=31, the open nav's pixels), its squares centred top to bottom,
+  and it has NO ground of its own: it is the page's canvas, so the buttons
+  (18 to 78pt, wider than the rail) simply sit at the window's top left and
+  run on into the top bar with nothing to cut out. Two things make that work:
+  the top bar's content starts 8px after the buttons (`rail::bar_pad`), and
+  the rail's hairline starts under the 54px title row, since through it the
+  hairline cut the green button. Widening the rail to the buttons' width
+  (tried once) made a 96px beige column for three 14px circles. Usage, Reviews
+  and Settings name themselves in their own header; the top bar does not
+  repeat it.
 - **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`):
   with more than one machine each machine is a section (reachability and how
   many need you) with its sessions inside, so no row repeats its machine.
