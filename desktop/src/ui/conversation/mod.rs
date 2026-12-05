@@ -21,7 +21,7 @@ use crate::api::wire::RevertPreview;
 use crate::model::{Block, Conversation, Divider, FileDiff, Id, PermissionAsk, Step, StepOutput, TurnFooter};
 use crate::theme::{self, Theme};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyBinding, ListAlignment, ListHorizontalSizingBehavior, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Render, SharedString, Window, actions, div, list, prelude::*, px, rgb, uniform_list,
 };
@@ -50,9 +50,10 @@ pub enum ConversationEvent {
     LoadOlder,
     /// Something to tell the person that is not a message: an error the
     /// server sent, a save that failed. The shell shows it as a toast.
-    Error(String),
-    /// Something that went right and is worth a line ("Saved to ...").
-    Notice(String),
+    /// A title and an optional quieter detail line.
+    Error(String, Option<String>),
+    /// Something that went right and is worth a line ("Saved", the path).
+    Notice(String, Option<String>),
 }
 
 actions!(kunai_conversation, [CopySelection]);
@@ -317,7 +318,7 @@ impl ConversationView {
             // Emitted after this update, not inside it: the shell is mid-update
             // of this view when it hands the conversation over.
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(ConversationEvent::Error(msg)));
+                let _ = this.update(cx, |_, cx| cx.emit(ConversationEvent::Error(msg, None)));
             })
             .detach();
         }
@@ -1087,7 +1088,7 @@ impl ConversationView {
                     Ok(_) => {
                         this.reverted.remove(&seq);
                     }
-                    Err(e) => cx.emit(ConversationEvent::Error(format!("Could not undo the revert: {e}"))),
+                    Err(e) => cx.emit(ConversationEvent::Error("Could not undo the revert".into(), Some(e.to_string()))),
                 }
                 this.remeasure_kind(|k| matches!(k, RowKind::Footer(_)));
                 cx.notify();
@@ -1394,8 +1395,8 @@ impl ConversationView {
             })
             .await;
             let _ = this.update(cx, |_, cx| match res {
-                Ok(()) => cx.emit(ConversationEvent::Notice(format!("Saved to {}", path.display()))),
-                Err(e) => cx.emit(ConversationEvent::Error(format!("Could not save {name}: {e}"))),
+                Ok(()) => cx.emit(ConversationEvent::Notice("Saved".into(), Some(path.display().to_string()))),
+                Err(e) => cx.emit(ConversationEvent::Error(format!("Could not save {name}"), Some(e.to_string()))),
             });
         })
         .detach();

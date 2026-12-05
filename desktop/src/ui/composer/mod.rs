@@ -8,11 +8,10 @@
 mod extras;
 mod field;
 
-use crate::api::wire::{Attachment, LoopConfig};
+use crate::api::wire::Attachment;
 use crate::assets::icon;
 use crate::model::{Conversation, LoopRun};
 use crate::theme;
-pub use extras::LoopForm;
 use extras::Staged;
 use field::{Field, FieldElement};
 use gpui::{
@@ -37,13 +36,11 @@ pub enum ComposerEvent {
     SetEffort(String),
     /// A permission mode from the settings menu ("acceptEdits").
     SetMode(String),
-    /// Start a self-prompting loop (the loop sheet's Start).
-    StartLoop(LoopConfig),
     /// The loop bar's Stop.
     StopLoop,
     /// Something to tell the person: a file that could not be attached, and
     /// the server's sentence saying why.
-    Error(String),
+    Error(String, Option<String>),
 }
 
 /// What the two menus offer and which entries are current. The app fills it
@@ -212,7 +209,6 @@ pub struct Composer {
     /// Context window in use and its size, for the meter.
     context: (i64, i64),
     loop_run: Option<LoopRun>,
-    loop_form: Option<LoopForm>,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -234,7 +230,6 @@ impl Composer {
             staged: Vec::new(),
             context: (0, 0),
             loop_run: None,
-            loop_form: None,
         }
     }
 
@@ -255,7 +250,6 @@ impl Composer {
         if self.session != c.id {
             self.session = c.id.clone();
             self.staged.clear();
-            self.loop_form = None;
         }
         self.context = (c.context_tokens, c.context_window);
         self.loop_run = c.loop_run.clone();
@@ -344,33 +338,6 @@ impl Composer {
                 for (id, label, hint) in MODES {
                     let on = self.choices.mode == id;
                     list = list.child(row(format!("p-{id}"), label.into(), hint, on, ComposerEvent::SetMode(id.into()), id == YOLO));
-                }
-                // A loop is started from here and stopped from its bar; only
-                // a session can run one.
-                if self.server.is_some() && self.session.is_some() && self.loop_run.is_none() {
-                    list = list.child(div().my(px(4.)).mx(px(6.)).h(px(1.)).bg(t.line)).child(
-                        div()
-                            .id("open-loop")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::calm().sunk))
-                            .child(svg().path(icon("arrows-clockwise")).size(px(15.)).text_color(t.text2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.text).child("Run in a loop\u{2026}"))
-                                    .child(div().text_size(px(12.)).text_color(t.text3).child("Re-feeds one task each time a turn ends")),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.menu = None;
-                                this.open_loop_form(window, cx);
-                            })),
-                    );
                 }
             }
             Menu::Context => return self.render_context_menu(cx).into_any_element(),
@@ -838,7 +805,7 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         bind_keys(cx);
         let t = theme::calm();
         if let Some(placeholder) = self.bare {
@@ -957,7 +924,6 @@ impl Render for Composer {
         let chips = (!self.staged.is_empty()).then(|| self.render_chips(cx));
         let context = (self.session.is_some() && self.context.1 > 0).then(|| self.render_context(cx));
         let loop_bar = self.loop_run.clone().map(|l| self.render_loop_bar(&l, cx));
-        let loop_form = self.loop_form.is_some().then(|| self.render_loop_form(window, cx));
 
         div()
             .w_full()
@@ -967,7 +933,6 @@ impl Render for Composer {
             .px(px(28.))
             .pt(px(6.))
             .pb(px(18.))
-            .children(loop_form)
             .children(loop_bar)
             .child(
                 div()

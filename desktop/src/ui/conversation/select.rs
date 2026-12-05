@@ -10,7 +10,7 @@
 // joins the selected parts of each piece with blank lines between them.
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels,
     Point, SharedString, TextLayout, Window, fill, point, px,
 };
 use std::cell::RefCell;

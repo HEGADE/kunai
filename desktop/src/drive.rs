@@ -7,6 +7,9 @@
 // A script is whitespace-separated steps:
 //   click:X,Y      a left click at that window position (logical pixels)
 //   dbl:X,Y        a double click
+//   rclick:X,Y     a right click
+//   shot:PATH      grab the screen into PATH (ffmpeg x11grab of $DISPLAY at
+//                  the window's size; the virtual display scripts/shot.sh uses)
 //   move:X,Y       the pointer moves there (hover)
 //   wait:MS        pause
 //   t:word         type each character of the word ("t:hi" types h, i)
@@ -50,14 +53,30 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
         cx.background_executor().timer(Duration::from_millis(80)).await;
         return;
     }
-    let click = step.strip_prefix("click:").map(|s| (s, 1)).or_else(|| step.strip_prefix("dbl:").map(|s| (s, 2)));
+    if let Some(path) = step.strip_prefix("shot:") {
+        // A frame or two for the last input to paint.
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        let disp = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        let _ = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0", "-video_size", "1280x820", "-i"])
+            .arg(&disp)
+            .args(["-frames:v", "1", path])
+            .status();
+        return;
+    }
+    let button = if step.starts_with("rclick:") { MouseButton::Right } else { MouseButton::Left };
+    let click = step
+        .strip_prefix("click:")
+        .map(|s| (s, 1))
+        .or_else(|| step.strip_prefix("dbl:").map(|s| (s, 2)))
+        .or_else(|| step.strip_prefix("rclick:").map(|s| (s, 1)));
     if let Some((at, count)) = click {
         let Some(position) = pos(at) else { return };
         let _ = cx.update_window(window, |_, w, cx| {
             w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
             for n in 1..=count {
                 let down = MouseDownEvent {
-                    button: MouseButton::Left,
+                    button,
                     position,
                     click_count: n,
                     modifiers: Modifiers::default(),
@@ -65,7 +84,7 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
                 };
                 w.dispatch_event(PlatformInput::MouseDown(down), cx);
                 let up = MouseUpEvent {
-                    button: MouseButton::Left,
+                    button,
                     position,
                     click_count: n,
                     modifiers: Modifiers::default(),

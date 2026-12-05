@@ -1,16 +1,16 @@
 // What the message box carries besides text: files staged to send (picked,
 // pasted or dropped, uploaded at once so a refusal is said while you can still
-// act on it), the context meter, and the loop (its bar while one runs, and the
-// sheet that starts one).
+// act on it), the context meter, and the bar of a running loop (the header
+// menu starts one).
 
 use super::{Composer, ComposerEvent, Menu};
-use crate::api::wire::{Attachment, LoopConfig};
+use crate::api::wire::Attachment;
 use crate::assets::icon;
 use crate::model::LoopRun;
 use crate::theme;
 use gpui::{
-    AnyElement, Context, ElementId, Entity, FontWeight, ImageSource, IntoElement, ParentElement, PathBuilder,
-    PathPromptOptions, SharedString, Styled, Window, anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, svg,
+    AnyElement, Context, ElementId, FontWeight, ImageSource, IntoElement, ParentElement, PathBuilder,
+    PathPromptOptions, SharedString, Styled, anchored, canvas, deferred, div, img, point, prelude::*, px, svg,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,15 +51,6 @@ fn is_picture(name: &str) -> bool {
     media_type(name).starts_with("image/")
 }
 
-/// The loop sheet's own state (the web's LoopSheet): the task, the two hard
-/// limits, and the phrase that ends it early.
-pub struct LoopForm {
-    task: Entity<Composer>,
-    promise: Entity<Composer>,
-    iters: i64,
-    budget: f64,
-}
-
 impl Composer {
     /// The + button: the system's file picker.
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -69,7 +60,7 @@ impl Composer {
             let _ = this.update(cx, |this, cx| match res {
                 Ok(Ok(Some(paths))) => this.attach_paths(paths, cx),
                 Ok(Ok(None)) => {}
-                Ok(Err(e)) => cx.emit(ComposerEvent::Error(format!("Could not open the file picker: {e:#}. Drop files on the message box instead."))),
+                Ok(Err(e)) => cx.emit(ComposerEvent::Error("Could not open the file picker".into(), Some(format!("{e:#}. Drop files on the message box instead.")))),
                 Err(_) => {}
             });
         })
@@ -135,7 +126,7 @@ impl Composer {
                         // cannot read (a HEIC photo, something too large) with a
                         // sentence naming the format and what to do about it.
                         this.staged.retain(|s| s.token != token);
-                        cx.emit(ComposerEvent::Error(format!("Could not attach {name}: {e}")));
+                        cx.emit(ComposerEvent::Error(format!("Could not attach {name}"), Some(e.to_string())));
                     }
                 }
                 cx.notify();
@@ -413,171 +404,6 @@ impl Composer {
             .when(!l.waiting && !l.note.is_empty(), |d| {
                 d.child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.text3).child(SharedString::from(l.note.clone())))
             })
-            .into_any_element()
-    }
-
-    pub(super) fn open_loop_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let task = cx.new(|_| Composer::bare("Keep fixing the failing tests until the whole suite passes."));
-        let promise = cx.new(|cx| {
-            let mut c = Composer::bare("DONE");
-            c.set_text("DONE", cx);
-            c
-        });
-        // Whatever is in the box is likely the task.
-        let typed = self.field.content.trim().to_string();
-        if !typed.is_empty() {
-            task.update(cx, |c, cx| c.set_text(&typed, cx));
-        }
-        task.update(cx, |c, cx| c.focus(window, cx));
-        self.loop_form = Some(LoopForm { task, promise, iters: 10, budget: 2.0 });
-        cx.notify();
-    }
-
-    fn start_loop(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.loop_form.as_ref() else { return };
-        let prompt = f.task.read(cx).text().trim().to_string();
-        if prompt.is_empty() {
-            return;
-        }
-        let promise = f.promise.read(cx).text().trim().to_string();
-        let cfg = LoopConfig { prompt, promise, max_iters: f.iters, max_usd: f.budget };
-        self.loop_form = None;
-        cx.emit(ComposerEvent::StartLoop(cfg));
-        cx.notify();
-    }
-
-    pub(super) fn render_loop_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let Some(f) = self.loop_form.as_ref() else { return div().into_any_element() };
-        let ready = !f.task.read(cx).text().trim().is_empty();
-        let (iters, budget) = (f.iters, f.budget);
-        let stepper = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .size(px(26.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(t.line_strong)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(15.))
-                .text_color(t.text2)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
-                .child(label)
-        };
-        let input = |el: Entity<Composer>, mono: bool| {
-            div()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(t.line_strong)
-                .bg(t.canvas)
-                .px(px(12.))
-                .py(px(6.))
-                .when(mono, |d| d.font_family(theme::MONO))
-                .child(el)
-        };
-        div()
-            .w_full()
-            .max_w(px(720.))
-            .mb(px(8.))
-            .p(px(16.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(t.line)
-            .bg(t.box_bg)
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child("Run in a loop"))
-                    .child(
-                        div()
-                            .id("loop-close")
-                            .size(px(26.))
-                            .rounded(px(7.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::calm().sunk))
-                            .child(svg().path(icon("x")).size(px(14.)).text_color(t.text2))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.loop_form = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(div().text_size(px(13.)).line_height(px(19.)).text_color(t.text2).child(
-                "Claude reads this task again every time a turn ends, and keeps working without you. It carries on if you close the app, and accepts its own file edits while it runs so it never stalls waiting for a click.",
-            ))
-            .child(input(f.task.clone(), false))
-            .child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child("STOPS AT WHICHEVER COMES FIRST"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(stepper("iters-down", "\u{2212}").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.loop_form.as_mut() {
-                            f.iters = (f.iters - if f.iters > 20 { 5 } else { 1 }).max(1);
-                        }
-                        cx.notify();
-                    })))
-                    .child(div().w(px(40.)).flex().justify_center().font_family(theme::MONO).text_size(px(15.)).text_color(t.text).child(iters.to_string()))
-                    .child(stepper("iters-up", "+").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.loop_form.as_mut() {
-                            f.iters = (f.iters + if f.iters >= 20 { 5 } else { 1 }).min(200);
-                        }
-                        cx.notify();
-                    })))
-                    .child(div().text_size(px(13.)).text_color(t.text2).child("iterations"))
-                    .child(div().w(px(1.)).h(px(22.)).mx(px(8.)).bg(t.line))
-                    .child(stepper("usd-down", "\u{2212}").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.loop_form.as_mut() {
-                            f.budget = (f.budget - 0.25).max(0.25);
-                        }
-                        cx.notify();
-                    })))
-                    .child(div().w(px(56.)).flex().justify_center().font_family(theme::MONO).text_size(px(15.)).text_color(t.text).child(crate::api::chat::usd(budget)))
-                    .child(stepper("usd-up", "+").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.loop_form.as_mut() {
-                            f.budget = (f.budget + 0.25).min(50.);
-                        }
-                        cx.notify();
-                    })))
-                    .child(div().text_size(px(13.)).text_color(t.text2).child("of spend")),
-            )
-            .child(div().text_size(px(12.)).text_color(t.text3).child(SharedString::from(format!(
-                "Both are hard. The loop ends itself at the first one it reaches: {iters} turns or {}.",
-                crate::api::chat::usd(budget)
-            ))))
-            .child(div().text_size(px(12.5)).text_color(t.text2).child("Or the moment Claude says"))
-            .child(input(f.promise.clone(), true))
-            .child(
-                div().flex().justify_end().child(
-                    div()
-                        .id("start-loop")
-                        .h(px(34.))
-                        .px(px(16.))
-                        .rounded(px(10.))
-                        .bg(t.accent)
-                        .flex()
-                        .items_center()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0xffffff))
-                        .when(!ready, |d| d.opacity(0.45))
-                        .when(ready, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
-                        .child("Start loop")
-                        .on_click(cx.listener(|this, _, _, cx| this.start_loop(cx))),
-                ),
-            )
             .into_any_element()
     }
 }
