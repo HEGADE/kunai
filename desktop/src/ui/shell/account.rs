@@ -32,8 +32,8 @@ fn window_line(label: &'static str, percent: f64) -> Div {
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(div().w(px(52.)).text_size(px(11.5)).text_color(t.text3).child(label))
-        .child(bar(percent, 150.))
+        .child(div().w(px(64.)).flex_none().whitespace_nowrap().text_size(px(11.5)).text_color(t.text3).child(label))
+        .child(bar(percent, 140.))
         .child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.text2).child(format!("{}%", percent.round() as i64)))
 }
 
