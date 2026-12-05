@@ -121,6 +121,7 @@ pub(crate) struct Inputs {
     account_name: Entity<TextInput>,
     account_code: Entity<TextInput>,
     provider_code: Entity<TextInput>,
+    provider_key: Entity<TextInput>,
     channel_token: Entity<TextInput>,
     app_id: Entity<TextInput>,
     app_key: Entity<TextInput>,
@@ -169,6 +170,7 @@ impl SettingsView {
             account_name: field(cx, "Work"),
             account_code: cx.new(|cx| TextInput::new("paste it here", cx).mono()),
             provider_code: cx.new(|cx| TextInput::new("paste it here", cx).mono()),
+            provider_key: cx.new(|cx| TextInput::new("Paste your API key", cx).secret()),
             channel_token: cx.new(|cx| TextInput::new("Bot token", cx).secret()),
             app_id: cx.new(|cx| TextInput::new("4426586", cx).digits()),
             app_key: cx.new(|cx| TextInput::new("-----BEGIN RSA PRIVATE KEY-----", cx).mono()),
@@ -185,6 +187,7 @@ impl SettingsView {
         Self::on_enter(&inputs.account_name, cx, |this, cx| this.begin_account_link(cx));
         Self::on_enter(&inputs.account_code, cx, |this, cx| this.finish_account_login(cx));
         Self::on_enter(&inputs.provider_code, cx, |this, cx| this.finish_provider_login(cx));
+        Self::on_enter(&inputs.provider_key, cx, |this, cx| this.save_keyed_provider(cx));
         Self::on_enter(&inputs.channel_token, cx, |this, cx| this.connect_channel(cx));
         Self::on_enter(&inputs.pin, cx, |this, cx| this.save_pin(cx));
         Self::on_enter(&inputs.soft_c, cx, |this, cx| this.commit_limits(cx));
@@ -197,6 +200,7 @@ impl SettingsView {
             &inputs.account_name,
             &inputs.account_code,
             &inputs.provider_code,
+            &inputs.provider_key,
             &inputs.channel_token,
             &inputs.app_id,
             &inputs.app_key,
