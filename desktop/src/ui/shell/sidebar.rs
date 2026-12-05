@@ -261,7 +261,8 @@ impl Shell {
         } else {
             None
         };
-        div()
+        // A hairline above sets it apart from the list it sits under.
+        let card = div()
             .id("account")
             .flex_none()
             .mt(px(6.))
@@ -314,8 +315,8 @@ impl Shell {
                     .text_ellipsis()
                     .child(s)
             }))
-            .on_click(open)
-            .into_any_element()
+            .on_click(open);
+        div().flex_none().mt(px(4.)).pt(px(4.)).border_t_1().border_color(t.line).child(card).into_any_element()
     }
 
     fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
