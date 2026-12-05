@@ -497,7 +497,10 @@ impl Shell {
         if !open.chat.ready {
             return;
         }
-        let conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        // Pictures, checkpoints and uploads go to the session's own server.
+        let server = self.client.as_ref().map(|c| c.base().to_string());
+        conv.server = server.clone();
         if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
             debug_dump(&conv, open.status);
         }
@@ -509,11 +512,13 @@ impl Shell {
             mode: open.chat.mode.clone(),
             placeholder: "",
         };
-        self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
         self.composer.update(cx, |c, cx| {
             c.set_state(running, model_label, effort, cx);
             c.set_choices(choices, cx);
+            c.set_server(server, cx);
+            c.set_conversation_state(&conv, cx);
         });
+        self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
     }
 
     /// The model menu's entries, labelled with the versions the server reports.
@@ -578,9 +583,47 @@ impl Shell {
             }
             ComposerEvent::SetMode(m) => self.send(Command::set_mode(m.clone())),
             ComposerEvent::SetEffort(e) => self.set_effort(e.clone(), cx),
-            ComposerEvent::Attach => toast::info(cx, "Attaching files is not built yet", None),
+            ComposerEvent::SendWith { text, attachments } => {
+                self.send(Command::prompt_with(text.trim(), attachments.clone()))
+            }
+            ComposerEvent::StopLoop => self.send(Command::stop_loop()),
+            ComposerEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
         }
         cx.notify();
+    }
+
+    /// Pages in the turns just older than what is loaded, as the web's
+    /// loadOlder does on reaching the top.
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        let (Some(client), Some(open)) = (self.client.clone(), self.open.as_mut()) else { return };
+        if open.chat.loading_older || open.chat.hist_before <= 0 {
+            return;
+        }
+        open.chat.loading_older = true;
+        let (id, before) = (open.id.clone(), open.chat.hist_before);
+        self.push_conversation(cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn({
+                let id = id.clone();
+                async move { client.older_turns(&id, before) }
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(open) = this.open.as_mut().filter(|o| o.id == id) else { return };
+                match res {
+                    Ok(page) => {
+                        open.chat.prepend_older(page.events, page.older);
+                    }
+                    Err(e) => {
+                        open.chat.loading_older = false;
+                        toast::error(cx, "Could not load earlier messages", Some(format!("{e:#}")));
+                    }
+                }
+                this.push_conversation(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn on_conversation(&mut self, ev: &ConversationEvent, cx: &mut Context<Self>) {
@@ -595,8 +638,16 @@ impl Shell {
                     self.composer.update(cx, |c, cx| c.set_text(&text, cx));
                 }
             }
-            // No file viewer yet: say what was asked for rather than nothing.
-            ConversationEvent::OpenFile(path) => toast::info(cx, "Opening files is not built yet", Some(path.to_string())),
+            ConversationEvent::Answers { id, answers } => {
+                self.send(Command::answer(id.as_ref(), answers.clone()));
+                if let Some(open) = self.open.as_mut() {
+                    open.chat.resolve_pending(id);
+                }
+                self.push_conversation(cx);
+            }
+            ConversationEvent::LoadOlder => self.load_older(cx),
+            ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
+            ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
             // The card goes at once; the server's permission_resolved confirms it,
             // and a hello on reconnect would bring it back if the answer was lost.
             ConversationEvent::Answer { id, allow, always } => {
@@ -692,8 +743,9 @@ impl Shell {
             ComposerEvent::SetModel(m) => return self.home_pick(|h| h.model = m.clone(), cx),
             ComposerEvent::SetEffort(e) => return self.home_pick(|h| h.effort = e.clone(), cx),
             ComposerEvent::SetMode(m) => return self.home_pick(|h| h.mode = m.clone(), cx),
-            ComposerEvent::Attach => return toast::info(cx, "Attaching files is not built yet", None),
-            ComposerEvent::Stop => return,
+            ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
+            // The new-session box has no files (no server set) and no loop.
+            ComposerEvent::SendWith { .. } | ComposerEvent::StopLoop | ComposerEvent::Stop => return,
         };
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -1099,6 +1151,7 @@ fn debug_dump(conv: &Conversation, status: ConnStatus) {
                     }
                 }
                 Block::Diff(d) => out.push_str(&format!("    diff: {} +{} -{}\n", d.path, d.added, d.removed)),
+                Block::Thinking(t) => out.push_str(&format!("    thinking: {:?}\n", t.chars().take(80).collect::<String>())),
             }
         }
     }

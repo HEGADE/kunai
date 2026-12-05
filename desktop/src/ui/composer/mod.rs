@@ -5,15 +5,19 @@
 // turn runs and the field is empty, and Send whenever there is text (a prompt
 // sent mid-turn is queued by the server).
 
+mod extras;
 mod field;
 
+use crate::api::wire::Attachment;
 use crate::assets::icon;
+use crate::model::{Conversation, LoopRun};
 use crate::theme;
+use extras::Staged;
 use field::{Field, FieldElement};
 use gpui::{
     App, BoxShadow, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollEvent, SharedString, UTF16Selection, Window, actions, anchored, deferred, div, font, hsla, point,
+    Render, ExternalPaths, ScrollEvent, SharedString, UTF16Selection, Window, actions, anchored, deferred, div, font, hsla, point,
     prelude::*, px, rgb, rgba, svg, Anchor,
 };
 use std::cell::OnceCell;
@@ -23,14 +27,20 @@ use std::sync::Once;
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {
     Send(String),
+    /// A prompt with the files staged beside it (already uploaded).
+    SendWith { text: String, attachments: Vec<Attachment> },
     Stop,
-    Attach,
     /// A model family from the model menu ("opus").
     SetModel(String),
     /// A reasoning effort from the model menu ("high").
     SetEffort(String),
     /// A permission mode from the settings menu ("acceptEdits").
     SetMode(String),
+    /// The loop bar's Stop.
+    StopLoop,
+    /// Something to tell the person: a file that could not be attached, and
+    /// the server's sentence saying why.
+    Error(String, Option<String>),
 }
 
 /// What the two menus offer and which entries are current. The app fills it
@@ -76,6 +86,7 @@ const YOLO: &str = "bypassPermissions";
 enum Menu {
     Model,
     Mode,
+    Context,
 }
 
 actions!(
@@ -186,6 +197,18 @@ pub struct Composer {
     effort_label: Option<String>,
     field: Field,
     focus: OnceCell<FocusHandle>,
+    /// A single line of text and nothing else (an answer typed into a
+    /// question); Enter emits Send.
+    bare: Option<&'static str>,
+    /// The server uploads go to. None hides attaching (a new session starts
+    /// without files, as on the web).
+    server: Option<String>,
+    /// The session the box belongs to; staged files are dropped on a switch.
+    session: Option<crate::model::Id>,
+    staged: Vec<Staged>,
+    /// Context window in use and its size, for the meter.
+    context: (i64, i64),
+    loop_run: Option<LoopRun>,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -201,7 +224,36 @@ impl Composer {
             effort_label: None,
             field: Field::default(),
             focus: OnceCell::new(),
+            bare: None,
+            server: None,
+            session: None,
+            staged: Vec::new(),
+            context: (0, 0),
+            loop_run: None,
         }
+    }
+
+    /// A one-line answer box: just the text, Enter to submit.
+    pub fn bare(placeholder: &'static str) -> Self {
+        Self { bare: Some(placeholder), ..Self::new() }
+    }
+
+    /// Where files are uploaded; set once the app knows its server.
+    pub fn set_server(&mut self, server: Option<String>, cx: &mut Context<Self>) {
+        self.server = server;
+        cx.notify();
+    }
+
+    /// What the box shows from the open session: the context meter and the
+    /// loop bar. Files staged for another session are dropped.
+    pub fn set_conversation_state(&mut self, c: &Conversation, cx: &mut Context<Self>) {
+        if self.session != c.id {
+            self.session = c.id.clone();
+            self.staged.clear();
+        }
+        self.context = (c.context_tokens, c.context_window);
+        self.loop_run = c.loop_run.clone();
+        cx.notify();
     }
 
     pub fn set_choices(&mut self, choices: Choices, cx: &mut Context<Self>) {
@@ -217,7 +269,7 @@ impl Composer {
     }
 
     /// A menu that opens upward from its button, as the box sits at the bottom.
-    fn render_menu(&self, which: Menu, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_menu(&self, which: Menu, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme::calm();
         let heading = |label: &'static str| {
             div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(label)
@@ -288,6 +340,7 @@ impl Composer {
                     list = list.child(row(format!("p-{id}"), label.into(), hint, on, ComposerEvent::SetMode(id.into()), id == YOLO));
                 }
             }
+            Menu::Context => return self.render_context_menu(cx).into_any_element(),
         }
         let anchor = if which == Menu::Model { Anchor::BottomRight } else { Anchor::BottomLeft };
         let corner = div().absolute().top_0();
@@ -296,6 +349,7 @@ impl Composer {
             deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(div().mb(px(6.)).child(list)))
                 .priority(2),
         )
+        .into_any_element()
     }
 
     pub fn set_state(&mut self, running: bool, model_label: String, effort_label: Option<String>, cx: &mut Context<Self>) {
@@ -466,7 +520,30 @@ impl Composer {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        // A screenshot on the clipboard is attached, as the web does; text
+        // pastes as text.
+        if self.server.is_some() && self.bare.is_none() {
+            let images: Vec<gpui::Image> = item
+                .entries()
+                .iter()
+                .filter_map(|e| if let gpui::ClipboardEntry::Image(img) = e { Some(img.clone()) } else { None })
+                .collect();
+            let paths: Vec<std::path::PathBuf> = item
+                .entries()
+                .iter()
+                .filter_map(|e| if let gpui::ClipboardEntry::ExternalPaths(p) = e { Some(p.paths().to_vec()) } else { None })
+                .flatten()
+                .collect();
+            if !images.is_empty() || !paths.is_empty() {
+                for img in images {
+                    self.attach_image(img, cx);
+                }
+                self.attach_paths(paths, cx);
+                return;
+            }
+        }
+        if let Some(text) = item.text() {
             self.insert(&text.replace("\r\n", "\n"), window, cx);
         }
     }
@@ -498,12 +575,28 @@ impl Composer {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.field.content.trim().to_string();
-        if text.is_empty() {
+        // A bare line is a field in somebody else's form: Enter submits that
+        // form, and what was typed stays until the form takes it.
+        if self.bare.is_some() {
+            cx.emit(ComposerEvent::Send(text));
+            return;
+        }
+        // A file still uploading would be left behind; Send waits for it.
+        if self.staged.iter().any(|s| s.attachment.is_none()) {
+            return;
+        }
+        let attachments: Vec<Attachment> = self.staged.iter().filter_map(|s| s.attachment.clone()).collect();
+        if text.is_empty() && attachments.is_empty() {
             return;
         }
         self.field = Field::default();
+        self.staged.clear();
         self.changed(window, cx);
-        cx.emit(ComposerEvent::Send(text));
+        if attachments.is_empty() {
+            cx.emit(ComposerEvent::Send(text));
+        } else {
+            cx.emit(ComposerEvent::SendWith { text, attachments });
+        }
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -651,32 +744,86 @@ fn icon_button(id: &'static str, name: &'static str, size: f32) -> gpui::Statefu
         .child(svg().path(icon(name)).size(px(size)).text_color(t.text2))
 }
 
+impl Composer {
+    /// The keys and pointer handlers of the text field, shared by the full box
+    /// and the bare one.
+    fn field_area(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let focus = self.focus_handle(cx);
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&focus)
+            .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::home))
+            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::submit))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .font_family(theme::SANS)
+    }
+
+    fn field_element(&self, placeholder: &'static str, size: f32, line: f32, cx: &mut Context<Self>) -> FieldElement {
+        let t = theme::calm();
+        let mut text_font = font(theme::SANS);
+        text_font.weight = FontWeight::NORMAL;
+        FieldElement {
+            composer: cx.entity(),
+            font: text_font,
+            font_size: px(size),
+            line_height: px(line),
+            color: t.text.into(),
+            placeholder: SharedString::new_static(placeholder),
+            placeholder_color: rgb(PLACEHOLDER).into(),
+            cursor_color: t.text.into(),
+            selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
+        }
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         bind_keys(cx);
         let t = theme::calm();
-        let has_text = !self.field.content.trim().is_empty();
+        if let Some(placeholder) = self.bare {
+            let field = self.field_element(placeholder, 14., 21., cx);
+            return self.field_area(cx).w_full().text_size(px(14.)).line_height(px(21.)).py(px(3.)).child(field).into_any_element();
+        }
+        let uploading = self.staged.iter().any(|s| s.attachment.is_none());
+        let has_text = !self.field.content.trim().is_empty() || !self.staged.is_empty();
         let stop = self.running && !has_text;
-        let send_enabled = stop || has_text;
+        let send_enabled = stop || (has_text && !uploading);
         let has_model = !self.model_label.is_empty();
 
-        let mut text_font = font(theme::SANS);
-        text_font.weight = FontWeight::NORMAL;
-        let field = FieldElement {
-            composer: cx.entity(),
-            font: text_font,
-            font_size: px(FIELD_SIZE),
-            line_height: px(FIELD_LINE),
-            color: t.text.into(),
-            placeholder: SharedString::new_static(if self.choices.placeholder.is_empty() {
-                "Reply to kunai\u{2026}"
-            } else {
-                self.choices.placeholder
-            }),
-            placeholder_color: rgb(PLACEHOLDER).into(),
-            cursor_color: t.text.into(),
-            selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
-        };
+        let field = self.field_element(
+            if self.choices.placeholder.is_empty() { "Reply to kunai\u{2026}" } else { self.choices.placeholder },
+            FIELD_SIZE,
+            FIELD_LINE,
+            cx,
+        );
 
         let model = div()
             .id("model")
@@ -773,72 +920,62 @@ impl Render for Composer {
             },
         ];
 
-        let focus = self.focus_handle(cx);
-        div().w_full().flex().justify_center().px(px(28.)).pt(px(6.)).pb(px(18.)).child(
-            div()
-                .w_full()
-                .max_w(px(760.))
-                .bg(t.box_bg)
-                .border_1()
-                .border_color(if yolo { t.ask } else { rgb(BOX_LINE) })
-                .rounded(px(22.))
-                .shadow(shadow)
-                .child(
-                    div()
-                        .key_context(CONTEXT)
-                        .track_focus(&focus)
-                        .cursor(CursorStyle::IBeam)
-                        .on_action(cx.listener(Self::backspace))
-                        .on_action(cx.listener(Self::delete))
-                        .on_action(cx.listener(Self::delete_word_left))
-                        .on_action(cx.listener(Self::left))
-                        .on_action(cx.listener(Self::right))
-                        .on_action(cx.listener(Self::up))
-                        .on_action(cx.listener(Self::down))
-                        .on_action(cx.listener(Self::word_left))
-                        .on_action(cx.listener(Self::word_right))
-                        .on_action(cx.listener(Self::select_left))
-                        .on_action(cx.listener(Self::select_right))
-                        .on_action(cx.listener(Self::select_up))
-                        .on_action(cx.listener(Self::select_down))
-                        .on_action(cx.listener(Self::select_word_left))
-                        .on_action(cx.listener(Self::select_word_right))
-                        .on_action(cx.listener(Self::select_all))
-                        .on_action(cx.listener(Self::home))
-                        .on_action(cx.listener(Self::end))
-                        .on_action(cx.listener(Self::select_home))
-                        .on_action(cx.listener(Self::select_end))
-                        .on_action(cx.listener(Self::paste))
-                        .on_action(cx.listener(Self::cut))
-                        .on_action(cx.listener(Self::copy))
-                        .on_action(cx.listener(Self::newline))
-                        .on_action(cx.listener(Self::submit))
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                        .on_mouse_move(cx.listener(Self::on_mouse_move))
-                        .on_scroll(cx.listener(Self::on_scroll))
-                        .pt(px(18.))
-                        .px(px(20.))
-                        .pb(px(6.))
-                        .min_h(px(66.))
-                        .font_family(theme::SANS)
-                        .text_size(px(FIELD_SIZE))
-                        .line_height(px(FIELD_LINE))
-                        .child(field),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .pt(px(6.))
-                        .px(px(10.))
-                        .pb(px(10.))
-                        .child(icon_button("attach", "plus", 18.).on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Attach))))
-                        .child(settings)
-                        .child(div().ml_auto().flex().items_center().gap(px(6.)).when(has_model, |d| d.child(model)).child(action)),
-                ),
-        )
+        let attach = self.server.is_some();
+        let chips = (!self.staged.is_empty()).then(|| self.render_chips(cx));
+        let context = (self.session.is_some() && self.context.1 > 0).then(|| self.render_context(cx));
+        let loop_bar = self.loop_run.clone().map(|l| self.render_loop_bar(&l, cx));
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(28.))
+            .pt(px(6.))
+            .pb(px(18.))
+            .children(loop_bar)
+            .child(
+                div()
+                    .id("composer-box")
+                    .w_full()
+                    .max_w(px(760.))
+                    .bg(t.box_bg)
+                    .border_1()
+                    .border_color(if yolo { t.ask } else { rgb(BOX_LINE) })
+                    .rounded(px(22.))
+                    .shadow(shadow)
+                    // Files dropped on the box are attached.
+                    .when(attach, |d| {
+                        d.drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(theme::calm().accent)).on_drop(
+                            cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths().to_vec(), cx)),
+                        )
+                    })
+                    .children(chips)
+                    .child(self.field_area(cx).pt(px(18.)).px(px(20.)).pb(px(6.)).min_h(px(66.)).text_size(px(FIELD_SIZE)).line_height(px(FIELD_LINE)).child(field))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .pt(px(6.))
+                            .px(px(10.))
+                            .pb(px(10.))
+                            .when(attach, |d| {
+                                d.child(icon_button("attach", "plus", 18.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
+                            })
+                            .child(settings)
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .children(context)
+                                    .when(has_model, |d| d.child(model))
+                                    .child(action),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 }
