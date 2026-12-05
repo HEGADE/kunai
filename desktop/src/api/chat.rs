@@ -700,6 +700,7 @@ impl ChatState {
                     + if e.info.running { e.received.elapsed().as_millis() as u64 } else { 0 },
                 running: e.info.running,
                 tool_use_id: e.info.tool_use_id.as_str().into(),
+                command: e.info.kind.is_empty(),
             })
             .collect();
 

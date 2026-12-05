@@ -123,6 +123,9 @@ pub struct AgentInfo {
     pub tool_use_id: String,
     pub title: String,
     pub activity: String,
+    /// The subagent's type ("general-purpose"); empty for a background shell
+    /// command, which the CLI reports through the same task frames.
+    pub kind: String,
     pub background: bool,
     pub elapsed_ms: i64,
     pub running: bool,

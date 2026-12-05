@@ -388,11 +388,22 @@ pub fn agents_card(
     t: &Theme,
     open: impl Fn(crate::model::Id) -> Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>,
 ) -> AnyElement {
+    // Agents and background commands are counted apart: the CLI reports both
+    // as tasks, and "3 agents working" for one agent and two shell commands
+    // overstated what was going on.
     let running = agents.iter().filter(|a| a.running).count();
-    let title = match running {
-        0 => format!("{} agent{} finished", agents.len(), if agents.len() == 1 { "" } else { "s" }),
-        1 => "1 agent working".to_string(),
-        n => format!("{n} agents working"),
+    let count = |cmd: bool, live: bool| agents.iter().filter(|a| a.command == cmd && (!live || a.running)).count();
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+    let (na, nc) = if running > 0 { (count(false, true), count(true, true)) } else { (count(false, false), count(true, false)) };
+    let what = match (na, nc) {
+        (a, 0) => plural(a, "agent", "agents"),
+        (0, c) => plural(c, "command", "commands"),
+        (a, c) => format!("{} \u{b7} {}", plural(a, "agent", "agents"), plural(c, "command", "commands")),
+    };
+    let title = if running > 0 {
+        if na > 0 && nc == 0 { format!("{what} working") } else { format!("{what} running") }
+    } else {
+        format!("{what} finished")
     };
     div()
         .border_1()
@@ -430,7 +441,7 @@ pub fn agents_card(
                 .py(px(9.))
                 .rounded(px(10.))
                 .bg(rgb(AGENT_ROW))
-                .child(ic("robot", 16., t.accent))
+                .child(ic(if a.command { "terminal-window" } else { "robot" }, 16., t.accent))
                 .child(
                     div()
                         .flex_1()
@@ -438,12 +449,18 @@ pub fn agents_card(
                         .flex()
                         .flex_col()
                         .child(
+                            // One line, whatever the title is: a command handed in
+                            // as its own title ran to six lines and took the card over.
                             div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(13.5))
                                 .line_height(px(17.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.text)
-                                .child(SharedString::from(a.title.clone())),
+                                .when(a.command, |d| d.font_family(theme::MONO).text_size(px(12.5)))
+                                .child(SharedString::from(a.title.lines().next().unwrap_or("").trim().to_string())),
                         )
                         .child(
                             div()
@@ -454,7 +471,7 @@ pub fn agents_card(
                                 .text_size(px(12.))
                                 .line_height(px(24.))
                                 .text_color(t.text3)
-                                .child(SharedString::from(a.activity.clone())),
+                                .child(SharedString::from(a.activity.lines().next().unwrap_or("").trim().to_string())),
                         ),
                 )
                 .child(div().flex_none().text_size(px(12.5)).text_color(t.text3).child(clock(ms)))

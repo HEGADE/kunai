@@ -294,6 +294,9 @@ pub struct AgentRun {
     pub running: bool,
     /// The Agent call that started it, which is what its trace is filed under.
     pub tool_use_id: Id,
+    /// A background shell command rather than a subagent: the CLI reports
+    /// both as tasks, and calling a command an agent overstated the work.
+    pub command: bool,
 }
 
 /// What a subagent did (the web's AgentTrace): its tool calls and what it
@@ -423,8 +426,8 @@ pub fn fixture() -> Conversation {
         }],
         live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4 }),
         agents: vec![
-            AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true, tool_use_id: "t-a1".into() },
-            AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: true, tool_use_id: "t-a2".into() },
+            AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true, tool_use_id: "t-a1".into(), command: false },
+            AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: true, tool_use_id: "t-a2".into(), command: false },
         ],
         queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into() }],
         ..Default::default()
