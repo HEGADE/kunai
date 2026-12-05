@@ -386,7 +386,15 @@ pub(super) fn fetch_fleet(hub: &Api, base: &str, known: Vec<(MachineInfo, Api)>)
             let online = stats.is_ok();
             let stats = stats.ok();
             if info.label.is_empty() {
-                info.label = stats.as_ref().map(|s| s.hostname.clone()).filter(|h| !h.is_empty()).unwrap_or_else(|| "This machine".into());
+                info.label = stats.as_ref().map(|s| s.hostname.clone()).unwrap_or_default();
+            }
+            // A host name, not a domain: "MacBook-Pro.local" is "MacBook-Pro",
+            // the way the sidebar names it. An address stays whole.
+            if info.label.parse::<std::net::IpAddr>().is_err() {
+                info.label = info.label.split('.').next().unwrap_or("").trim().to_string();
+            }
+            if info.label.is_empty() {
+                info.label = "This machine".into();
             }
             Machine { info, api, online, stats }
         })

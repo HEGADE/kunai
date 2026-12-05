@@ -229,6 +229,10 @@ pub fn button(
                 Weight::Ghost | Weight::Danger => s.bg(theme::calm().sunk),
             })
             .on_click(on_click);
+    } else if weight == Weight::Solid {
+        // A main action that cannot be pressed yet is a quiet key, not the
+        // accent faded: a washed-out clay reads as a blur.
+        b = b.bg(t.sunk).text_color(t.text3);
     } else {
         b = b.opacity(0.45);
     }
