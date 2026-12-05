@@ -12,6 +12,7 @@
 //                  the window's size; the virtual display scripts/shot.sh uses)
 //   move:X,Y       the pointer moves there (hover)
 //   wait:MS        pause
+//   drag:X1,Y1,X2,Y2  press, move with the button held, release
 //   wheel:X,Y,DY   the wheel turned there (positive DY scrolls up)
 //   drop:X,Y,PATH  a file dragged in and dropped there
 //   clip:PATH      a PNG put on the clipboard as an image
@@ -65,6 +66,34 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
             .arg(&disp)
             .args(["-frames:v", "1", path])
             .status();
+        return;
+    }
+    // drag:X1,Y1,X2,Y2 -- press at the first point, move with the button held,
+    // release at the second (selecting text).
+    if let Some(rest) = step.strip_prefix("drag:") {
+        let v: Vec<f32> = rest.split(',').filter_map(|s| s.parse().ok()).collect();
+        let [x1, y1, x2, y2] = v[..] else { return };
+        let (from, to) = (point(px(x1), px(y1)), point(px(x2), px(y2)));
+        let _ = cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: from, ..Default::default() }), cx);
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                click_count: 1,
+                modifiers: Modifiers::default(),
+                first_mouse: false,
+            };
+            w.dispatch_event(PlatformInput::MouseDown(down), cx);
+            for n in 1..=8 {
+                let f = n as f32 / 8.;
+                let position = point(px(x1 + (x2 - x1) * f), px(y1 + (y2 - y1) * f));
+                let mv = MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), ..Default::default() };
+                w.dispatch_event(PlatformInput::MouseMove(mv), cx);
+            }
+            let up = MouseUpEvent { button: MouseButton::Left, position: to, click_count: 1, modifiers: Modifiers::default() };
+            w.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+        cx.background_executor().timer(Duration::from_millis(150)).await;
         return;
     }
     // wheel:X,Y,DY -- the wheel turned over that point; positive DY scrolls up.
