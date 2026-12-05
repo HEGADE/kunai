@@ -1493,7 +1493,7 @@ impl ConversationView {
                 let n = lines.len();
                 let body = uniform_list("sheet-lines", n, move |range, _window, _cx| {
                     let t = theme::calm();
-                    range.map(|i| tools::diff_lines(&lines[i..i + 1], 1, &t)).collect::<Vec<_>>()
+                    range.map(|i| tools::diff_rows(&lines[i..i + 1], 1, &t)).collect::<Vec<_>>()
                 })
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .flex_1()

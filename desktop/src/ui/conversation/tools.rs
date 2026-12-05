@@ -39,8 +39,13 @@ pub fn mono_box(sel: &SelHandle, key: (usize, usize), label: Option<&str>, text:
 
 /// Diff lines in the card's style; `max` caps how many are drawn.
 pub fn diff_lines(lines: &[DiffLine], max: usize, t: &Theme) -> AnyElement {
+    diff_rows(lines, max, t).py(px(6.)).into_any_element()
+}
+
+/// The rows alone, with no padding around them: a virtual list draws one per
+/// item, and padding there would open a gap between every pair of lines.
+pub fn diff_rows(lines: &[DiffLine], max: usize, t: &Theme) -> gpui::Div {
     div()
-        .py(px(6.))
         .font_family(theme::MONO)
         .text_size(px(12.5))
         .line_height(px(21.))
@@ -68,7 +73,6 @@ pub fn diff_lines(lines: &[DiffLine], max: usize, t: &Theme) -> AnyElement {
                 .child(div().flex_none().w(px(14.)).child(mark))
                 .child(div().flex_1().whitespace_nowrap().child(SharedString::from(l.text.replace('\t', "    "))))
         }))
-        .into_any_element()
 }
 
 fn path_line(path: &str, t: &Theme) -> AnyElement {
