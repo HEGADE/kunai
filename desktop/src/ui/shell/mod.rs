@@ -821,8 +821,9 @@ impl Shell {
                     let v = cx.new(|cx| ReviewsView::new(client, cx));
                     self._subscriptions.push(cx.subscribe(&v, |this, _, ev: &ReviewsEvent, cx| match ev {
                         ReviewsEvent::OpenSession(id) => {
+                            // Live by contract (see ReviewsEvent): attach.
                             let id = id.clone();
-                            this.open_any(&id, cx);
+                            this.open_session(&id, cx);
                         }
                     }));
                     self.reviews_view = Some(v);
