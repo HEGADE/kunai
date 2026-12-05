@@ -1,8 +1,8 @@
 // Renders a crate::model::Conversation in the Calm design: the user's bubble,
 // markdown replies in Newsreader, folded tool steps that open to what each call
 // asked and what came back, diff cards that open to the whole change, the live
-// activity line, running agents as a card in the chat, queued messages as
-// dashed bubbles, the turn's footer, and the boundaries between turns.
+// activity line, queued messages as dashed bubbles, running agents as a pill
+// under the log (agentpill.rs), the turn's footer, and the boundaries between turns.
 //
 // The log is a GPUI `list`: rows are measured lazily and only the visible ones
 // (plus overdraw) are rendered, so a long session costs what one screen costs.
@@ -11,6 +11,7 @@
 
 pub mod markdown;
 mod media;
+mod agentpill;
 mod parts;
 mod question;
 pub mod select;
@@ -38,7 +39,7 @@ use markdown::{MdBlock, MdCx};
 use media::Pics;
 use parts::{GUTTER, ic};
 use select::{SelHandle, Selection};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -138,6 +139,11 @@ pub struct ConversationView {
     /// they ease into place. Rows already there when it opened, and older
     /// turns paged in above, never animate (nothing arrived; it was loaded).
     born: HashMap<u64, Instant>,
+    /// The pointer is over the agents pill, which spreads it.
+    agents_spread: bool,
+    /// The width of the agents pill's row as last laid out: the room it may
+    /// spread into, read a frame late since the pill is built before layout.
+    pill_room: Rc<Cell<f32>>,
 }
 
 impl EventEmitter<ConversationEvent> for ConversationView {}
@@ -171,6 +177,8 @@ impl ConversationView {
             copied: None,
             question: None,
             born: HashMap::new(),
+            agents_spread: false,
+            pill_room: Rc::new(Cell::new(704.)),
         };
         this.refresh_markdown();
         this
@@ -462,12 +470,6 @@ impl ConversationView {
                 }
                 None => div().into_any_element(),
             },
-            RowKind::Agents => div()
-                .pl(px(GUTTER))
-                .child(parts::agents_card(&self.conversation.agents, self.running_extra_ms(), &t, |id| {
-                    Box::new(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| cx.emit(ConversationEvent::OpenAgent(id.clone()))))
-                }))
-                .into_any_element(),
             RowKind::Queued(qi) => match self.conversation.queued.get(qi) {
                 Some(q) => self.render_queued(qi, q.clone(), &t, cx),
                 None => div().into_any_element(),
@@ -576,6 +578,9 @@ impl Render for ConversationView {
         // The pill appears once the reader has scrolled away from the newest.
         let away = self.list.is_scrolled_to_end() == Some(false);
         let sheet = self.render_sheet(window, cx);
+        let agents = self.render_agents(window, cx);
+        // "Latest" floats over the log, so it rises above the agents pill.
+        let latest_at = if agents.is_some() { 14. + 8. + agentpill::ROW } else { 14. };
         div()
             .relative()
             .flex_1()
@@ -593,9 +598,10 @@ impl Render for ConversationView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx))).flex_1().w_full())
+            .children(agents)
             .when(away, |d| {
                 d.child(
-                    div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(
+                    div().absolute().bottom(px(latest_at)).left_0().right_0().flex().justify_center().child(
                         div()
                             .id("to-latest")
                             .flex()

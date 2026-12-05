@@ -18,7 +18,6 @@ pub(super) enum RowKind {
     Thinking,
     /// `avatar` when the running turn has no reply blocks yet.
     Live { avatar: bool },
-    Agents,
     Queued(usize),
     /// The oldest ask waiting for you; the rest are counted on its card.
     Permission,
@@ -47,7 +46,6 @@ pub(super) fn row_identity(c: &Conversation, kind: RowKind) -> Option<u64> {
         RowKind::Footer(i) => hash_of(|h| (4u8, turn_key(i)).hash(h)),
         RowKind::Thinking => hash_of(|h| 5u8.hash(h)),
         RowKind::Live { .. } => hash_of(|h| 6u8.hash(h)),
-        RowKind::Agents => hash_of(|h| 7u8.hash(h)),
         RowKind::Queued(i) => hash_of(|h| (8u8, c.queued.get(i).map(|q| q.id.clone())).hash(h)),
         RowKind::Permission => hash_of(|h| (9u8, c.pending.first().map(|p| p.id.clone())).hash(h)),
     };
@@ -100,7 +98,6 @@ pub(super) fn kind_tag(k: &RowKind) -> u8 {
         RowKind::Thinking => 7,
         RowKind::Live { avatar: true } => 8,
         RowKind::Live { avatar: false } => 9,
-        RowKind::Agents => 10,
         RowKind::Queued(_) => 11,
         RowKind::Permission => 12,
         RowKind::End => 13,
@@ -148,13 +145,6 @@ pub(super) fn build_rows(c: &Conversation) -> Vec<Row> {
     if let Some(live) = &c.live {
         let avatar = c.turns.last().is_none_or(|t| t.blocks.is_empty());
         rows.push(row(RowKind::Live { avatar }, &|h| (&live.label, live.settled, live.done).hash(h)));
-    }
-    if !c.agents.is_empty() {
-        rows.push(row(RowKind::Agents, &|h| {
-            for a in &c.agents {
-                (&a.title, &a.activity, a.running).hash(h);
-            }
-        }));
     }
     for (qi, q) in c.queued.iter().enumerate() {
         rows.push(row(RowKind::Queued(qi), &|h| q.text.hash(h)));

@@ -13,6 +13,9 @@
 //   --text "..."   pre-fill the composer ("\n" for a new line)
 //   --scroll N     scroll up N pixels after the first frame
 //   --stream       stream a new reply in through set_conversation
+//   --agents SPEC  the agents pill: 1, 3, 8 (running), done (3 finished)
+//   --width W      a window W wide instead of 1280
+//   --drive SCRIPT after 3s, drive the window (src/drive.rs): move, shot, ...
 //   --keys "..."   then press keys through the window's real key dispatch:
 //                  space-separated keystrokes ("shift-enter", "ctrl-a"), and
 //                  "t:word" types each character of the word, and
@@ -45,7 +48,13 @@ impl Render for Root {
             .text_color(t.text)
             .font_family(theme::SANS)
             .child(div().w(px(268.)).h_full().p_3().child(div().font_family(theme::SERIF).text_xl().child("kunai")))
-            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.conversation.clone()).child(self.composer.clone()))
+            .child(
+                div().flex_1().min_w_0().h_full().flex().flex_col().child(self.conversation.clone()).child(
+                    // Wrapped as the shell wraps it, so what lines up with the
+                    // composer here lines up in the app.
+                    div().flex_none().px(px(28.)).pt(px(6.)).pb(px(18.)).child(div().w_full().max_w(px(760.)).mx_auto().child(self.composer.clone())),
+                ),
+            )
     }
 }
 
@@ -100,6 +109,36 @@ fn long_fixture() -> Conversation {
     Conversation { turns, ..base }
 }
 
+/// Agents for the pill: `n` running (agents with a command among them), or
+/// "done" for three that have finished.
+fn sample_agents(spec: &str) -> Vec<model::AgentRun> {
+    let titles = [
+        ("Build docked Settings panel", false),
+        ("Explore usage page across machines", false),
+        ("cargo build --release --all-targets", true),
+        ("Every caller of ring.since", false),
+        ("Benchmark the new add", false),
+        ("npm run check", true),
+        ("Find where hello is built", false),
+        ("Read the replay path", false),
+    ];
+    let done = spec == "done";
+    let n = if done { 3 } else { spec.parse::<usize>().unwrap_or(3).clamp(1, titles.len()) };
+    titles[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, (title, command))| model::AgentRun {
+            id: format!("a{i}").into(),
+            title: (*title).into(),
+            activity: if *command { "Compiling kunai-desktop v0.1.0".into() } else { "Grep \"since(\" internal/".into() },
+            elapsed_ms: [3_024_000, 130_000, 41_000, 64_000, 12_000, 8_000, 5_000, 2_000][i],
+            running: !done,
+            tool_use_id: format!("t{i}").into(),
+            command: *command,
+        })
+        .collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |f: &str| args.iter().any(|a| a == f);
@@ -143,8 +182,13 @@ fn main() {
             questions: vec![],
         }];
     }
+    if let Some(spec) = value("--agents") {
+        conv.agents = sample_agents(&spec);
+    }
+    let width = value("--width").and_then(|s| s.parse::<f32>().ok()).unwrap_or(1280.);
+    let drive = value("--drive");
     let open = has("--open");
-    let text = value("--text").map(|s| s.replace("\\n", "\n"));
+    let text =value("--text").map(|s| s.replace("\\n", "\n"));
     let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
     let keys = value("--keys").unwrap_or_default();
     let mode = value("--mode").unwrap_or_else(|| "auto".into());
@@ -164,7 +208,7 @@ fn main() {
             eprintln!("fonts: {e:#}");
         }
         kunai_desktop::ui::composer::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let bounds = Bounds::centered(None, size(px(width), px(820.)), cx);
         let window = cx
             .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |window, cx| {
                 let running = conv.running;
@@ -221,6 +265,7 @@ fn main() {
                     ConversationEvent::EditQueued(id) => println!("edit queued {id}"),
                     ConversationEvent::RemoveQueued(id) => println!("remove queued {id}"),
                     ConversationEvent::Answer { id, allow, always } => println!("answer {id} allow={allow} always={always}"),
+                    ConversationEvent::OpenAgent(id) => println!("open agent {id}"),
                     _ => println!("conversation event"),
                 })
                 .detach();
@@ -243,6 +288,9 @@ fn main() {
                 }
             })
             .detach();
+        }
+        if let Some(script) = drive.clone() {
+            kunai_desktop::drive::drive(window.into(), script, Duration::from_secs(3), cx);
         }
         // Driven after the first frames: scrolling in steps lets the list
         // measure rows as it goes (it only knows the heights it has seen),

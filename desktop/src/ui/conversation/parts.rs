@@ -1,12 +1,12 @@
 // The pieces of a conversation that hold no state: the user's bubble, the
-// avatar, step rows, the file card, the live line, the agents card. Sizes and
+// avatar, step rows, the file card, the live line. Sizes and
 // colours are the mockup's (conv.css, comp-final.css).
 
 use super::markdown::selectable_text;
 use super::select::SelHandle;
 use super::spinner::Spinner;
 use crate::assets::icon;
-use crate::model::{AgentRun, Divider, FileChip, FileDiff, LiveActivity, Step, StepKind, UserMessage};
+use crate::model::{Divider, FileChip, FileDiff, LiveActivity, Step, StepKind, UserMessage};
 use crate::theme::{self, Theme};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, rgb, svg};
 
@@ -15,15 +15,10 @@ pub const DEL_BG: u32 = 0xf8ebe6;
 pub const DEL_T: u32 = 0x8e3420;
 pub const OK_BG: u32 = 0xebf3ea;
 pub const OK_T: u32 = 0x2c6a3c;
-pub const AGENTS_LINE: u32 = 0xe6e2d9;
-pub const AGENT_ROW: u32 = 0xfaf8f4;
-/// An agent row under the pointer: it opens the agent's trace.
-pub const AGENT_ROW_HOVER: u32 = 0xf2efe9;
-pub const ACC_RING: u32 = 0xf1d9cf;
 pub const QUEUED_LINE: u32 = 0xd8d2c5;
 
-/// Width of the avatar column plus its gap: replies, the live line and the
-/// agents card all start here.
+/// Width of the avatar column plus its gap: replies and the live line
+/// start here.
 pub const GUTTER: f32 = 28. + 14.;
 
 pub fn ic(name: &str, size: f32, color: Rgba) -> gpui::Svg {
@@ -380,101 +375,3 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
         .into_any_element()
 }
 
-/// Each row opens that agent's trace through `open`, given the Agent call that
-/// started it.
-pub fn agents_card(
-    agents: &[AgentRun],
-    extra_ms: u64,
-    t: &Theme,
-    open: impl Fn(crate::model::Id) -> Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-) -> AnyElement {
-    // Agents and background commands are counted apart: the CLI reports both
-    // as tasks, and "3 agents working" for one agent and two shell commands
-    // overstated what was going on.
-    let running = agents.iter().filter(|a| a.running).count();
-    let count = |cmd: bool, live: bool| agents.iter().filter(|a| a.command == cmd && (!live || a.running)).count();
-    let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
-    let (na, nc) = if running > 0 { (count(false, true), count(true, true)) } else { (count(false, false), count(true, false)) };
-    let what = match (na, nc) {
-        (a, 0) => plural(a, "agent", "agents"),
-        (0, c) => plural(c, "command", "commands"),
-        (a, c) => format!("{} \u{b7} {}", plural(a, "agent", "agents"), plural(c, "command", "commands")),
-    };
-    let title = if running > 0 {
-        if na > 0 && nc == 0 { format!("{what} working") } else { format!("{what} running") }
-    } else {
-        format!("{what} finished")
-    };
-    div()
-        .border_1()
-        .border_color(rgb(AGENTS_LINE))
-        .rounded(px(16.))
-        .bg(t.box_bg)
-        .p(px(6.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .px(px(10.))
-                .py(px(8.))
-                .text_size(px(13.5))
-                .text_color(t.text3)
-                .when(running > 0, |d| d.child(Spinner::new("agents-spin", rgb(ACC_RING), t.accent)))
-                .when(running == 0, |d| d.child(ic("check-circle", 14., t.ok)))
-                .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title))
-                .child("for this turn"),
-        )
-        .children(agents.iter().map(|a| {
-            let ms = if a.running { a.elapsed_ms + extra_ms } else { a.elapsed_ms };
-            let on_click = open(a.tool_use_id.clone());
-            div()
-                .id(SharedString::from(format!("agent-{}", a.id)))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(AGENT_ROW_HOVER)))
-                .on_click(move |e, w, cx| on_click(e, w, cx))
-                .mt(px(4.))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .px(px(10.))
-                .py(px(9.))
-                .rounded(px(10.))
-                .bg(rgb(AGENT_ROW))
-                .child(ic(if a.command { "terminal-window" } else { "robot" }, 16., t.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            // One line, whatever the title is: a command handed in
-                            // as its own title ran to six lines and took the card over.
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(13.5))
-                                .line_height(px(17.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text)
-                                .when(a.command, |d| d.font_family(theme::MONO).text_size(px(12.5)))
-                                .child(SharedString::from(a.title.lines().next().unwrap_or("").trim().to_string())),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .font_family(theme::MONO)
-                                .text_size(px(12.))
-                                .line_height(px(24.))
-                                .text_color(t.text3)
-                                .child(SharedString::from(a.activity.lines().next().unwrap_or("").trim().to_string())),
-                        ),
-                )
-                .child(div().flex_none().text_size(px(12.5)).text_color(t.text3).child(clock(ms)))
-        }))
-        .into_any_element()
-}

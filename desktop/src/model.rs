@@ -429,7 +429,8 @@ pub fn fixture() -> Conversation {
         live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4 }),
         agents: vec![
             AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true, tool_use_id: "t-a1".into(), command: false },
-            AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: true, tool_use_id: "t-a2".into(), command: false },
+            AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: false, tool_use_id: "t-a2".into(), command: false },
+            AgentRun { id: "a3".into(), title: "go test ./internal/session/ -run TestRing -count 20".into(), activity: "ok  internal/session 4.112s".into(), elapsed_ms: 9_000, running: true, tool_use_id: "t-a3".into(), command: true },
         ],
         queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![] }],
         ..Default::default()

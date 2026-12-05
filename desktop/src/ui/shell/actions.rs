@@ -306,20 +306,7 @@ impl Render for Tip {
             .and_then(|(s, id)| s.upgrade().map(|s| s.read(cx).acts.armed.as_deref() == Some(id.as_str())))
             .unwrap_or(false);
         let title: SharedString = if armed { "Click again to close".into() } else { self.title.clone() };
-        div()
-            .font_family(theme::SANS)
-            .px(px(9.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .bg(t.box_bg)
-            .border_1()
-            .border_color(t.line)
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .child(div().text_size(px(12.5)).text_color(if armed { t.del } else { t.text }).child(title))
-            .children(self.note.clone().map(|n| div().text_size(px(12.)).text_color(t.text3).child(n)))
+        crate::ui::tip::card(title, if armed { t.del } else { t.text }, self.note.clone(), false)
     }
 }
 
