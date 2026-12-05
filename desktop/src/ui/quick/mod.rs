@@ -36,32 +36,50 @@ actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn, Back]);
 
 const CONTEXT: &str = "KunaiQuick";
 
-/// The panel's width. Its height follows what it shows: the list is as tall
-/// as its rows (up to MAX_ROWS, then it scrolls), and an opened session gets
-/// DETAIL_H so its reply has room to be read.
-pub const PANEL_W: f32 = 640.;
-const DETAIL_H: f32 = 500.;
-const MAX_ROWS: usize = 6;
-/// The panel's top edge sits this far above the middle of the window (and the
-/// window opens centred on the screen), so a short list sits just above the
-/// middle where the eye already is, and the search field never moves as the
-/// list grows or shrinks under it.
-const LIFT: f32 = 150.;
-/// The window is the tallest panel plus a transparent margin its shadow falls
-/// into. Everything outside the panel is transparent, and a press there
-/// closes it like a press on the screen beside it.
+/// The panel is a fixed size, the same place whether there is one session or
+/// thirty: it is filled by sections (what is live, what ran recently, what
+/// can be started) rather than stretched around a single row.
+pub const PANEL_W: f32 = 720.;
+pub const PANEL_H: f32 = 470.;
+/// The window is the panel plus a transparent margin its shadow falls into.
 const PAD: f32 = 36.;
 pub const WINDOW_W: f32 = PANEL_W + 2. * PAD;
-pub const WINDOW_H: f32 = 2. * (DETAIL_H - LIFT + PAD);
+pub const WINDOW_H: f32 = PANEL_H + 2. * PAD;
 
-const HEADER_H: f32 = 56.;
-const FOOTER_H: f32 = 38.;
-const ROW_H: f32 = 54.;
-/// Space above the first row, which the selection's spring counts from.
-const LIST_PAD: f32 = 6.;
-/// The footer's band, a step under the canvas so the key hints read as the
-/// panel's floor rather than one more row.
-const FOOTER_BG: u32 = 0xf4f1eb;
+const HEADER_H: f32 = 60.;
+const FOOTER_H: f32 = 52.;
+const ROW_H: f32 = 40.;
+const SECTION_H: f32 = 30.;
+/// Space above the first section, which the selection's spring counts from.
+const LIST_PAD: f32 = 2.;
+/// The list's side inset; the header's mark lines up with the rows' squares.
+const LIST_X: f32 = 8.;
+const ROW_X: f32 = 10.;
+/// The 26px square every row leads with, and the gap after it.
+const SQUARE: f32 = 26.;
+const SQUARE_GAP: f32 = 12.;
+
+/// A past session the panel offers to pick up again in kunai.
+#[derive(Clone, Debug)]
+pub struct QuickRecent {
+    pub id: String,
+    pub title: String,
+    pub project: Option<String>,
+}
+
+/// What the panel can start, besides sessions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QuickAction {
+    NewSession,
+    OpenApp,
+    Reviews,
+    Usage,
+    Settings,
+}
+
+impl QuickAction {
+    pub const ALL: [QuickAction; 5] = [Self::NewSession, Self::OpenApp, Self::Reviews, Self::Usage, Self::Settings];
+}
 
 /// One session as the list shows it.
 #[derive(Clone, Debug)]
@@ -116,6 +134,10 @@ pub enum QuickEvent {
     Stop(String),
     /// Open the session in the main window and close the panel.
     OpenInApp(String),
+    /// Pick a past session up again in kunai.
+    Resume(String),
+    /// Run one of the panel's actions in kunai.
+    Action(QuickAction),
     /// The panel should close, and why (Escape from the list, a press beside
     /// it, the shortcut again), for the log when somebody asks why it went.
     Dismiss(&'static str),
@@ -127,8 +149,31 @@ enum Mode {
     Detail(String),
 }
 
+/// One row of the list, whichever section it is in.
+#[derive(Clone)]
+enum Item {
+    Session(QuickSession),
+    Recent(QuickRecent),
+    Action(QuickAction),
+}
+
+impl Item {
+    fn key(&self) -> String {
+        match self {
+            Item::Session(s) => format!("s:{}", s.id),
+            Item::Recent(r) => format!("r:{}", r.id),
+            Item::Action(a) => format!("a:{a:?}"),
+        }
+    }
+}
+
 pub struct QuickPanel {
     sessions: Vec<QuickSession>,
+    recent: Vec<QuickRecent>,
+    /// Scrolls the list to keep the keyboard's selection in view.
+    scroll: gpui::ScrollHandle,
+    /// The list child each row was drawn as, for scrolling to it.
+    row_child: Vec<usize>,
     focus: Option<QuickFocus>,
     mode: Mode,
     query: Entity<TextInput>,
@@ -181,6 +226,17 @@ fn primary() -> &'static str {
     if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl+" }
 }
 
+/// An action's name, which is also what a search matches.
+fn action_label(a: QuickAction) -> &'static str {
+    match a {
+        QuickAction::NewSession => "New session",
+        QuickAction::OpenApp => "Open kunai",
+        QuickAction::Reviews => "Reviews",
+        QuickAction::Usage => "Usage",
+        QuickAction::Settings => "Settings",
+    }
+}
+
 /// The order the list reads in: what wants you, then what is busy, then the rest.
 fn rank(s: SessionState) -> u8 {
     match s {
@@ -194,7 +250,7 @@ impl QuickPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::ui::shell::input::bind_keys(cx);
         bind_keys(cx);
-        let query = cx.new(|cx| TextInput::new("Search sessions", cx));
+        let query = cx.new(|cx| TextInput::new("Search sessions and actions", cx));
         let reply = cx.new(|cx| TextInput::new("Reply", cx));
         let subs = vec![
             cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| this.on_query(ev, window, cx)),
@@ -203,6 +259,9 @@ impl QuickPanel {
         query.update(cx, |q, cx| q.focus(window, cx));
         Self {
             sessions: Vec::new(),
+            recent: Vec::new(),
+            scroll: gpui::ScrollHandle::new(),
+            row_child: Vec::new(),
             focus: None,
             mode: Mode::List,
             query,
@@ -259,13 +318,35 @@ impl QuickPanel {
 
     pub fn set_sessions(&mut self, mut sessions: Vec<QuickSession>, cx: &mut Context<Self>) {
         sessions.sort_by_key(|s| rank(s.state));
-        // Keep the selection on the same session when the list reorders.
-        let selected = self.visible().get(self.sel).map(|s| s.id.clone());
+        let selected = self.selected_key();
         self.sessions = sessions;
-        let vis = self.visible();
-        self.sel = selected.and_then(|id| vis.iter().position(|s| s.id == id)).unwrap_or(self.sel).min(vis.len().saturating_sub(1));
+        self.keep_selection(selected);
         self.keep_time(cx);
         cx.notify();
+    }
+
+    /// Past sessions to offer, newest first.
+    pub fn set_recent(&mut self, recent: Vec<QuickRecent>, cx: &mut Context<Self>) {
+        let selected = self.selected_key();
+        self.recent = recent;
+        self.keep_selection(selected);
+        cx.notify();
+    }
+
+    fn selected_key(&self) -> Option<String> {
+        self.items().get(self.sel).map(|i| i.key())
+    }
+
+    /// Keeps the selection on the same row when the list reorders. The top
+    /// row stays selected while nobody has moved off it, since it is the one
+    /// that wants attention most (and while the list is filling, the "same
+    /// row" would be an action that happened to be first a moment ago).
+    fn keep_selection(&mut self, key: Option<String>) {
+        if self.sel == 0 {
+            return;
+        }
+        let items = self.items();
+        self.sel = key.and_then(|k| items.iter().position(|i| i.key() == k)).unwrap_or(self.sel).min(items.len().saturating_sub(1));
     }
 
     pub fn set_focus(&mut self, focus: Option<QuickFocus>, cx: &mut Context<Self>) {
@@ -279,17 +360,43 @@ impl QuickPanel {
         self.enter(id.to_string(), window, cx);
     }
 
-    /// The sessions the search keeps, in list order.
-    fn visible(&self) -> Vec<&QuickSession> {
-        let q = self.query_text.to_lowercase();
-        self.sessions
+    /// Every row the search keeps, in list order: live sessions, then recent
+    /// ones, then actions.
+    fn items(&self) -> Vec<Item> {
+        let q = self.query_text.trim().to_lowercase();
+        let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
+        let live = self
+            .sessions
             .iter()
-            .filter(|s| {
-                q.is_empty()
-                    || s.title.to_lowercase().contains(&q)
-                    || s.project.as_deref().is_some_and(|p| p.to_lowercase().contains(&q))
-            })
-            .collect()
+            .filter(|s| hit(&s.title) || s.project.as_deref().is_some_and(hit))
+            .cloned()
+            .map(Item::Session);
+        let recent = self
+            .recent
+            .iter()
+            .filter(|r| hit(&r.title) || r.project.as_deref().is_some_and(hit))
+            .cloned()
+            .map(Item::Recent);
+        let actions = QuickAction::ALL.into_iter().filter(|a| hit(action_label(*a))).map(Item::Action);
+        live.chain(recent).chain(actions).collect()
+    }
+
+    /// Runs the selected row: a session opens here, anything else in kunai.
+    fn activate(&mut self, in_app: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.items().get(self.sel).cloned() {
+            Some(Item::Session(s)) if in_app => cx.emit(QuickEvent::OpenInApp(s.id)),
+            Some(Item::Session(s)) => self.enter(s.id, window, cx),
+            Some(Item::Recent(r)) => cx.emit(QuickEvent::Resume(r.id)),
+            Some(Item::Action(a)) => cx.emit(QuickEvent::Action(a)),
+            None => {}
+        }
+    }
+
+    fn select(&mut self, sel: usize) {
+        self.sel = sel;
+        if let Some(&child) = self.row_child.get(sel) {
+            self.scroll.scroll_to_item(child);
+        }
     }
 
     fn enter(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,21 +420,16 @@ impl QuickPanel {
     }
 
     fn on_query(&mut self, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.visible().len();
+        let n = self.items().len();
         match ev {
             InputEvent::Changed => {
                 self.query_text = self.query.read(cx).text().to_string();
-                self.sel = 0;
+                self.select(0);
             }
-            InputEvent::Up => self.sel = self.sel.saturating_sub(1),
-            InputEvent::Down => self.sel = (self.sel + 1).min(n.saturating_sub(1)),
+            InputEvent::Up => self.select(self.sel.saturating_sub(1)),
+            InputEvent::Down => self.select((self.sel + 1).min(n.saturating_sub(1))),
             InputEvent::Cancel => return self.escape(window, cx),
-            InputEvent::Submit => {
-                if let Some(id) = self.visible().get(self.sel).map(|s| s.id.clone()) {
-                    self.enter(id, window, cx);
-                }
-                return;
-            }
+            InputEvent::Submit => return self.activate(false, window, cx),
         }
         cx.notify();
     }
@@ -358,12 +460,6 @@ impl QuickPanel {
         }
     }
 
-    fn selected_id(&self) -> Option<String> {
-        match &self.mode {
-            Mode::Detail(id) => Some(id.clone()),
-            Mode::List => self.visible().get(self.sel).map(|s| s.id.clone()),
-        }
-    }
 
     fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
         let (Mode::Detail(id), Some(ask)) = (&self.mode, self.focus.as_ref().and_then(|f| f.ask.clone())) else { return };

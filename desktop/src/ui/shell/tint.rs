@@ -11,7 +11,7 @@ use crate::ui::conversation::spinner::Spinner;
 use gpui::{AnyElement, IntoElement, Rgba, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy)]
-pub(super) enum Tint {
+pub(crate) enum Tint {
     /// The main action: solid clay, white glyph.
     Clay,
     Blue,
@@ -36,7 +36,7 @@ impl Tint {
 }
 
 /// The nav's 26px square with its icon.
-pub(super) fn square(icon: &str, tint: Tint) -> AnyElement {
+pub(crate) fn square(icon: &str, tint: Tint) -> AnyElement {
     let (fill, glyph) = tint.colors();
     div()
         .flex_none()
@@ -53,7 +53,7 @@ pub(super) fn square(icon: &str, tint: Tint) -> AnyElement {
 /// The square that leads a session's row: a blue spinner while it works, a
 /// peach bell while it waits for you, a grey dot when it rests. A past
 /// session (ended) gets the same dot a shade fainter, so the live ones lead.
-pub(super) fn status(id: &str, state: SessionState) -> AnyElement {
+pub(crate) fn status(id: &str, state: SessionState) -> AnyElement {
     let base = div().flex_none().size(px(22.)).rounded(px(7.)).flex().items_center().justify_center();
     match state {
         SessionState::Running => {

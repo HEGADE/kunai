@@ -28,7 +28,7 @@ mod worktree;
 mod previews;
 mod quick;
 mod sessions;
-mod tint;
+pub(crate) mod tint;
 mod rail;
 
 use crate::api::Client;
@@ -1032,7 +1032,7 @@ impl Shell {
 
     /// A Recent row: continue that transcript, the way the web's resumeById
     /// does (create with `resume`, on the account it belongs to).
-    fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.live.iter().any(|m| m.id == id) {
             return self.open_session(id, cx);
         }
@@ -1150,7 +1150,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn go_home(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
         self.screen = Screen::Home;
         self.selected = None;
         self.overlay = None;
@@ -1159,7 +1159,7 @@ impl Shell {
 
     /// Shows one of the other screens, building its view the first time and
     /// asking it to refresh every time.
-    fn show_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
+    pub(super) fn show_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.overlay = None;
         self.screen = screen;
         self.selected = None;

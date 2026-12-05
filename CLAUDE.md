@@ -2399,8 +2399,11 @@ workspace and is not part of the Go build or the release workflow yet.
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over
   anything, a full-screen video included (GPUI's PopUp window kind already
-  joins every Space on macOS). Sessions by how much they want you; Enter opens
-  one to read its last reply, allow or deny (Cmd+Y/N), reply, or stop. A
+  joins every Space on macOS). A fixed-size panel in sections: live sessions
+  by how much they want you, a few recent ones to resume, and actions (new
+  session, Reviews, Usage, Settings), each row led by the sidebar's tinted
+  square; one pill at the foot names what Enter will do. Enter opens a live
+  session to read its last reply, allow or deny (Cmd+Y/N), reply, or stop. A
   session opened there uses its own connection, opened quietly and closed with
   the panel. While the panel has focus it holds the keyboard, so the system
   never sees the shortcut: the panel answers the same keys itself to close.

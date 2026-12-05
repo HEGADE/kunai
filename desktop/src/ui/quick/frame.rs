@@ -1,10 +1,10 @@
 // The panel's frame: the card everything sits on, its footer of key hints,
 // and moving it about.
 //
-// The panel is as tall as what it shows. A fixed 620px panel holding one
-// session was mostly empty space. The list hugs its rows, an opened session
-// gets room for its reply, and the height moves between the two on a spring
-// from a fixed top edge, so the search field never jumps.
+// The panel is a fixed size, filled by its sections rather than sized to
+// them: a panel that hugged one session was a thin strip, and one stretched
+// around it was an empty box. The footer is not a band of key hints but one
+// pill naming what Enter and its companion will do to the selected row.
 //
 // It moves by its header and by any part of it that is not a control: a
 // press there arms a drag, and the first movement with the button still down
@@ -66,60 +66,80 @@ impl QuickPanel {
         }
     }
 
-    /// How tall the panel is for what it shows now.
-    fn panel_h(&self) -> f32 {
-        match self.mode {
-            Mode::Detail(_) => DETAIL_H,
-            Mode::List => {
-                let rows = self.visible().len().clamp(1, MAX_ROWS) as f32;
-                // The two hairlines (header and footer) and the card's border.
-                HEADER_H + 2. * LIST_PAD + rows * ROW_H + FOOTER_H + 2.
+    /// What Enter (and Cmd+Enter) will do, named for the selected row.
+    fn footer_actions(&self) -> Vec<(String, String)> {
+        let p = primary();
+        let enter = "\u{21b5}".to_string();
+        let in_app = format!("{p}\u{21b5}");
+        match &self.mode {
+            Mode::Detail(_) => {
+                let mut v = Vec::new();
+                if self.focus.as_ref().is_some_and(|f| f.state == Some(SessionState::Running)) {
+                    v.push(("Stop".into(), format!("{p}.")));
+                }
+                v.push(("Send".into(), enter));
+                v.push(("Open in kunai".into(), in_app));
+                v
             }
+            Mode::List => match self.items().get(self.sel) {
+                Some(Item::Session(_)) => vec![("Open".into(), enter), ("Open in kunai".into(), in_app)],
+                Some(Item::Recent(_)) => vec![("Resume in kunai".into(), enter)],
+                Some(Item::Action(a)) => vec![(action_label(*a).into(), enter)],
+                None => Vec::new(),
+            },
         }
     }
 
     fn render_footer(&self, t: &Theme) -> AnyElement {
-        let p = primary();
-        let hints: Vec<AnyElement> = match &self.mode {
-            Mode::List => vec![
-                hint("\u{2191}\u{2193}", "choose", t).into_any_element(),
-                hint("\u{21b5}", "open", t).into_any_element(),
-                hint(&format!("{p}\u{21b5}"), "open in kunai", t).into_any_element(),
-            ],
-            Mode::Detail(_) => {
-                let mut v = vec![hint("\u{21b5}", "send", t).into_any_element()];
-                if self.focus.as_ref().is_some_and(|f| f.ask.is_some()) {
-                    v.push(hint(&format!("{p}Y"), "allow", t).into_any_element());
-                    v.push(hint(&format!("{p}N"), "deny", t).into_any_element());
-                }
-                if self.focus.as_ref().is_some_and(|f| f.state == Some(SessionState::Running)) {
-                    v.push(hint(&format!("{p}."), "stop", t).into_any_element());
-                }
-                v.push(hint(&format!("{p}\u{21b5}"), "open in kunai", t).into_any_element());
-                v
-            }
-        };
         let esc = match self.mode {
             Mode::List => "close",
             Mode::Detail(_) => "back",
         };
+        let actions = self.footer_actions();
+        let n = actions.len();
+        let mut pill = div()
+            .flex()
+            .items_center()
+            .h(px(34.))
+            .pl(px(14.))
+            .pr(px(5.))
+            .gap(px(12.))
+            .rounded(px(17.))
+            .bg(t.box_bg)
+            .border_1()
+            .border_color(t.line)
+            .shadow_xs()
+            .text_size(px(13.));
+        for (i, (label, keys)) in actions.into_iter().enumerate() {
+            let first = i == 0;
+            pill = pill.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .when(first, |d| d.font_weight(FontWeight::MEDIUM).text_color(t.text))
+                            .when(!first, |d| d.text_color(t.text2))
+                            .child(label),
+                    )
+                    .child(kbd(&keys, t)),
+            );
+            if i + 1 < n {
+                pill = pill.child(div().w(px(1.)).h(px(16.)).bg(t.line));
+            }
+        }
         div()
             .flex_none()
             .h(px(FOOTER_H))
-            .px(px(16.))
+            .px(px(LIST_X + 4.))
             .flex()
             .items_center()
-            .gap(px(16.))
-            .bg(rgb(FOOTER_BG))
-            // GPUI clips children to a rectangle, so the band rounds its own
-            // corners to the card's (14, less the card's 1px border).
-            .rounded_b(px(13.))
-            .border_t_1()
-            .border_color(t.line)
-            .text_size(px(11.5))
-            .children(hints)
-            // Escape sits apart at the far end: it is the way out, not an action.
-            .child(div().ml_auto().child(hint("esc", esc, t)))
+            .justify_between()
+            .text_size(px(12.))
+            // Escape sits apart at the near end: it is the way out, not an action.
+            .child(hint("esc", esc, t))
+            .when(n > 0, |d| d.child(pill))
             .into_any_element()
     }
 }
@@ -157,8 +177,7 @@ impl Render for QuickPanel {
             BoxShadow { color: hsla(30. / 360., 0.25, 0.10, 0.12), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
             BoxShadow { color: hsla(30. / 360., 0.25, 0.08, 0.26), offset: point(px(0.), px(16.)), blur_radius: px(36.), spread_radius: px(-10.), inset: false },
         ];
-        let height = self.panel_h();
-        let top = (f32::from(window.viewport_size().height) / 2. - LIFT).max(PAD);
+
         let panel = div()
             .id("quick-panel")
             .key_context(CONTEXT)
@@ -182,9 +201,12 @@ impl Render for QuickPanel {
                 }),
             )
             .on_action(cx.listener(|this, _: &Back, window, cx| this.escape(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenInApp, _, cx| {
-                if let Some(id) = this.selected_id() {
-                    cx.emit(QuickEvent::OpenInApp(id));
+            .on_action(cx.listener(|this, _: &OpenInApp, window, cx| {
+                if this.mode == Mode::List {
+                    return this.activate(true, window, cx);
+                }
+                if let Mode::Detail(id) = &this.mode {
+                    cx.emit(QuickEvent::OpenInApp(id.clone()));
                 }
             }))
             // The shortcut that opened the panel closes it again.
@@ -196,10 +218,9 @@ impl Render for QuickPanel {
                     cx.emit(QuickEvent::Stop(id.clone()));
                 }
             }))
-            .w(px(PANEL_W))
-            .flex_none()
+            .size_full()
             .bg(t.canvas)
-            .rounded(px(14.))
+            .rounded(px(16.))
             .border_1()
             .border_color(t.line_strong)
             .shadow(shadow)
@@ -210,21 +231,14 @@ impl Render for QuickPanel {
             .flex_col()
             .child(content)
             .child(self.render_footer(&t))
-            .with_spring("quick-h", gpui::SpringAnimation::new(motion::spring::TOGGLE).to(height), |d, h| d.h(px(h)));
-        let panel = div()
-            .flex_none()
-            .child(panel)
             .with_animation(ElementId::NamedInteger("quick-in".into(), self.shown), motion::arrive(motion::SETTLE), |d, p| {
                 d.opacity(p).relative().top(px(-motion::travel::DROP * 2. * (1. - p)))
             });
-        // The rest of the window is transparent; a press there behaves as the
-        // screen beside the panel would.
+        // The window is the card plus a margin for its shadow; a press in
+        // that margin behaves as the screen beside the panel would.
         div()
             .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(top))
+            .p(px(PAD))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Dismiss("a press beside the panel"))))
             .child(panel)
     }

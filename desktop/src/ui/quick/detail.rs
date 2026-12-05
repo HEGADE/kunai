@@ -34,8 +34,6 @@ impl QuickPanel {
             .flex()
             .items_center()
             .gap(px(12.))
-            .border_b_1()
-            .border_color(t.line)
             .child(control(
                 div()
                     .id("quick-back")
@@ -49,7 +47,7 @@ impl QuickPanel {
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
                     .child(svg().path(icon("caret-left")).size(px(16.)).text_color(t.text2)),
             ))
-            .child(dot(state, t))
+            .child(crate::ui::shell::tint::status(&format!("qd-{id}"), state))
             .child(
                 div()
                     .flex_1()
@@ -164,7 +162,8 @@ impl QuickPanel {
                     .child(if state == SessionState::Running { "Queued" } else { "Sent" })
                     .into_any_element()
             } else {
-                kbd("\u{21b5}", t).into_any_element()
+                // Enter is named in the footer's pill.
+                div().into_any_element()
             });
 
         div()
@@ -173,6 +172,7 @@ impl QuickPanel {
             .flex()
             .flex_col()
             .child(header)
+            .child(div().mx(px(LIST_X + ROW_X)).h(px(1.)).bg(t.line))
             .child(body)
             .children(ask)
             .child(composer)

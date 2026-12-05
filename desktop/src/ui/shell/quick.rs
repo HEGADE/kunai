@@ -11,7 +11,7 @@ use super::{Shell, now_ms};
 use crate::api::sidebar::state_of;
 use crate::api::wire::{Command, Meta};
 use crate::model::{Block, SessionState};
-use crate::ui::quick::{QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickSession, place};
+use crate::ui::quick::{QuickAction, QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickRecent, QuickSession, place};
 use gpui::{
     AppContext as _, Context, Entity, Subscription, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
     WindowHandle, WindowKind, WindowOptions,
@@ -256,6 +256,25 @@ impl Shell {
                 self.open_any(&id, cx);
                 cx.activate(true);
             }
+            QuickEvent::Resume(id) => {
+                let id = id.clone();
+                self.close_quick("resumed in kunai", cx);
+                self.resume(&id, cx);
+                cx.activate(true);
+            }
+            QuickEvent::Action(a) => {
+                self.close_quick("an action in kunai", cx);
+                match a {
+                    QuickAction::NewSession => self.go_home(cx),
+                    QuickAction::OpenApp => {}
+                    QuickAction::Reviews => self.show_screen(super::Screen::Reviews, cx),
+                    QuickAction::Usage => self.show_screen(super::Screen::Usage, cx),
+                    QuickAction::Settings => {
+                        self.open_settings(cx);
+                    }
+                }
+                cx.activate(true);
+            }
             QuickEvent::Dismiss(why) => self.close_quick(why, cx),
         }
         cx.notify();
@@ -355,8 +374,26 @@ impl Shell {
                 more_asks: c.pending.len().saturating_sub(1),
             })
         });
+        // A few past sessions to pick up again, newest first.
+        let mut past: Vec<&crate::api::wire::HistoryEntry> =
+            self.history.iter().filter(|h| !self.live.iter().any(|m| m.id == h.id)).collect();
+        past.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        let recent: Vec<QuickRecent> = past
+            .into_iter()
+            .take(4)
+            .map(|h| QuickRecent {
+                id: h.id.clone(),
+                title: if h.title.trim().is_empty() {
+                    crate::api::chat::project_name(&h.cwd).unwrap_or_else(|| "Session".into())
+                } else {
+                    one_line(&crate::api::chat::display_title(&h.title))
+                },
+                project: crate::api::chat::project_name(if h.repo.is_empty() { &h.cwd } else { &h.repo }),
+            })
+            .collect();
         panel.update(cx, |p, cx| {
             p.set_sessions(sessions, cx);
+            p.set_recent(recent, cx);
             if focus_id.is_some() {
                 p.set_focus(focus, cx);
             }

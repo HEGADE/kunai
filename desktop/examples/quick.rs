@@ -11,7 +11,7 @@ use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, di
 use kunai_desktop::assets::Assets;
 use kunai_desktop::model::SessionState;
 use kunai_desktop::theme;
-use kunai_desktop::ui::quick::{QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickSession, WINDOW_H, WINDOW_W};
+use kunai_desktop::ui::quick::{QuickAsk, QuickEvent, QuickFocus, QuickPanel, QuickRecent, QuickSession, WINDOW_H, WINDOW_W};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -52,6 +52,15 @@ fn sessions() -> Vec<QuickSession> {
     ]
 }
 
+fn recent() -> Vec<QuickRecent> {
+    let r = |id: &str, title: &str, project: &str| QuickRecent { id: id.into(), title: title.into(), project: Some(project.into()) };
+    vec![
+        r("h1", "Review #7: resume parser", "kunai"),
+        r("h2", "Guest uploads stay images", "kunai"),
+        r("h3", "Interview loop scheduling", "hiring"),
+    ]
+}
+
 fn focus(id: &str) -> QuickFocus {
     match id {
         "s2" => QuickFocus {
@@ -87,6 +96,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let value = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let open = value("--open");
+    let one = args.iter().any(|a| a == "--one");
     let script = value("--drive");
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
@@ -95,7 +105,14 @@ fn main() {
         let window = cx
             .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |window, cx| {
                 let panel = cx.new(|cx| QuickPanel::new(window, cx));
-                panel.update(cx, |p, cx| p.set_sessions(sessions(), cx));
+                panel.update(cx, |p, cx| {
+                    let mut all = sessions();
+                    if one {
+                        all.truncate(1);
+                    }
+                    p.set_sessions(all, cx);
+                    p.set_recent(recent(), cx);
+                });
                 // Answer the panel the way the app will: a focus for an opened
                 // session, and a line on stdout for everything else.
                 cx.subscribe(&panel, |panel, ev: &QuickEvent, cx| match ev {
@@ -113,6 +130,8 @@ fn main() {
                     QuickEvent::Answer { id, request, allow } => println!("answer {id} {request} allow={allow}"),
                     QuickEvent::Stop(id) => println!("stop {id}"),
                     QuickEvent::OpenInApp(id) => println!("open in app {id}"),
+                    QuickEvent::Resume(id) => println!("resume {id}"),
+                    QuickEvent::Action(a) => println!("action {a:?}"),
                     QuickEvent::Dismiss(why) => println!("dismiss: {why}"),
                 })
                 .detach();
