@@ -4,7 +4,7 @@
 // screens it names the screen instead.
 
 use super::sidebar::ico;
-use super::{Screen, Shell, no_drag, now_ms};
+use super::{Screen, Shell, lights_inset, no_drag, now_ms};
 use crate::api::chat::{clock, project_name};
 use crate::api::socket::ConnStatus;
 use crate::model::SessionState;
@@ -207,6 +207,11 @@ impl Shell {
             );
         }
 
+        // With the sidebar closed the rail is narrower than the Mac's window
+        // buttons, which then sit over the start of this bar: it starts
+        // after them instead of under them.
+        let rail = 56.;
+        let left_pad = if self.collapsed { 16_f32.max(lights_inset(_window) - rail + 12.) } else { 16. };
         // The empty part of the bar is the window's title bar: it drags.
         self.drag_area(div().id("topbar"), cx)
             .h(px(54.))
@@ -214,7 +219,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.))
-            .pl(px(16.))
+            .pl(px(left_pad))
             .pr(px(14.))
             .child(left)
             .child(right)
