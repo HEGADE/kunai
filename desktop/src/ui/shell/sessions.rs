@@ -235,10 +235,12 @@ impl Shell {
         div()
             .id(SharedString::from(format!("fh-{key}")))
             .group("fh")
+            .relative()
             .flex_none()
             .mt(px(6.))
             .h(px(26.))
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(12.))
             .rounded(px(7.))
             .flex()
             .items_center()
@@ -260,10 +262,25 @@ impl Shell {
                     .child(g.label.clone()),
             )
             // Folded, it says how much is inside, so nothing is out of mind.
-            .when(folded, |d| d.child(div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(count.to_string())))
+            // The count lines up with the times on the rows below; the + takes
+            // its place on hover rather than reserving a gap beside it.
+            .when(folded, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .text_color(t.text3)
+                        .group_hover("fh", |s| s.invisible())
+                        .child(count.to_string()),
+                )
+            })
             .when_some(path, |d, path| {
                 d.child(
                     super::no_drag(div().id(SharedString::from(format!("fh-new-{key}"))))
+                        .absolute()
+                        .right(px(4.))
+                        .top(px(3.))
                         .size(px(20.))
                         .rounded(px(6.))
                         .flex()

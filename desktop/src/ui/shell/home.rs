@@ -101,7 +101,8 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.bg(theme::calm().canvas))
             .child(ico(icon, 16., t.text3))
-            .child(div().text_color(t.text).child(value))
+            // Capped, so one long host name cannot push the row onto two lines.
+            .child(div().max_w(px(170.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(t.text).child(value))
             .child(ico("caret-down", 14., t.text3))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let p = ev.position();
