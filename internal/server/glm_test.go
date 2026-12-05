@@ -169,4 +169,3 @@ func TestProviderKind(t *testing.T) {
 		}
 	}
 }
-
