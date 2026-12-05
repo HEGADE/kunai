@@ -8,9 +8,14 @@ use gpui::{AnyView, App, Context, Div, IntoElement, Render, Rgba, SharedString, 
 /// The card itself, for a tooltip view that decides its own words.
 pub fn card(title: SharedString, title_color: Rgba, note: Option<SharedString>, mono_note: bool) -> Div {
     let t = theme::calm();
+    // A card sized to its content measures its height before a long line
+    // wraps, so a note that wraps spilled out under the card. Text long
+    // enough to wrap gets a fixed width instead, which measures true.
+    let long = title.len() > 60 || note.as_ref().is_some_and(|n| n.len() > 60);
     div()
         .font_family(theme::SANS)
         .max_w(px(420.))
+        .when(long, |d| d.w(px(340.)))
         .px(px(9.))
         .py(px(6.))
         .rounded(px(8.))

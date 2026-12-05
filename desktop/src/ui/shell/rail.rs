@@ -159,7 +159,7 @@ impl Shell {
                     .h(px(3.))
                     .rounded(px(2.))
                     .bg(rgb(QUOTA_TRACK))
-                    .child(div().h_full().w(gpui::relative(f.max(0.04))).rounded(px(2.)).bg(quota_color(f)))
+                    .when(f > 0., |d| d.child(div().h_full().w(gpui::relative(f.max(0.04))).rounded(px(2.)).bg(quota_color(f))))
             }))
             .tooltip(move |_, cx| tip(title.clone(), note.clone(), cx))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx)))

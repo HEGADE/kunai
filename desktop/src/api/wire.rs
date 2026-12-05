@@ -350,15 +350,26 @@ pub struct Stats {
 pub struct UsageWindow {
     pub percent: f64,
     pub resets_at: i64,
+    /// How long the window is, in seconds (0 from an older server). A
+    /// ChatGPT plan's one ~30-day window lands in `weekly` and is not a week.
+    pub window_secs: i64,
 }
 
-/// GET /api/usage: the account's quota windows.
+/// GET /api/usage: the account's quota windows, or why there are none.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub session: Option<UsageWindow>,
     pub weekly: Option<UsageWindow>,
+    /// A sentence, for a client that shows only this.
     pub unavailable: String,
+    /// Two words for the account's state ("Signed out"); empty from an
+    /// older server, which sent only `unavailable`.
+    pub status: String,
+    /// What to do about it, short ("run grok on linux to sign in").
+    pub fix: String,
+    /// The precise reason, for a hover.
+    pub detail: String,
     pub cli: String,
 }
 

@@ -357,8 +357,15 @@ impl Client {
     }
 
     /// One account's quota (the server shells `claude /usage`, cached a minute).
+    ///
+    /// Given the server's whole budget: it allows the CLI 30 seconds, and an
+    /// answer with no numbers then asks the CLI who is signed in (up to 15
+    /// more). The usual 20 gave up first on a loaded machine, where `/usage`
+    /// was measured at 18 seconds, and the card said "No answer" about an
+    /// account whose numbers were on their way.
     pub fn usage_for(&self, cli: &str) -> Result<crate::api::wire::Usage> {
-        self.fetch("GET", &format!("/api/usage?cli={}", encode(cli)), None)
+        let text = self.request_within("GET", &format!("/api/usage?cli={}", encode(cli)), None, 50)?;
+        Ok(serde_json::from_str(&text)?)
     }
 
     pub fn machines(&self) -> Result<Vec<Machine>> {

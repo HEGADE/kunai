@@ -23,11 +23,12 @@
 //   first scan while the server says it is still scanning.
 
 pub mod palette;
+pub mod quota;
 pub mod report;
 
 use crate::api::Client;
 use crate::api::usage::{Machine, UsageReport};
-use crate::api::wire::{Usage, UsageWindow};
+use quota::Quota;
 use crate::assets::icon;
 use crate::theme::{self, Theme};
 use crate::ui::conversation::spinner::Spinner;
@@ -88,14 +89,6 @@ struct Source {
     error: String,
 }
 
-/// One account's quota on one machine.
-#[derive(Clone)]
-struct Quota {
-    machine: String,
-    account: String,
-    usage: Result<Usage, String>,
-}
-
 pub struct UsageView {
     client: Client,
     machines: Vec<Machine>,
@@ -134,32 +127,6 @@ fn clock_of(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// "2h 39m" until a unix-seconds instant.
-fn until(secs: i64) -> String {
-    let s = secs - now_ms() / 1000;
-    if s <= 0 {
-        return String::new();
-    }
-    let (d, h, m) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
-    if d > 0 {
-        format!("{d}d {h}h")
-    } else if h > 0 {
-        format!("{h}h {m}m")
-    } else {
-        format!("{}m", m.max(1))
-    }
-}
-
-/// When a quota window frees up. An idle window carries no reset, which is
-/// not "unknown": nothing has started its clock.
-fn resets(w: &UsageWindow) -> String {
-    if w.resets_at == 0 {
-        return if w.percent > 0. { "reset time unknown".into() } else { "no usage this window".into() };
-    }
-    let left = until(w.resets_at);
-    if left.is_empty() { "resetting".into() } else { format!("resets in {left}") }
-}
-
 impl UsageView {
     pub fn new(client: Client, _cx: &mut Context<Self>) -> Self {
         Self {
@@ -181,6 +148,16 @@ impl UsageView {
             _quota: None,
             _poll: None,
         }
+    }
+
+    /// The reference screen with no server: every state the quota card can
+    /// show, over an empty report (examples/screens.rs --fixture).
+    pub fn show_fixture(&mut self, cx: &mut Context<Self>) {
+        self.quotas = quota::fixture(now_ms() / 1000);
+        self.sources = vec![Source { label: "this machine".into(), report: Some(UsageReport::default()), error: String::new() }];
+        self.loading = false;
+        self.read_at = now_ms();
+        cx.notify();
     }
 
     /// Called by the shell whenever the screen is shown. Reads through the
@@ -308,18 +285,31 @@ impl UsageView {
             let jobs = targets.into_iter().map(|(_, label, client)| {
                 cx.background_spawn(async move {
                     // The account names come only when there is a real choice.
-                    let accounts = client.stats_for_usage().map(|s| s.clis).unwrap_or_default();
-                    let accounts = if accounts.is_empty() { vec![String::new()] } else { accounts };
+                    let stats = client.stats_for_usage().unwrap_or_default();
+                    let accounts = if stats.clis.is_empty() { vec![String::new()] } else { stats.clis.clone() };
+                    // All at once: each answer is a CLI run of seconds (18 were
+                    // measured on a loaded machine), the server locks per
+                    // account, and asked one after another a machine with
+                    // three accounts kept the card on a spinner for a minute.
+                    let answers: Vec<_> = std::thread::scope(|s| {
+                        let asks: Vec<_> = accounts.iter().map(|a| s.spawn(|| client.usage_for(a).map_err(|e| format!("{e:#}")))).collect();
+                        asks.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the request failed".into()))).collect()
+                    });
                     accounts
                         .into_iter()
-                        .map(|a| {
-                            let usage = client.usage_for(&a).map_err(|e| format!("{e:#}"));
+                        .zip(answers)
+                        .map(|(a, usage)| {
                             let account = match &usage {
                                 Ok(u) if !u.cli.is_empty() => u.cli.clone(),
                                 _ if a.is_empty() => "Claude".into(),
                                 _ => a,
                             };
-                            Quota { machine: label.clone(), account, usage }
+                            let brand = crate::ui::brand::brand_of(
+                                &account,
+                                stats.provider_kinds.get(&account).map(String::as_str),
+                                stats.provider_models.get(&account).map(String::as_str),
+                            );
+                            Quota { machine: label.clone(), account, brand, usage }
                         })
                         .collect::<Vec<_>>()
                 })
@@ -640,55 +630,6 @@ impl UsageView {
             );
         }
         deferred(list).priority(1)
-    }
-
-    /// The quota windows, the other half of the question: the numbers below
-    /// say what was spent, these say whether you can keep going.
-    fn quota_card(&self, t: &Theme) -> impl IntoElement {
-        let many_machines = self.quotas.iter().map(|q| &q.machine).collect::<std::collections::HashSet<_>>().len() > 1;
-        let mut rows = div().flex().flex_col().gap(px(12.));
-        if self.quotas.is_empty() {
-            rows = rows.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(12.5))
-                    .text_color(t.text3)
-                    .child(Spinner::new("quota-loading", t.line, t.text3))
-                    .child("Asking each account\u{2026}"),
-            );
-        }
-        for (i, q) in self.quotas.iter().enumerate() {
-            let name = if many_machines { format!("{} \u{b7} {}", q.account, q.machine) } else { q.account.clone() };
-            let mut row = div()
-                .flex()
-                .items_start()
-                .gap(px(16.))
-                .child(div().w(px(170.)).flex_none().pt(px(2.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name));
-            match &q.usage {
-                Ok(u) if u.session.is_some() || u.weekly.is_some() => {
-                    let mut meters = div().flex_1().min_w_0().flex().gap(px(18.));
-                    for (label, w) in [("5-hour session", &u.session), ("Weekly", &u.weekly)] {
-                        if let Some(w) = w {
-                            meters = meters.child(meter(&format!("q{i}-{label}"), label, w, t));
-                        }
-                    }
-                    row = row.child(meters);
-                }
-                Ok(u) => {
-                    // Why it cannot be read, said to the person rather than the
-                    // log: "no quota" alone reads as "this has none to show".
-                    let why = if u.unavailable.is_empty() { "no quota reported".to_string() } else { u.unavailable.clone() };
-                    row = row.child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(t.text3).child(why));
-                }
-                Err(e) => {
-                    row = row.child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(t.text3).child(e.clone()));
-                }
-            }
-            rows = rows.child(row);
-        }
-        card(t).child(card_head("Quota", Some("how full the subscription windows are"), t)).child(rows)
     }
 
     fn band(&self, v: &View, today: jiff::civil::Date, t: &Theme) -> impl IntoElement {
@@ -1192,37 +1133,6 @@ fn tile(label: &str, value: String, detail: String, t: &Theme) -> impl IntoEleme
         .child(div().text_size(px(12.)).text_color(t.text3).child(label.to_string()))
         .child(div().font_family(theme::MONO).text_size(px(22.)).child(value))
         .child(div().text_size(px(11.5)).text_color(t.text3).child(detail))
-}
-
-fn meter(id: &str, label: &str, w: &UsageWindow, t: &Theme) -> impl IntoElement {
-    let pct = w.percent.clamp(0., 100.);
-    // Near the wall is the one place this meter earns a colour.
-    let fill = if pct >= 90. { t.del } else if pct >= 70. { t.ask } else { t.text2 };
-    div()
-        .id(SharedString::from(id.to_string()))
-        .flex_1().min_w_0()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(5.))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(8.))
-                .child(div().text_size(px(12.)).text_color(t.text2).child(label.to_string()))
-                .child(div().ml_auto().font_family(theme::MONO).text_size(px(13.)).child(format!("{pct:.0}%"))),
-        )
-        .child(
-            div()
-                .h(px(6.))
-                .w_full()
-                .rounded(px(3.))
-                .bg(t.sunk)
-                .overflow_hidden()
-                .child(div().h_full().w(gpui::relative((pct / 100.) as f32)).bg(fill)),
-        )
-        .child(div().text_size(px(11.5)).text_color(t.text3).child(resets(w)))
 }
 
 fn rule(top: f32, label: &str, t: &Theme, strength: f32) -> impl IntoElement {

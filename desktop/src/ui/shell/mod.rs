@@ -386,7 +386,7 @@ impl Shell {
             net::Machine { id: "mac".into(), label: "mac".into(), url: "https://mac.example.ts.net:8443".into(), is_self: false },
         ];
         self.usage = Some(Usage {
-            session: Some(crate::api::wire::UsageWindow { percent: 41.0, resets_at: 0 }),
+            session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
             cli: "work".into(),
             ..Default::default()
         });

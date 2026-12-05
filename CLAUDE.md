@@ -323,9 +323,34 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   fixed uuid cannot be reused (the CLI rejects it as "already in use"). And the
   CLI prints **no year** on a reset (`Jul 17, 10:29pm (Asia/Kolkata)`), so the
   parse infers the year that puts the reset ahead of now, which is what makes a
-  window spanning New Year come out right. `usageRun` is injectable for the same
+  window spanning New Year come out right. It also drops the **minutes on the
+  hour** (`Dec 6, 4am`, not `4:00am`), and only the minutes form used to parse,
+  so every window resetting on the hour read "reset time unknown" beside rows on
+  the same machine that had one (measured on CLI 2.1.325). A window nobody has
+  used prints no reset at all (`Current session: 0% used`), which is honest, not
+  a gap. `usageRun` is injectable for the same
   reason `guardian.go` has `execRun`: a test asserts the command instead of
-  spawning a real claude.
+  spawning a real claude. It is handed the WHOLE environment (`accountAuthEnv`),
+  never kunai's own plus additions, or a kunai launched from inside a Claude
+  session reads the default account's quota from that session's account.
+  **A quota that cannot be read is classified, never printed raw**
+  (`usagetrouble.go`). A signed-out account's `/usage` exits 0 and prints the
+  CLI's cost summary instead of quota lines, which reached the dashboard as the
+  parser's own phrase, "no usage in CLI output". Prose cannot tell signed out
+  from an API key, so a run with no quota lines asks `auth status --json`, and
+  `/api/usage` answers with `status` (two words: Signed out, API key,
+  Unreadable...), `fix` (what to do, short) and `detail` (the precise reason,
+  for a hover); `unavailable` stays as a sentence built from the first two for
+  older clients. A settled answer (signed out, API key) is cached for the full
+  TTL rather than the 10s failure TTL. Only `"loggedIn": false` is "Signed
+  out": an `auth status` that itself fails (a locked keychain, a timeout) is
+  "Unavailable" with the CLI's complaint, because telling somebody to sign in
+  again to an account that is fine is the wrong fix stated with confidence. Codex and Grok classify the same way
+  (`codexSignedOut`, `grokSignedOut`, `grok.IsReauth`), so a dead Grok login is
+  "Signed out · run grok on linux to sign in" with the refresh error on hover.
+  Every window carries `window_secs`, so a client names it by its length: a
+  ChatGPT plan's single ~30-day window arrives in the `weekly` slot and must
+  read "Monthly", not "Weekly".
 - `internal/usagestats` (+ `internal/server/usagepage.go`, the Usage view): what
   the work **cost**, which is the other half of the question `usage.go` answers.
   The quota meters say whether you can keep going; this says what you have been
@@ -520,7 +545,8 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   no proactive endpoint for it, so it only appears once a request is refused. The windows
   are placed by length, not a fixed 5h/7d, because a plan varies (a ChatGPT Go plan
   has one ~30-day window); a short one is the session row, a long one the weekly
-  row, so the reset time is always honest. Confirmed end to end on Codex (login,
+  row, so the reset time is always honest, and `window_secs` says how long it
+  really is so the label is honest too. Confirmed end to end on Codex (login,
   session, model switch, account switch, and a real 17% quota reading) by an
   automated Playwright pass, which also caught the `send on closed channel`
   respawn crash fixed in `driver.go`. **Tested for Codex only; Grok and Kimi ride
@@ -2448,6 +2474,18 @@ workspace and is not part of the Go build or the release workflow yet.
   no blur (Linux, or a Mac where the blur view could not be found) it is 94%,
   and elsewhere the window keeps its margin for a GPUI-drawn shadow. The Mac
   glass has to be judged by eye there: nothing on the Linux box can show it.
+- **The Usage screen's Quota card** (`ui/usage/quota.rs`) is read in two
+  seconds or it has failed: one row per account with two slim inline meters
+  (the window names said once, in the column heads), accounts grouped under a
+  small machine heading, the reset as a short relative time, and the fullest
+  window named once in the card's head. Clay past 75%, red past 90%, gray
+  otherwise; an empty window draws an empty track. An account with no numbers
+  is one quiet line (`status · fix`, the detail on hover), never the server's
+  raw error. `cargo run --example screens -- --fixture` shows every state.
+  The account popover (`ui/shell/account.rs`) shares the card's naming
+  (`window_name`, `pct_label`, `trouble_of`), so a window is called by its
+  length there too and a dead login reads as its state, not "Quota
+  unavailable". The PWA's Home still calls the long slot "weekly".
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

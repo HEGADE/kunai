@@ -295,7 +295,9 @@ impl Shell {
                     .h(px(3.))
                     .rounded(px(2.))
                     .bg(rgb(QUOTA_TRACK))
-                    .child(div().h_full().w(gpui::relative(f.max(0.02))).rounded(px(2.)).bg(quota_color(f)))
+                    // An empty window draws an empty track: a 2% stub at 0%
+                    // claimed a use that never happened.
+                    .when(f > 0., |d| d.child(div().h_full().w(gpui::relative(f.max(0.02))).rounded(px(2.)).bg(quota_color(f))))
             }))
             .on_click(open)
             .into_any_element()

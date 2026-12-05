@@ -7,14 +7,15 @@
 // to be read. Below, the other accounts (each with its own small bar) and the
 // other machines, then the two things you might go on to do.
 //
-// A quota that cannot be read says so in two words. The reason the server
-// gives ("no usage in CLI output") is for the log, not for this card.
+// A quota that cannot be read says so in two words: the state the server
+// classified it as ("Signed out"), never its raw reason.
 
 use super::overlay::{panel, sep};
 use super::sidebar::ico;
 use super::{Screen, Shell, toast};
 use crate::api::wire::Usage;
 use crate::theme;
+use crate::ui::usage::quota::{pct_label, trouble_of, window_name};
 use gpui::{ClickEvent, Context, Div, FontWeight, IntoElement, Rgba, SharedString, div, prelude::*, px, rgb};
 
 /// A thin bar for a used percentage; it warms as the window fills.
@@ -25,8 +26,8 @@ fn bar(percent: f64, width: f32) -> Div {
     div().w(px(width)).h(px(4.)).rounded(px(2.)).bg(t.line).child(div().h_full().w(px(width * p)).rounded(px(2.)).bg(fill))
 }
 
-/// One quota window as a label, a bar and a number: "5 hours ▬▬── 41%".
-fn window_line(label: &'static str, percent: f64) -> Div {
+/// One quota window as a label, a bar and a number: "5-hour ▬▬── 41%".
+fn window_line(label: String, percent: f64) -> Div {
     let t = theme::calm();
     div()
         .flex()
@@ -34,7 +35,7 @@ fn window_line(label: &'static str, percent: f64) -> Div {
         .gap(px(8.))
         .child(div().w(px(64.)).flex_none().whitespace_nowrap().text_size(px(11.5)).text_color(t.text3).child(label))
         .child(bar(percent, 140.))
-        .child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.text2).child(format!("{}%", percent.round() as i64)))
+        .child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.text2).child(pct_label(percent)))
 }
 
 /// A small heading inside the card.
@@ -90,16 +91,19 @@ impl Shell {
             );
         here = match quota {
             Some(Usage { session, weekly, .. }) if session.is_some() || weekly.is_some() => {
+                // Named by length, as the Usage card names them: a ChatGPT
+                // plan's one ~30-day window arrives as `weekly` and is not a week.
+                let now = crate::ui::settings::clock::now_secs();
                 let mut lines = div().flex().flex_col().gap(px(6.));
                 if let Some(w) = session {
-                    lines = lines.child(window_line("5 hours", w.percent));
+                    lines = lines.child(window_line(window_name(w, false, now), w.percent));
                 }
                 if let Some(w) = weekly {
-                    lines = lines.child(window_line("This week", w.percent));
+                    lines = lines.child(window_line(window_name(w, true, now), w.percent));
                 }
                 here.child(lines)
             }
-            Some(_) => here.child(div().text_size(px(12.)).text_color(t.text3).child("Quota unavailable")),
+            Some(u) => here.child(div().text_size(px(12.)).text_color(t.text3).child(trouble_of(u).status)),
             None => here.child(div().text_size(px(12.)).text_color(t.text3).child("Reading quota\u{2026}")),
         };
 
