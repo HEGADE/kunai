@@ -12,6 +12,8 @@
 //                  the window's size; the virtual display scripts/shot.sh uses)
 //   move:X,Y       the pointer moves there (hover)
 //   wait:MS        pause
+//   drop:X,Y,PATH  a file dragged in and dropped there
+//   clip:PATH      a PNG put on the clipboard as an image
 //   t:word         type each character of the word ("t:hi" types h, i)
 //   anything else  a keystroke as GPUI spells it: "enter", "cmd-k", "escape"
 // Every step is echoed to stderr as "drive: <step>", so a log shows where a
@@ -62,6 +64,28 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
             .arg(&disp)
             .args(["-frames:v", "1", path])
             .status();
+        return;
+    }
+    // drop:X,Y,PATH -- a file dragged in from outside and released there.
+    if let Some(rest) = step.strip_prefix("drop:") {
+        let mut parts = rest.splitn(3, ',');
+        let (Some(x), Some(y), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return };
+        let Some(position) = pos(&format!("{x},{y}")) else { return };
+        let paths = gpui::ExternalPaths(std::iter::once(std::path::PathBuf::from(path)).collect());
+        let _ = cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position, paths }), cx);
+            w.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Pending { position }), cx);
+            w.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position }), cx);
+        });
+        cx.background_executor().timer(Duration::from_millis(150)).await;
+        return;
+    }
+    // clip:PATH -- a PNG put on the clipboard as an image, for a paste to read.
+    if let Some(path) = step.strip_prefix("clip:") {
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let _ = cx.update(|cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
+        });
         return;
     }
     let button = if step.starts_with("rclick:") { MouseButton::Right } else { MouseButton::Left };
