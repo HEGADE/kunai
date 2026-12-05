@@ -130,6 +130,21 @@ pub fn models_for(all: Vec<String>, pfx: &[&str]) -> Vec<String> {
     if mine.is_empty() { all } else { mine }
 }
 
+/// The kind a saved provider belongs to. One saved before providers carried
+/// a kind has none, so it is known by its name or its model, or it would sit
+/// apart from its own kind's row, which would read "Not added" above it.
+pub fn kind_of(pr: &Provider) -> String {
+    if !pr.kind.is_empty() {
+        return pr.kind.clone();
+    }
+    let model = pr.model().to_lowercase();
+    KINDS
+        .iter()
+        .find(|k| k.name.eq_ignore_ascii_case(pr.name.trim()) || k.pfx.iter().any(|p| model.starts_with(p)))
+        .map(|k| k.provider_kind.to_string())
+        .unwrap_or_default()
+}
+
 impl SettingsView {
     pub(super) fn load_providers(&mut self, cx: &mut Context<Self>) {
         self.call(req::providers(), cx, |this, res: anyhow::Result<Vec<Provider>>, _| {
@@ -391,12 +406,12 @@ impl SettingsView {
         let mut first = true;
         // A provider whose kind is none of the listed ones still gets a row.
         let known: Vec<String> = kinds.iter().map(|k| k.1.clone()).collect();
-        let strays: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| !known.contains(&pr.kind)).collect();
+        let strays: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| !known.contains(&kind_of(pr))).collect();
         for (kref, kind, name, id) in kinds.iter().cloned() {
             if !self.prov.loaded {
                 break;
             }
-            let mine: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| pr.kind == kind).collect();
+            let mine: Vec<(usize, Provider)> = list.iter().cloned().enumerate().filter(|(_, pr)| kind_of(pr) == kind).collect();
             let active = self.prov.active == Some(kref) && self.prov.step != Step::Type;
             if mine.is_empty() || (active && self.prov.editing.is_empty()) {
                 // A sign-in in flight says so; a key being typed is not yet anything.
@@ -501,6 +516,21 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A provider saved before kinds existed is still found under its kind.
+    #[test]
+    fn an_old_provider_is_known_by_its_name_or_model() {
+        let p = |name: &str, kind: &str, model: &str| Provider {
+            name: name.into(),
+            kind: kind.into(),
+            models: [("opus".to_string(), model.to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(kind_of(&p("Grok", "", "grok-4.5")), "grok");
+        assert_eq!(kind_of(&p("Work models", "", "gpt-5.4")), "codex");
+        assert_eq!(kind_of(&p("GLM", "glm", "glm-5.4")), "glm");
+        assert_eq!(kind_of(&p("Mine", "", "llama-3")), "");
+    }
 
     #[test]
     fn names_do_not_collide() {
