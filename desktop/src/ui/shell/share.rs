@@ -267,6 +267,7 @@ impl Shell {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(title))
                         .child(div().text_size(px(12.5)).text_color(t.text2).child(hint)),
                 )
@@ -305,7 +306,7 @@ impl Shell {
                             .cursor_pointer()
                             .child(div().size(px(10.)).flex_none().rounded_full().border_2().border_color(t.text).when(reached, |d| d.bg(t.text)))
                             .child(div().w(px(52.)).flex_none().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(name))
-                            .child(div().flex_1().text_size(px(12.5)).text_color(t.text2).child(adds))
+                            .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(t.text2).child(adds))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(s) = this.share_mut() {
                                     s.tier = id;

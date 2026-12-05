@@ -695,7 +695,7 @@ impl Shell {
         .child(
             item(
                 "x-close",
-                if arm_close { "Click again to close the session" } else { "Close session" },
+                if arm_close { "Click again to close" } else { "Close session" },
                 Some("Ends it; it stays in Recent".into()),
                 false,
                 arm_close,
