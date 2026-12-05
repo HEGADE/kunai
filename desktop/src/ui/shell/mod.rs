@@ -1496,7 +1496,7 @@ impl Shell {
     /// Where the top bar's title starts: 16px after the open sidebar, or
     /// after the window buttons and the toggle when it is closed (topbar.rs).
     pub(super) fn title_x(&self, window: &Window) -> f32 {
-        if self.collapsed { rail::title_row_pad(window) + 32. + 6. } else { 268. + 16. }
+        if self.collapsed { rail::rail_w(window) + 10. + 32. + 6. } else { 268. + 16. }
     }
 
     /// A point just under the top bar, `x` from the left of the window.
@@ -1606,18 +1606,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let side_bg = gpui::rgb(SIDE_BG);
-        // Open, the sidebar runs the full height (its header holds the window
-        // buttons and the wordmark) and the page beside it carries the top
-        // bar. Closed, the top bar spans the whole width as the window's title
-        // row, so the window buttons, the toggle and the title share one clean
-        // line, and the rail and the page both start under it.
+        // Open or folded, the sidebar runs the full height (its top holds the
+        // window buttons on a Mac) and the page beside it carries the top bar.
         let (sidebar, main) = if self.collapsed {
-            let body = div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.render_rail(window, cx))
-                .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.render_screen(window, cx)));
             let page = div()
                 .flex_1()
                 .min_w_0()
@@ -1626,8 +1617,8 @@ impl Render for Shell {
                 .flex_col()
                 .bg(t.canvas)
                 .child(self.render_topbar(window, cx))
-                .child(body);
-            (None, page)
+                .child(self.render_screen(window, cx));
+            (Some(self.render_rail(window, cx)), page)
         } else {
             let page = div()
                 .flex_1()

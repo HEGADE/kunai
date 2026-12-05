@@ -2383,8 +2383,10 @@ workspace and is not part of the Go build or the release workflow yet.
   yourself needs no signing to run.
 - **The Mac title bar is ours:** transparent, its window buttons placed in the
   sidebar header (`TRAFFIC_X/Y`), the header and top bar drag the window. With
-  the sidebar closed the rail is narrower than the buttons, so the top bar
-  starts after them (`lights_inset`). Usage, Reviews and Settings name
+  the sidebar closed the rail still runs the full height and is as wide as the
+  buttons plus their margin either side (`rail::rail_w`), so the buttons sit on
+  its top and every icon is centred under the middle one. Starting the rail
+  under a full-width title row instead left a notch that read as a cut-out. Usage, Reviews and Settings name
   themselves in their own header; the top bar does not repeat it.
 - **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`):
   with more than one machine each machine is a section (reachability and how

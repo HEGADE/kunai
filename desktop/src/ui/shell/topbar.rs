@@ -58,7 +58,7 @@ impl Shell {
         (title, project, status)
     }
 
-    pub(super) fn render_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_topbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let session = self.screen == Screen::Session;
         let (title, project, status) = match self.screen {
@@ -171,10 +171,9 @@ impl Shell {
             right = right.children(self.render_actions(cx));
         }
 
-        // With the sidebar closed this bar is the window's whole title row:
-        // on a Mac it starts after the window buttons, and the toggle then
-        // sits over the rail's column (rail.rs).
-        let left_pad = if self.collapsed { super::rail::title_row_pad(window) } else { 16. };
+        // Closed, the bar starts after the rail (which holds the window
+        // buttons on a Mac) with the toggle first.
+        let left_pad = if self.collapsed { 10. } else { 16. };
         // The empty part of the bar is the window's title bar: it drags.
         self.drag_area(div().id("topbar"), cx)
             .h(px(54.))
@@ -184,8 +183,7 @@ impl Shell {
             .gap(px(6.))
             .pl(px(left_pad))
             .pr(px(14.))
-            // Closed, the sidebar's toggle sits first in the bar, right after
-            // the window buttons, rather than alone at the top of the rail.
+            // Closed, the sidebar's toggle sits first in the bar.
             .when(self.collapsed, |d| d.child(self.toggle_button(cx)))
             .child(left)
             .child(right)
