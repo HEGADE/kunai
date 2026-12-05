@@ -19,11 +19,13 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
     svg().path(icon(name)).size(px(size)).flex_none().text_color(color)
 }
 
-/// A row's hover, and the active nav item's fill.
-pub(super) const HOVER: u32 = 0xf4f2ee;
+// On the sidebar's warm ground (shell/mod.rs SIDE_BG), a hovered row lifts a
+// step lighter and the selected one lighter still, so neither sinks into it.
+pub(super) const HOVER: u32 = 0xf8f6f2;
+pub(super) const SELECTED: u32 = 0xfdfcfa;
 /// The account card at the foot of the sidebar, and its hover.
-const CARD: u32 = 0xf6f4f0;
-const CARD_HOVER: u32 = 0xf0ede8;
+const CARD: u32 = 0xfaf8f5;
+const CARD_HOVER: u32 = 0xfdfcfa;
 
 impl Shell {
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -39,7 +41,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(theme::calm().sunk))
+            .hover(|s| s.bg(rgb(HOVER)))
             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)))
             .child(ico("sidebar-simple", 18., t.text2))
     }
@@ -197,7 +199,7 @@ impl Shell {
             .child(square)
             .text_size(px(13.5))
             .cursor_pointer()
-            .when(on, |d| d.bg(t.sunk))
+            .when(on, |d| d.bg(rgb(SELECTED)).shadow_xs())
             .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
             .children(mark)
             .child(
@@ -243,7 +245,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
+                .hover(|s| s.bg(rgb(HOVER)))
                 .child(mark)
                 .on_click(open)
                 .into_any_element();
@@ -331,8 +333,8 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when(active, |d| d.bg(theme::calm().sunk))
-                .hover(|s| s.bg(theme::calm().sunk))
+                .when(active, |d| d.bg(rgb(SELECTED)))
+                .hover(|s| s.bg(rgb(HOVER)))
                 .child(child)
         };
         let new = div()
@@ -434,7 +436,7 @@ fn nav_item(
         .gap(px(10.))
         .text_size(px(14.))
         .cursor_pointer()
-        .when(active, |d| d.bg(t.sunk).font_weight(FontWeight::MEDIUM))
+        .when(active, |d| d.bg(rgb(SELECTED)).shadow_xs().font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.hover(|s| s.bg(rgb(HOVER))))
         .child(icon)
         .child(label)

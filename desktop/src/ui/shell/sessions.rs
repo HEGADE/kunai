@@ -230,7 +230,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(theme::calm().sunk))
+                            .hover(|s| s.bg(rgb(HOVER)))
                             .child(ico("plus", 12., t.text2))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
@@ -295,7 +295,7 @@ impl Shell {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .hover(|s| s.bg(theme::calm().sunk))
+                                .hover(|s| s.bg(rgb(HOVER)))
                                 .child(ico("plus", 12., t.text2))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();

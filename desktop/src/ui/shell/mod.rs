@@ -1609,8 +1609,13 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(t.canvas)
+            // The sidebar is a shade warmer than the page and the page starts at a
+            // hairline, so the two read as separate places without a heavy rule.
+            .border_l_1()
+            .border_color(gpui::rgb(SIDE_EDGE))
             .child(self.render_topbar(window, cx))
             .child(self.render_screen(window, cx));
+        let side_bg = gpui::rgb(SIDE_BG);
 
         let dock = self.render_dock(window, cx);
         let overlay = self.render_overlay(window, cx);
@@ -1648,7 +1653,7 @@ impl Render for Shell {
             .relative()
             .size_full()
             .flex()
-            .bg(t.canvas)
+            .bg(side_bg)
             .text_color(t.text)
             .font_family(theme::SANS)
             .child(self.render_sidebar(window, cx))
@@ -1659,6 +1664,11 @@ impl Render for Shell {
             .children(toasts)
     }
 }
+
+/// The sidebar's ground (the window behind it), a shade warmer than the page,
+/// and the hairline where the page begins.
+const SIDE_BG: u32 = 0xf3f0ea;
+const SIDE_EDGE: u32 = 0xe6e1d8;
 
 /// The scrim behind a dialog.
 pub(crate) fn scrim_color() -> gpui::Rgba {

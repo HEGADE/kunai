@@ -30,7 +30,7 @@ impl Tint {
             Tint::Peach => (rgb(0xfff1ea), rgb(0xc95a33)),
             Tint::Purple => (rgb(0xf3edff), rgb(0x7a52d9)),
             Tint::Green => (rgb(0xeaf7f0), rgb(0x2f8a5c)),
-            Tint::Grey => (rgb(0xf2f1ee), theme::calm().text2),
+            Tint::Grey => (rgb(0xebe7e0), theme::calm().text2),
         }
     }
 }
