@@ -251,6 +251,8 @@ impl super::ConversationView {
                     div()
                         .w_full()
                         .max_w(px(760.))
+                        // The composer's own padding, so the pill starts on its box's
+                        // left edge: the same line the dev-server pills start on.
                         .px(px(28.))
                         .child(div().relative().w_full().h(px(ROW)).child(measure).child(pill)),
                 )

@@ -6,9 +6,9 @@ use gpui::SharedString;
 
 /// The row the pill occupies, reserved while it is shown.
 pub const ROW: f32 = 28.;
-/// Where the pill starts, in from the composer box's left edge: level with the
-/// start of the composer's text, a hair before it as the design has it.
-pub const INSET: f32 = 18.;
+/// Where the pill starts, in from the composer box's left edge: on the edge
+/// itself, so it lines up with the dev-server pills in the row beneath it.
+pub const INSET: f32 = 0.;
 
 /// A numbered circle, its ring included, and how far along the next one sits:
 /// 5px of overlap, which the ring keeps legible.
