@@ -148,6 +148,12 @@ pub struct Shell {
     /// Fixture mode's sidebar rows; None when talking to a server.
     fixture_rows: Option<Vec<SessionSummary>>,
     open: Option<OpenSession>,
+    /// The tabs, in the order they were opened (session ids). The open
+    /// session is one of them; the others are parked with their sockets still
+    /// live, so each tab's dot reports its session's real state and switching
+    /// back paints at once.
+    tabs: Vec<String>,
+    parked: Vec<OpenSession>,
     /// The row shown as selected.
     selected: Option<String>,
     /// The past session being resumed, so its row can say so.
@@ -205,6 +211,8 @@ impl Shell {
             offline: None,
             fixture_rows: None,
             open: None,
+            tabs: Vec::new(),
+            parked: Vec::new(),
             selected: None,
             resuming: None,
             shared: None,
@@ -393,8 +401,26 @@ impl Shell {
     fn open_session(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_string());
         self.screen = Screen::Session;
+        if !self.tabs.iter().any(|t| t == id) {
+            self.tabs.push(id.to_string());
+        }
         if self.open.as_ref().is_some_and(|o| o.id == id) {
             self.push_conversation(cx);
+            cx.notify();
+            return;
+        }
+        // The tab being left keeps its socket: it is an agent that goes on
+        // working while another is looked at.
+        if let Some(prev) = self.open.take() {
+            if self.tabs.contains(&prev.id) {
+                self.parked.push(prev);
+            }
+        }
+        if let Some(i) = self.parked.iter().position(|o| o.id == id) {
+            let o = self.parked.remove(i);
+            self.open = Some(o);
+            self.push_conversation(cx);
+            self.refresh_shared(id, cx);
             cx.notify();
             return;
         }
@@ -422,17 +448,8 @@ impl Shell {
                 }
             }
         });
-        // Until the backlog lands, show the session's name and nothing of the
-        // previous one.
-        let placeholder = Conversation {
-            id: Some(id.into()),
-            title: crate::api::chat::display_title(&chat.title),
-            project: crate::api::chat::project_name(&chat.cwd),
-            model_label: crate::api::chat::model_label(&chat.model, &self.stats.model_versions),
-            ..Default::default()
-        };
-        self.conversation.update(cx, |v, cx| v.set_conversation(placeholder, cx));
         self.open = Some(OpenSession { id: id.to_string(), socket, chat, status: ConnStatus::Connecting, _task: task });
+        self.push_conversation(cx);
         self.refresh_shared(id, cx);
         cx.notify();
     }
@@ -468,6 +485,32 @@ impl Shell {
         }
     }
 
+    /// A tab's session, open or parked.
+    fn tab_session(&self, id: &str) -> Option<&OpenSession> {
+        self.open.as_ref().filter(|o| o.id == id).or_else(|| self.parked.iter().find(|o| o.id == id))
+    }
+
+    /// Closing a tab only detaches the view: the session keeps running on its
+    /// machine and stays in the sidebar. Ending it is a separate action. The
+    /// neighbour takes focus, as in a terminal; the last one leaves for home.
+    fn close_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(i) = self.tabs.iter().position(|t| t == id) else { return };
+        self.tabs.remove(i);
+        self.parked.retain(|o| o.id != id);
+        if self.open.as_ref().is_some_and(|o| o.id == id) {
+            self.open = None;
+            // Off the session screen nothing on screen should change under the
+            // reader: the next tab is chosen when one is clicked.
+            if self.screen == Screen::Session {
+                match self.tabs.get(i).or_else(|| i.checked_sub(1).and_then(|j| self.tabs.get(j))).cloned() {
+                    Some(next) => self.open_session(&next, cx),
+                    None => self.go_home(cx),
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// Drops the open session's socket and attaches again: after the server
     /// respawned it (another account), so the new process's numbering is read
     /// from the start.
@@ -478,7 +521,11 @@ impl Shell {
     }
 
     fn on_socket(&mut self, id: &str, batch: Vec<SocketUpdate>, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_mut().filter(|o| o.id == id) else { return };
+        let active = self.open.as_ref().is_some_and(|o| o.id == id);
+        let Some(open) = self.open.as_mut().filter(|o| o.id == id).or_else(|| self.parked.iter_mut().find(|o| o.id == id))
+        else {
+            return;
+        };
         let now = now_ms();
         for u in batch {
             match u {
@@ -486,7 +533,8 @@ impl Shell {
                 SocketUpdate::Event(ev) => open.chat.apply(*ev, now),
             }
         }
-        if open.chat.ready && self.screen == Screen::Session {
+        // A parked tab only needs its dot repainted.
+        if active && open.chat.ready && self.screen == Screen::Session {
             self.push_conversation(cx);
         }
         cx.notify();
@@ -495,6 +543,17 @@ impl Shell {
     fn push_conversation(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else { return };
         if !open.chat.ready {
+            // Until the backlog lands, show the session's name and nothing of
+            // the previous one.
+            let chat = &open.chat;
+            let placeholder = Conversation {
+                id: Some(open.id.as_str().into()),
+                title: crate::api::chat::display_title(&chat.title),
+                project: crate::api::chat::project_name(&chat.cwd),
+                model_label: crate::api::chat::model_label(&chat.model, &self.stats.model_versions),
+                ..Default::default()
+            };
+            self.conversation.update(cx, |v, cx| v.set_conversation(placeholder, cx));
             return;
         }
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
@@ -863,6 +922,8 @@ impl Shell {
             return;
         }
         self.open = None;
+        self.tabs.clear();
+        self.parked.clear();
         self.live.clear();
         self.history.clear();
         self.stats = Stats::default();
@@ -929,6 +990,8 @@ impl Shell {
         self.call(cx, { let s = sid.clone(); move |c| c.close_session(&s) }, move |this, res, cx| match res {
             Ok(()) => {
                 this.live.retain(|m| m.id != sid);
+                // The session is gone, so its tab goes with it.
+                this.close_tab(&sid, cx);
                 if this.open.as_ref().is_some_and(|o| o.id == sid) {
                     this.open = None;
                     if this.screen == Screen::Session {
@@ -1019,7 +1082,7 @@ impl Shell {
                 let mut looping = false;
                 // The open session's socket knows more than the poll: its state
                 // is a cycle fresher, and only it knows about a running loop.
-                if let Some(o) = self.open.as_ref().filter(|o| o.id == m.id && o.chat.heard) {
+                if let Some(o) = self.tab_session(&m.id).filter(|o| o.chat.heard) {
                     // Untitled everywhere stays called by its folder, as the web does.
                     if m.title.trim().is_empty() && !o.chat.title.trim().is_empty() {
                         row.title = o.chat.display_title();
