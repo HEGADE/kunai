@@ -1,9 +1,12 @@
-// The pieces every Settings section is made of, in the Calm look: a card of
-// rows, a row's name and the line under it, buttons in four weights, the
-// switch, a status dot, and a small menu for picking one of a few values.
+// The pieces every Settings section is made of, in the Calm look. A section is
+// part of one long page, so its rows are LIGHT: a name on the left, the
+// control on the right, a hairline between rows and no box around them. The
+// only thing set apart is a step in progress (`flow`), marked by a rule down
+// its left side like an aside in a document.
 //
-// The shapes follow the web's settings.css (card, row, button, field) so the
-// two clients read as the same screen in two registers.
+// Also here: buttons in four weights, the switch, a status dot, a checkbox, a
+// segmented control and a small menu for picking one of a few values. `card`
+// is the boxed list the Add a machine sheet uses, which floats over the app.
 
 use crate::assets::icon;
 use crate::theme;
@@ -16,24 +19,88 @@ pub fn ico(name: &str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(icon(name)).size(px(size)).flex_none().text_color(color)
 }
 
-/// The bordered box a section's rows sit in.
+/// A bordered box of rows, for a sheet floating over the app.
 pub fn card() -> Div {
     let t = theme::calm();
     div().flex().flex_col().rounded(px(12.)).border_1().border_color(t.line).bg(t.box_bg).overflow_hidden()
 }
 
-/// One row of a card. Rows after the first get a hairline above (`first`
-/// false), which is what makes a card read as a list.
+/// A section's rows: flush with its heading, no box.
+pub fn list() -> Div {
+    div().flex().flex_col()
+}
+
+/// One row of a list. Rows after the first get a hairline above (`first`
+/// false), which is all it takes to read as a list.
 pub fn row(first: bool) -> Div {
     let t = theme::calm();
     div()
         .flex()
         .items_center()
         .gap(px(12.))
-        .px(px(16.))
         .py(px(12.))
-        .min_h(px(54.))
+        .min_h(px(52.))
         .when(!first, |d| d.border_t_1().border_color(t.line))
+}
+
+/// A step in progress (signing an account in, a new schedule): set off by a
+/// rule down its left side rather than a box, so the page stays one surface.
+pub fn flow() -> Div {
+    let t = theme::calm();
+    div().mt(px(16.)).mb(px(4.)).pl(px(20.)).py(px(2.)).border_l_2().border_color(t.line_strong).flex().flex_col()
+}
+
+/// A flow's title, and the step it is on.
+pub fn flow_head(title: impl Into<SharedString>, step: Option<&str>) -> Div {
+    let t = theme::calm();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .mb(px(10.))
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(title.into()))
+        .children(step.map(|s| div().text_size(px(12.)).text_color(t.text3).child(s.to_string())))
+}
+
+/// A section with nothing in it yet: one quiet line, and the way to start.
+pub fn empty(text: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
+    let t = theme::calm();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(14.))
+        .child(div().text_size(px(13.5)).text_color(t.text3).child(text.into()))
+        .children(action)
+}
+
+/// The quiet "+ Add ..." under a list that already has something in it.
+pub fn add_button(id: impl Into<ElementId>, text: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let t = theme::calm();
+    div()
+        .id(id.into())
+        .mt(px(6.))
+        .h(px(30.))
+        .px(px(8.))
+        .ml(px(-8.))
+        .rounded(px(8.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(7.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.text2)
+        .hover(|s| s.bg(theme::calm().sunk))
+        .child(ico("plus", 14., t.text3))
+        .child(text.into())
+        .on_click(on_click)
+}
+
+/// An action strip under a list or flow: buttons in a row.
+pub fn actions() -> Div {
+    div().mt(px(14.)).flex().flex_wrap().items_center().gap(px(8.))
 }
 
 /// The left side of a row: a name and, under it, what it means.
@@ -71,16 +138,22 @@ pub fn mono_text(s: impl Into<SharedString>) -> Div {
     div().font_family(theme::MONO).text_size(px(12.)).line_height(px(18.)).text_color(t.text2).child(s.into())
 }
 
-/// A note under a card: what to know, said once.
+/// A note under a list: what to know, said once.
 pub fn note(s: impl Into<SharedString>) -> Div {
     let t = theme::calm();
-    div().mt(px(10.)).text_size(px(12.5)).line_height(px(19.)).text_color(t.text3).max_w(px(600.)).child(s.into())
+    div().mt(px(12.)).text_size(px(12.5)).line_height(px(19.)).text_color(t.text3).max_w(px(600.)).child(s.into())
 }
 
 /// A small heading between two groups inside one section.
 pub fn subhead(s: impl Into<SharedString>) -> Div {
     let t = theme::calm();
-    div().mt(px(24.)).mb(px(8.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text2).child(s.into())
+    div().mt(px(26.)).mb(px(2.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(s.into())
+}
+
+/// A paragraph of explanation under a section's blurb.
+pub fn lead(s: impl Into<SharedString>) -> Div {
+    let t = theme::calm();
+    div().mb(px(8.)).text_size(px(13.5)).line_height(px(20.)).text_color(t.text2).max_w(px(600.)).child(s.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

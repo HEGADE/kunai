@@ -3,7 +3,7 @@
 // shortcut, set by pressing it rather than by spelling it.
 
 use super::SettingsView;
-use super::widgets::{self, Weight, button, card, row};
+use super::widgets::{self, Weight, button, row};
 use crate::theme;
 use gpui::{Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, SharedString, Window, div, prelude::*, px};
 
@@ -151,7 +151,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(card().child(shortcut_row))
+            .child(widgets::list().child(shortcut_row))
             .children(error.map(|e| widgets::bad_text(e)))
             .into_any_element()
     }

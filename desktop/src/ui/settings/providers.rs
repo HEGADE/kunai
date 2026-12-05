@@ -13,12 +13,14 @@
 // screen and the web's cannot disagree. Once saved the key never comes back:
 // a row says only that one is set, and editing without retyping keeps it.
 
+mod flow;
+
 use super::{SettingsView, fail};
-use super::widgets::{self, Weight, button, card, row};
+use super::widgets::{self, Weight, button, row};
 use crate::api::settings::{Api, LoginStart, LoginStatus, Provider, ProviderKind, req};
 use crate::theme;
 use crate::ui::brand::{self, Brand};
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use std::collections::HashMap;
 
 /// The slots a keyed provider maps, in the order they are shown.
@@ -329,18 +331,17 @@ impl SettingsView {
         });
     }
 
+
     pub(super) fn render_providers(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let p = &self.prov;
-        let mut out = div().flex().flex_col().child(
-            div().mb(px(14.)).text_size(px(13.5)).line_height(px(20.)).text_color(t.text2).max_w(px(600.)).child(
-                "Sign in once and kunai talks to the provider for you. Tools, edits and commands work exactly as they do on Claude; only the model behind them changes.",
-            ),
-        );
+        let mut out = div().flex().flex_col().child(widgets::lead(
+            "Sign in once and kunai talks to the provider for you. Tools, edits and commands work exactly as they do on Claude; only the model behind them changes.",
+        ));
         if let Some(e) = &p.error {
-            out = out.child(widgets::bad_text(e.clone()).mb(px(10.)));
+            out = out.child(widgets::bad_text(e.clone()).mb(px(6.)));
         }
-        let mut list = card();
+        let mut list = widgets::list();
         if !p.loaded {
             list = list.child(row(true).child(widgets::sub_text("Checking\u{2026}")));
         }
@@ -361,7 +362,7 @@ impl SettingsView {
                 row(i == 0)
                     .child(brand::mark(brand_of_kind(&pr.kind, &pr.name, &model), 16.))
                     .child(widgets::label(pr.name.clone(), sub))
-                    .when(!model.is_empty(), |d| d.child(widgets::mono_text(model)))
+                    .when(!model.is_empty(), |d| d.child(widgets::mono_text(model).text_color(t.text3)))
                     .children(edit)
                     .child(button(
                         SharedString::from(format!("remove-provider-{i}")),
@@ -372,245 +373,26 @@ impl SettingsView {
                     )),
             );
         }
-        if p.step == Step::Idle {
-            list = list.child(
-                row(p.list.is_empty() && p.loaded)
-                    .id("add-provider")
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme::calm().canvas))
-                    .child(div().size(px(22.)).rounded_full().bg(t.sunk).flex().items_center().justify_center().child(widgets::ico("plus", 13., t.text2)))
-                    .child(widgets::label(
-                        "Add provider",
-                        Some(if p.kinds.is_empty() { "Sign in to Codex, Grok or Kimi" } else { "Sign in to Codex, Grok or Kimi, or paste a GLM key" }.into()),
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prov.step = Step::Type;
-                        cx.notify();
-                    })),
-            );
-        }
         out = out.child(list);
+        if p.step == Step::Idle && p.loaded {
+            let start = cx.listener(|this, _, _, cx| {
+                this.prov.step = Step::Type;
+                cx.notify();
+            });
+            out = out.child(if p.list.is_empty() {
+                let what = if p.kinds.is_empty() { "No providers yet. Sign in to Codex, Grok or Kimi." } else { "No providers yet. Sign in to Codex, Grok or Kimi, or paste a GLM key." };
+                widgets::empty(what, Some(button("add-provider", "Add provider", Weight::Solid, true, start).into_any_element()))
+            } else {
+                div().child(widgets::add_button("add-provider", "Add provider", start))
+            });
+        }
         if p.step != Step::Idle {
             out = out.child(self.render_provider_flow(cx));
         }
         out.into_any_element()
     }
-
-    fn render_provider_flow(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        let p = &self.prov;
-        let name = p.picked.map(|i| KINDS[i].name).unwrap_or("");
-        let head = |s: String| div().mb(px(10.)).text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(s);
-        let cancel = |enabled: bool, cx: &mut Context<Self>| {
-            button("provider-cancel", "Cancel", Weight::Ghost, enabled, cx.listener(|this, _, _, cx| {
-                this.reset_provider_flow(cx);
-                cx.notify();
-            }))
-        };
-        let mut flow = card().mt(px(14.)).p(px(18.));
-        match p.step {
-            Step::Type => {
-                let mut kinds = div().flex().gap(px(10.));
-                for (i, k) in KINDS.iter().enumerate() {
-                    let busy = p.busy;
-                    kinds = kinds.child(
-                        div()
-                            .id(SharedString::from(format!("kind-{}", k.id)))
-                            .flex_1()
-                            .p(px(14.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(t.line_strong)
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .when(busy && p.picked == Some(i), |d| d.bg(t.sunk))
-                            .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().canvas)))
-                            .child(div().mb(px(6.)).child(brand::mark(brand_of_kind(k.id, k.name, ""), 18.)))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(k.name))
-                            .child(widgets::sub_text(k.hint))
-                            .on_click(cx.listener(move |this, _, _, cx| this.begin_provider(i, cx))),
-                    );
-                }
-                for (i, k) in p.kinds.iter().enumerate() {
-                    let busy = p.busy;
-                    kinds = kinds.child(
-                        div()
-                            .id(SharedString::from(format!("kind-{}", k.id)))
-                            .flex_1()
-                            .p(px(14.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(t.line_strong)
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().canvas)))
-                            .child(div().mb(px(6.)).child(brand::mark(brand_of_kind(&k.id, &k.name, ""), 18.)))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(k.name.clone()))
-                            .child(widgets::sub_text(k.hint.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.begin_keyed(i, None, cx))),
-                    );
-                }
-                flow = flow
-                    .child(head("Choose a provider".into()))
-                    .child(kinds)
-                    .children(p.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(div().mt(px(14.)).flex().justify_end().child(cancel(true, cx)));
-            }
-            Step::Link => {
-                let can = !p.busy && !self.text(&self.inputs.provider_code, cx).trim().is_empty();
-                let (url, url2) = (p.url.clone(), p.url.clone());
-                flow = flow
-                    .child(head(format!("Sign in to {name}")))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .line_height(px(20.))
-                            .text_color(t.text2)
-                            .mb(px(8.))
-                            .child("Open the sign-in page, authorize the account, then paste the URL it lands on back here."),
-                    )
-                    .child(widgets::sub_text(
-                        "The link opens the provider, not kunai, so credentials never touch it. The page may end on a \"can't reach this site\" error; that is expected. Copy the whole address from the browser bar and paste it below.",
-                    ))
-                    .child(
-                        div()
-                            .mt(px(14.))
-                            .flex()
-                            .gap(px(8.))
-                            .child(button("provider-open", "Open the sign-in page", Weight::Solid, !url.is_empty(), move |_, _, cx| cx.open_url(&url)))
-                            .child(button(
-                                "provider-copy",
-                                if p.copied { "Copied" } else { "Copy link" },
-                                Weight::Plain,
-                                !url2.is_empty(),
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url2.clone()));
-                                    this.prov.copied = true;
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(div().mt(px(16.)).child(widgets::field_label("Paste the callback URL or code")).child(self.inputs.provider_code.clone()))
-                    .children(p.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(!p.busy, cx)).child(button(
-                        "provider-continue",
-                        if p.busy { "Signing in\u{2026}" } else { "Continue" },
-                        Weight::Solid,
-                        can,
-                        cx.listener(|this, _, _, cx| this.finish_provider_login(cx)),
-                    )));
-            }
-            Step::Model | Step::Saving => {
-                let saving = p.step == Step::Saving;
-                flow = flow.child(head(format!("Pick a model for {name}")));
-                if p.busy && p.models.is_empty() && !saving {
-                    flow = flow.child(widgets::sub_text("Reading the models\u{2026}"));
-                } else if p.models.is_empty() {
-                    flow = flow.child(widgets::sub_text("No models reported yet. The sign-in may still be settling; cancel and try again in a moment."));
-                } else {
-                    let items: Vec<(String, String)> = p.models.iter().map(|m| (m.clone(), m.clone())).collect();
-                    let chosen = p.chosen.clone();
-                    let picker = self.menu_field("provider-model", chosen.clone(), items, &chosen, cx, |this, v, _| this.prov.chosen = v);
-                    flow = flow
-                        .child(widgets::field_label("Model"))
-                        .child(picker)
-                        .child(widgets::sub_text("Every in-app model slot maps to this, so any pick runs it.").mt(px(6.)));
-                }
-                let p = &self.prov;
-                let can = !p.chosen.is_empty() && !saving;
-                flow = flow
-                    .children(p.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(!saving, cx)).child(button(
-                        "provider-add",
-                        if saving { "Adding\u{2026}" } else { "Add provider" },
-                        Weight::Solid,
-                        can,
-                        cx.listener(|this, _, _, cx| this.save_provider(cx)),
-                    )));
-            }
-            Step::Key => {
-                let Some(kind) = p.keyed.and_then(|i| p.kinds.get(i)).cloned() else { return flow };
-                let editing = p.editing.clone();
-                let busy = p.busy;
-                let typed = !self.text(&self.inputs.provider_key, cx).trim().is_empty();
-                let title = if editing.is_empty() { format!("Add {}", kind.name) } else { format!("Edit {editing}") };
-                let key_url = kind.key_url.clone();
-                flow = flow
-                    .child(
-                        div()
-                            .mb(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(brand::mark(brand_of_kind(&kind.id, &kind.name, ""), 18.))
-                            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(title)),
-                    )
-                    .child(div().text_size(px(13.5)).line_height(px(20.)).text_color(t.text2).max_w(px(600.)).child(format!(
-                        "The agent talks to {} directly with your API key, so nothing runs in between. The key stays on this machine and is never shown again.",
-                        kind.name
-                    )))
-                    .child(
-                        div()
-                            .mt(px(16.))
-                            .child(widgets::field_label("API key"))
-                            .child(self.inputs.provider_key.clone())
-                            .child(
-                                div()
-                                    .mt(px(6.))
-                                    .flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .child(widgets::sub_text(if editing.is_empty() {
-                                        "From your z.ai account's API keys page.".to_string()
-                                    } else {
-                                        "Leave it empty to keep the saved key.".to_string()
-                                    }))
-                                    .when(!key_url.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .id("provider-key-page")
-                                                .text_size(px(12.5))
-                                                .text_color(t.accent)
-                                                .cursor_pointer()
-                                                .hover(|s| s.underline())
-                                                .child("Open it")
-                                                .on_click(move |_, _, cx| cx.open_url(&key_url)),
-                                        )
-                                    }),
-                            ),
-                    );
-                // One picker per slot, side by side: the CLI decides which
-                // slot it spawns under, so each needs a model.
-                let mut pickers = div().mt(px(16.)).flex().gap(px(10.));
-                for (slot, label) in SLOTS {
-                    let current = self.prov.slots.get(slot).cloned().unwrap_or_default();
-                    let items: Vec<(String, String)> = kind.models.iter().map(|m| (m.clone(), m.clone())).collect();
-                    let s = slot.to_string();
-                    let picker = self.menu_field(&format!("glm-slot-{slot}"), current.clone(), items, &current, cx, move |this, v, _| {
-                        this.prov.slots.insert(s.clone(), v);
-                    });
-                    pickers = pickers.child(div().flex_1().min_w_0().child(widgets::field_label(label)).child(picker));
-                }
-                let can = !busy && (typed || !editing.is_empty());
-                flow = flow
-                    .child(pickers)
-                    .child(widgets::sub_text("A model ending in [1m] has the 1M-token context window; z.ai's defaults are filled in.").mt(px(8.)))
-                    .children(self.prov.flow_error.clone().map(|e| widgets::bad_text(e).mt(px(10.))))
-                    .child(div().mt(px(14.)).flex().justify_end().gap(px(8.)).child(cancel(!busy, cx)).child(button(
-                        "provider-save-key",
-                        if busy { "Saving\u{2026}" } else if editing.is_empty() { "Add provider" } else { "Save" },
-                        Weight::Solid,
-                        can,
-                        cx.listener(|this, _, _, cx| this.save_keyed_provider(cx)),
-                    )));
-            }
-            Step::Idle => {}
-        }
-        flow
-    }
 }
+
 
 #[cfg(test)]
 mod tests {
