@@ -594,7 +594,8 @@ impl QuickPanel {
             } else if f.asked.is_none() {
                 body = body.child(div().text_size(px(13.5)).text_color(t.text3).child("Nothing said yet."));
             }
-            if let Some(live) = f.live.clone() {
+            // While an ask is waiting, its card says everything the live line would.
+            if let Some(live) = f.live.clone().filter(|_| f.ask.is_none()) {
                 body = body.child(
                     div()
                         .flex()

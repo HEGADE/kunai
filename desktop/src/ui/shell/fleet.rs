@@ -120,6 +120,7 @@ impl Shell {
             self.home.project = self.project_choices().into_iter().next();
             self.probe_repo(cx);
         }
+        self.push_quick(cx);
         cx.notify();
     }
 

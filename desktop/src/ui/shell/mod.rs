@@ -22,6 +22,7 @@ pub mod toast;
 mod topbar;
 mod worktree;
 mod previews;
+mod quick;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -167,6 +168,8 @@ pub struct Shell {
     /// back paints at once.
     tabs: Vec<String>,
     parked: Vec<OpenSession>,
+    /// The quick panel, while it is open.
+    quick: Option<quick::QuickHost>,
     /// The row shown as selected.
     selected: Option<String>,
     /// The past session being resumed, so its row can say so.
@@ -242,6 +245,7 @@ impl Shell {
             open: None,
             tabs: Vec::new(),
             parked: Vec::new(),
+            quick: None,
             selected: None,
             resuming: None,
             shared: None,
@@ -368,6 +372,7 @@ impl Shell {
         }
         toast::expire(cx);
         self.poll_previews(false, cx);
+        self.push_quick(cx);
         cx.notify();
     }
 
@@ -439,7 +444,17 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(client) = self.session_client(id) else { return };
+        let Some(o) = self.connect_session(id, cx) else { return };
+        self.open = Some(o);
+        self.push_conversation(cx);
+        self.refresh_shared(id, cx);
+        cx.notify();
+    }
+
+    /// A live connection to a session, following its events; the caller
+    /// decides whether it is the open one, a parked tab, or the quick panel's.
+    fn connect_session(&mut self, id: &str, cx: &mut Context<Self>) -> Option<OpenSession> {
+        let client = self.session_client(id)?;
         let (socket, mut rx) = SessionSocket::open(&client, id);
         let mut chat = ChatState::new(id);
         if let Some(m) = self.live.iter().find(|m| m.id == id) {
@@ -463,10 +478,7 @@ impl Shell {
                 }
             }
         });
-        self.open = Some(OpenSession { id: id.to_string(), socket, chat, status: ConnStatus::Connecting, _task: task });
-        self.push_conversation(cx);
-        self.refresh_shared(id, cx);
-        cx.notify();
+        Some(OpenSession { id: id.to_string(), socket, chat, status: ConnStatus::Connecting, _task: task })
     }
 
     /// Whether the open session is shared, so Share can say "Shared" at rest.
@@ -557,6 +569,7 @@ impl Shell {
         if active && open.chat.ready && self.screen == Screen::Session {
             self.push_conversation(cx);
         }
+        self.push_quick(cx);
         cx.notify();
     }
 
@@ -1426,6 +1439,7 @@ impl Render for Shell {
                 this.collapsed = !this.collapsed;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &crate::app::ToggleQuick, _, cx| this.toggle_quick(cx)))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 this.go_home(cx);
                 this.home_composer.update(cx, |c, cx| c.focus(window, cx));

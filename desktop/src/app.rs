@@ -6,7 +6,7 @@ use crate::ui::shell::{Options, Shell};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
 
-actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss]);
+actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss, ToggleQuick]);
 
 /// The server's plain-HTTP loopback listener: every install serves one.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8443";
@@ -108,6 +108,9 @@ pub fn run() {
             KeyBinding::new(keys[1], NewSession, None),
             KeyBinding::new(keys[2], Search, None),
             KeyBinding::new(keys[3], Quit, None),
+            // The quick panel from inside the app; from anywhere else, the
+            // global shortcut (src/hotkey.rs) does the same.
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-space" } else { "ctrl-shift-space" }, ToggleQuick, None),
             // Escape closes whatever menu or dialog is open; a text field that
             // is focused answers it first.
             KeyBinding::new("escape", Dismiss, Some("Shell")),

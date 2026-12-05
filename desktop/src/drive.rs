@@ -18,6 +18,9 @@
 //   clip:PATH      a PNG put on the clipboard as an image
 //   t:word         type each character of the word ("t:hi" types h, i)
 //   anything else  a keystroke as GPUI spells it: "enter", "cmd-k", "escape"
+// Input goes to the newest open window (a panel the app opened, say), falling
+// back to the window the script was started on. Newest rather than "active":
+// a display with no window manager never moves focus between windows.
 // Every step is echoed to stderr as "drive: <step>", so a log shows where a
 // run got to.
 
@@ -41,7 +44,8 @@ pub fn drive(window: AnyWindowHandle, script: String, delay: Duration, cx: &mut 
     .detach();
 }
 
-async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
+async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
+    let window = cx.update(|cx| cx.windows().last().copied()).unwrap_or(started_on);
     let pos = |s: &str| {
         let mut xy = s.split(',').filter_map(|v| v.parse::<f32>().ok());
         Some(point(px(xy.next()?), px(xy.next()?)))
