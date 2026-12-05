@@ -37,18 +37,6 @@ enum Item {
     Project { key: u64, info: ProjectInfo },
 }
 
-impl Item {
-    fn key(&self) -> u64 {
-        match self {
-            Item::User { key, .. }
-            | Item::Assistant { key, .. }
-            | Item::Compact { key, .. }
-            | Item::Loop { key, .. }
-            | Item::Project { key, .. } => *key,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct ToolResult {
     content: String,
