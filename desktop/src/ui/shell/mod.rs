@@ -18,6 +18,7 @@ mod sidebar;
 pub mod toast;
 mod topbar;
 mod worktree;
+mod previews;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -163,6 +164,8 @@ pub struct Shell {
     shared: Option<(String, bool)>,
     /// The open session's worktree, when it works in one.
     wt: worktree::WtCard,
+    /// What the open session is serving.
+    previews: previews::PreviewCard,
     home: HomeState,
     overlay: Option<Overlay>,
     poll_task: Option<Task<()>>,
@@ -220,6 +223,7 @@ impl Shell {
             resuming: None,
             shared: None,
             wt: worktree::WtCard::default(),
+            previews: previews::PreviewCard::default(),
             home: HomeState {
                 project: None,
                 model: "opus".into(),
@@ -345,6 +349,7 @@ impl Shell {
             self.push_conversation(cx);
         }
         toast::expire(cx);
+        self.poll_previews(false, cx);
         cx.notify();
     }
 
@@ -561,6 +566,7 @@ impl Shell {
             return;
         }
         self.probe_worktree(false, cx);
+        self.poll_previews(false, cx);
         let Some(open) = self.open.as_ref() else { return };
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
         // Pictures, checkpoints and uploads go to the session's own server.
@@ -1259,6 +1265,7 @@ impl Shell {
 
     fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let full = |child: gpui::AnyElement| div().flex_1().min_h_0().flex().flex_col().child(child).into_any_element();
+        let previews = if self.screen == Screen::Session { self.render_previews(cx) } else { None };
         match self.screen {
             Screen::Home => self.render_home(window, cx),
             Screen::Session => div()
@@ -1274,7 +1281,7 @@ impl Shell {
                         .px(px(28.))
                         .pt(px(6.))
                         .pb(px(18.))
-                        .child(div().w_full().max_w(px(760.)).mx_auto().child(self.composer.clone())),
+                        .child(div().w_full().max_w(px(760.)).mx_auto().flex().flex_col().children(previews).child(self.composer.clone())),
                 )
                 .into_any_element(),
             Screen::Usage => match &self.usage_view {

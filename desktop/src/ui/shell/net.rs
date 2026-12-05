@@ -143,6 +143,20 @@ pub struct WorktreeStatus {
     pub files: Option<Vec<String>>,
 }
 
+/// GET /api/sessions/{id}/previews: a port the session's work is serving.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Preview {
+    pub port: i64,
+    pub command: String,
+    pub local: bool,
+    /// Where another device can open it, when it can.
+    pub url: String,
+    pub forwarding: bool,
+    /// Dismissed for this session; sent so the card can say how many it holds back.
+    pub hidden: bool,
+}
+
 /// POST /api/worktrees/merge's answer.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -402,6 +416,22 @@ impl Client {
     pub fn delete_worktree(&self, path: &str, force: bool) -> Result<()> {
         let q = if force { "&force=1" } else { "" };
         self.request("DELETE", &format!("/api/worktrees?path={}{q}", encode(path)), None).map(|_| ())
+    }
+
+    /// GET /api/sessions/{id}/previews: what the session is serving.
+    pub fn previews(&self, id: &str) -> Result<Vec<Preview>> {
+        Ok(self.fetch::<Option<Vec<Preview>>>("GET", &format!("/api/sessions/{id}/previews"), None)?.unwrap_or_default())
+    }
+
+    /// Share (POST) or stop sharing (DELETE) a port on the tailnet.
+    pub fn forward_preview(&self, id: &str, port: i64, on: bool) -> Result<()> {
+        self.request(if on { "POST" } else { "DELETE" }, &format!("/api/sessions/{id}/previews/{port}"), None).map(|_| ())
+    }
+
+    /// Dismisses a port from the card, or brings it back. Hiding a shared one
+    /// stops the sharing first, server-side.
+    pub fn hide_preview(&self, id: &str, port: i64, hidden: bool) -> Result<()> {
+        self.request("PATCH", &format!("/api/sessions/{id}/previews/{port}"), Some(json!({ "hidden": hidden }))).map(|_| ())
     }
 
     /// POST /api/schedule: a prompt armed for later.
