@@ -12,6 +12,7 @@
 //                  the window's size; the virtual display scripts/shot.sh uses)
 //   move:X,Y       the pointer moves there (hover)
 //   wait:MS        pause
+//   wheel:X,Y,DY   the wheel turned there (positive DY scrolls up)
 //   drop:X,Y,PATH  a file dragged in and dropped there
 //   clip:PATH      a PNG put on the clipboard as an image
 //   t:word         type each character of the word ("t:hi" types h, i)
@@ -64,6 +65,25 @@ async fn run_step(window: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
             .arg(&disp)
             .args(["-frames:v", "1", path])
             .status();
+        return;
+    }
+    // wheel:X,Y,DY -- the wheel turned over that point; positive DY scrolls up.
+    if let Some(rest) = step.strip_prefix("wheel:") {
+        let v: Vec<f32> = rest.split(',').filter_map(|s| s.parse().ok()).collect();
+        let [x, y, dy] = v[..] else { return };
+        let _ = cx.update_window(window, |_, w, cx| {
+            let position = point(px(x), px(y));
+            w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+            w.dispatch_event(
+                PlatformInput::Scroll(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        cx.background_executor().timer(Duration::from_millis(150)).await;
         return;
     }
     // drop:X,Y,PATH -- a file dragged in from outside and released there.

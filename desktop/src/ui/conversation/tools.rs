@@ -32,7 +32,7 @@ pub fn mono_box(sel: &SelHandle, key: (usize, usize), label: Option<&str>, text:
                 .text_size(px(12.5))
                 .line_height(px(19.))
                 .text_color(t.text)
-                .child(div().whitespace_nowrap().child(selectable_text(sel, key, text.replace('\t', "    "), None))),
+                .child(div().whitespace_nowrap().child(selectable_text(sel, key, text.trim_end_matches('\n').replace('\t', "    "), None))),
         )
         .into_any_element()
 }

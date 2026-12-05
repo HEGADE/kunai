@@ -1211,7 +1211,7 @@ fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
             out.push(line(DiffKind::Context, a[i]));
             i += 1;
             j += 1;
-        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+        } else if j < m && (i == n || lcs[i][j + 1] > lcs[i + 1][j]) {
             out.push(line(DiffKind::Added, b[j]));
             j += 1;
         } else {
@@ -1450,5 +1450,19 @@ mod tests {
         assert_eq!(model_label("claude-haiku-4-5-20251001", &v), "Haiku 4.5");
         assert_eq!(clock(102_000), "1:42");
         assert_eq!(strip_cd("cd /a/b && ls -la"), "ls -la");
+    }
+
+    #[test]
+    fn a_replaced_line_reads_removed_then_added() {
+        let kinds: Vec<_> = line_diff("a\ntwo\nz", "a\nthree\nz").into_iter().map(|l| (l.kind, l.text)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (DiffKind::Context, "a".into()),
+                (DiffKind::Removed, "two".into()),
+                (DiffKind::Added, "three".into()),
+                (DiffKind::Context, "z".into()),
+            ]
+        );
     }
 }
