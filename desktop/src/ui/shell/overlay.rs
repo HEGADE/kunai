@@ -54,6 +54,8 @@ pub enum MenuMode {
     Rename,
     Workspace,
     ConfirmDelete,
+    /// Choosing how long to park it.
+    Snooze,
 }
 
 pub struct RowMenu {
@@ -75,6 +77,8 @@ pub struct Target {
     pub cwd: String,
     pub branch: String,
     pub cli: String,
+    /// Parked on the snoozed shelf until (unix ms); 0 for not.
+    pub snoozed_until: i64,
 }
 
 /// One palette result.
@@ -246,6 +250,7 @@ impl Shell {
                 cwd: "/home/me/coding/kunai".into(),
                 branch: "main".into(),
                 cli: "work".into(),
+                snoozed_until: 0,
             });
         }
         if let Some(m) = self.live.iter().find(|m| m.id == id) {
@@ -260,6 +265,7 @@ impl Shell {
                 cwd: m.cwd.clone(),
                 branch: m.branch.clone(),
                 cli: m.cli.clone(),
+                snoozed_until: m.snoozed_until,
             });
         }
         let h = self.history.iter().find(|h| h.id == id).cloned().or_else(|| self.overlay_history().into_iter().find(|h| h.id == id))?;
@@ -273,6 +279,7 @@ impl Shell {
             cwd: h.cwd.clone(),
             branch: h.branch.clone(),
             cli: h.cli.clone(),
+            snoozed_until: h.snoozed_until,
         })
     }
 
@@ -592,6 +599,23 @@ impl Shell {
                             })),
                         ),
                 ),
+            MenuMode::Snooze => {
+                // Resolved when the menu opens, not when the row mounted. A
+                // snoozed session still comes back early the moment it needs you.
+                let mut p = panel(232.).child(
+                    div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(t.text3).child("Snooze until"),
+                );
+                for (i, (label, until)) in crate::api::sidebar::snooze_presets(&jiff::Zoned::now()).into_iter().enumerate() {
+                    let id = target.id.clone();
+                    p = p.child(item(SharedString::from(format!("m-sn-{i}")), label, None, false, false).on_click(cx.listener(
+                        move |this, _: &ClickEvent, w, cx| {
+                            this.close_overlay(w, cx);
+                            this.set_snooze(&id, until, cx);
+                        },
+                    )));
+                }
+                p.child(div().px(px(10.)).pt(px(4.)).pb(px(6.)).text_size(px(12.)).text_color(t.text3).child("It comes back early if it needs you."))
+            }
             MenuMode::Menu => {
                 let id = target.id.clone();
                 let at = m.at;
@@ -605,6 +629,23 @@ impl Shell {
                         }
                     })),
                 );
+                // While it is parked the menu offers to wake it instead.
+                p = if target.snoozed_until > 0 {
+                    p.child(item("m-snooze", "Wake", None, false, false).on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _: &ClickEvent, w, cx| {
+                            this.close_overlay(w, cx);
+                            this.set_snooze(&id, 0, cx);
+                        }
+                    })))
+                } else {
+                    p.child(item("m-snooze", "Snooze\u{2026}", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(Overlay::Menu(m)) = this.overlay.as_mut() {
+                            m.mode = MenuMode::Snooze;
+                        }
+                        cx.notify();
+                    })))
+                };
                 p = p.child(item("m-rename", "Rename", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(false, w, cx))));
                 if target.projects > 1 || !target.workspace.is_empty() {
                     let label = if target.workspace.is_empty() { "Name workspace" } else { "Rename workspace" };

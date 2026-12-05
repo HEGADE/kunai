@@ -128,12 +128,146 @@ pub struct Sidebar {
     pub hidden_groups: usize,
     /// Past sessions not shown (beyond RECENT_MAX or in a hidden folder).
     pub more: bool,
+    /// Parked until a time, or until they need you; each row's note is its
+    /// return ticket ("in 3h").
+    pub snoozed: Vec<SessionSummary>,
+}
+
+/// The note a row back from a snooze carries until it is opened.
+pub const WOKE: &str = "Woke";
+
+// --- snoozing (web lib/snooze.ts) ---
+//
+// A snooze is "not now", never "not even if you're stuck": a snoozed session
+// that stops to ask permission, or finishes a turn after it was parked, has
+// raised its hand and comes off the shelf early. A row back from a snooze and
+// not yet visited says "Woke", since the shelf's sort is static and the row
+// coming back is otherwise easy to miss. Opening it clears the snooze.
+
+/// What the rules need to know, shared by live sessions and past ones (which
+/// can never raise a hand).
+#[derive(Clone, Copy, Default)]
+pub struct Snooze {
+    pub until: i64,
+    pub at: i64,
+    pub awaiting: bool,
+    pub turn_ended_at: i64,
+}
+
+impl Snooze {
+    pub fn raised_hand(&self) -> bool {
+        self.awaiting || (self.turn_ended_at > 0 && self.at > 0 && self.turn_ended_at > self.at)
+    }
+
+    /// On the shelf right now: snoozed, not yet due, and not raising its hand.
+    pub fn shelved(&self, now_ms: i64) -> bool {
+        self.until > now_ms && !self.raised_hand()
+    }
+
+    /// Came back (the time ran out or the hand went up) and not yet visited.
+    pub fn woke(&self, now_ms: i64) -> bool {
+        self.until > 0 && !self.shelved(now_ms)
+    }
+}
+
+/// The countdown a shelved row shows, coarse because nobody reads a shelf to
+/// the minute: "in 45m", "in 3h", "in 2d".
+pub fn snooze_in(until_ms: i64, now_ms: i64) -> String {
+    let mins = ((until_ms - now_ms) as f64 / 60_000.).round().max(1.) as i64;
+    if mins < 60 {
+        return format!("in {mins}m");
+    }
+    let hours = (mins as f64 / 60.).round() as i64;
+    if hours < 24 {
+        return format!("in {hours}h");
+    }
+    format!("in {}d", (hours as f64 / 24.).round() as i64)
+}
+
+/// The four times worth offering, resolved against `now` in its own time
+/// zone (calendar days, so a DST change still lands on 9am). "This evening"
+/// is left out when it is less than an hour away or already past.
+pub fn snooze_presets(now: &jiff::Zoned) -> Vec<(&'static str, i64)> {
+    let ms = |z: &jiff::Zoned| z.timestamp().as_millisecond();
+    let at = |z: &jiff::Zoned, h: i8| z.with().hour(h).minute(0).second(0).subsec_nanosecond(0).build().ok();
+    let plus_days = |n: i64| now.checked_add(jiff::Span::new().days(n)).ok();
+    let mut out = vec![("In 1 hour", ms(now) + 3_600_000)];
+    if let Some(evening) = at(now, 18)
+        && ms(&evening) - ms(now) > 3_600_000
+    {
+        out.push(("This evening", ms(&evening)));
+    }
+    if let Some(t) = plus_days(1).and_then(|d| at(&d, 9)) {
+        out.push(("Tomorrow 9am", ms(&t)));
+    }
+    // Days until next Monday; a Monday goes to the following one.
+    let monday_one = now.weekday().to_monday_one_offset() as i64;
+    let days = match (8 - monday_one) % 7 {
+        0 => 7,
+        d => d,
+    };
+    if let Some(t) = plus_days(days).and_then(|d| at(&d, 9)) {
+        out.push(("Next week", ms(&t)));
+    }
+    out
+}
+
+fn live_snooze(l: &LiveRow) -> Snooze {
+    Snooze {
+        until: l.meta.snoozed_until,
+        at: l.meta.snoozed_at,
+        awaiting: l.row.state == SessionState::AwaitingPermission,
+        turn_ended_at: l.meta.turn_ended_at,
+    }
+}
+
+fn past_snooze(h: &HistoryEntry) -> Snooze {
+    Snooze { until: h.snoozed_until, at: h.snoozed_at, ..Default::default() }
 }
 
 pub fn build(live: &[LiveRow], history: &[HistoryEntry], machine: &str, now_ms: i64) -> Sidebar {
     let mut out = Sidebar::default();
     let is_live = |id: &str| live.iter().any(|l| l.meta.id == id);
     let mtime_of = |id: &str| history.iter().find(|h| h.id == id).and_then(|h| parse_time_ms(&h.mtime));
+
+    // Snoozed rows leave every list for the shelf; a woken one says so.
+    let mut live_rows: Vec<LiveRow> = Vec::new();
+    for l in live {
+        let s = live_snooze(l);
+        let mut row = l.row.clone();
+        if s.shelved(now_ms) {
+            row.note = Some(snooze_in(s.until, now_ms));
+            out.snoozed.push(row);
+            continue;
+        }
+        if s.woke(now_ms) && !l.working() {
+            row.note = Some(WOKE.into());
+        }
+        live_rows.push(LiveRow { meta: l.meta, row, looping: l.looping });
+    }
+    let live = &live_rows[..];
+    let history: Vec<HistoryEntry> = history
+        .iter()
+        .filter(|h| {
+            let s = past_snooze(h);
+            if s.shelved(now_ms) && !is_live(&h.id) {
+                let mut row = recent_row(h, machine, now_ms);
+                row.note = Some(snooze_in(s.until, now_ms));
+                out.snoozed.push(row);
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
+    let history = &history[..];
+    let recent_row = |h: &HistoryEntry, machine: &str, now_ms: i64| {
+        let mut row = recent_row(h, machine, now_ms);
+        if past_snooze(h).woke(now_ms) {
+            row.note = Some(WOKE.into());
+        }
+        row
+    };
 
     for l in live {
         if l.meta.pinned {
@@ -349,5 +483,47 @@ mod tests {
         assert_eq!(short_ago(30_000), "now");
         assert_eq!(short_ago(3 * 3600_000), "3h");
         assert_eq!(short_ago(2 * 86_400_000), "2d");
+    }
+
+    #[test]
+    fn snoozed_rows_go_to_the_shelf_and_come_back_when_they_need_you() {
+        let now = 10 * 3_600_000;
+        let metas = vec![
+            Meta { snoozed_until: now + 3 * 3_600_000, snoozed_at: now - 1000, ..live("parked", "idle", "/a") },
+            // Asked for permission while parked: off the shelf at once.
+            Meta { snoozed_until: now + 3_600_000, snoozed_at: now - 1000, ..live("stuck", "awaiting_permission", "/a") },
+            // Finished a turn after it was parked: back, and says so.
+            Meta { snoozed_until: now + 3_600_000, snoozed_at: now - 5000, turn_ended_at: now - 10, ..live("done", "idle", "/a") },
+            // Its time ran out.
+            Meta { snoozed_until: now - 1, snoozed_at: now - 9000, ..live("due", "idle", "/a") },
+        ];
+        let past = vec![HistoryEntry { snoozed_until: now + 2 * 86_400_000, snoozed_at: now, ..past("old", "/b") }];
+        let sb = build(&rows(&metas), &past, "linux", now);
+        let shelf: Vec<(&str, &str)> = sb.snoozed.iter().map(|r| (&*r.id, r.note.as_deref().unwrap_or(""))).collect();
+        assert_eq!(shelf, [("parked", "in 3h"), ("old", "in 2d")]);
+        let note = |id: &str| {
+            sb.working.iter().chain(sb.groups.iter().flat_map(|g| g.rows.iter())).find(|r| &*r.id == id).map(|r| r.note.clone())
+        };
+        assert_eq!(note("stuck"), Some(Some("Needs you".into())));
+        assert_eq!(note("done"), Some(Some(WOKE.into())));
+        assert_eq!(note("due"), Some(Some(WOKE.into())));
+        assert_eq!(note("parked"), None);
+    }
+
+    #[test]
+    fn snooze_times() {
+        assert_eq!(snooze_in(60_000 * 45, 0), "in 45m");
+        assert_eq!(snooze_in(0, 0), "in 1m");
+        let tz = jiff::tz::TimeZone::get("Asia/Kolkata").unwrap();
+        // A Friday at 10:00: this evening is offered, next week is Monday.
+        let fri = jiff::civil::date(2026, 12, 4).at(10, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+        let p = snooze_presets(&fri);
+        let labels: Vec<&str> = p.iter().map(|x| x.0).collect();
+        assert_eq!(labels, ["In 1 hour", "This evening", "Tomorrow 9am", "Next week"]);
+        let monday = jiff::civil::date(2026, 12, 7).at(9, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+        assert_eq!(p[3].1, monday.timestamp().as_millisecond());
+        // At 17:30 the evening is under an hour away and is left out.
+        let late = jiff::civil::date(2026, 12, 4).at(17, 30, 0, 0).to_zoned(tz).unwrap();
+        assert!(!snooze_presets(&late).iter().any(|x| x.0 == "This evening"));
     }
 }

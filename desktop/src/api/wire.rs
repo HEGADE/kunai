@@ -294,6 +294,10 @@ pub struct Meta {
     /// How many codebases the session holds (more than one makes naming its
     /// workspace worth offering).
     pub projects: i64,
+    /// Parked on the snoozed shelf until this time (unix ms), and when it was
+    /// parked; 0 for not.
+    pub snoozed_until: i64,
+    pub snoozed_at: i64,
 }
 
 /// GET /api/history: a past session (a transcript on disk).
@@ -311,6 +315,8 @@ pub struct HistoryEntry {
     pub project: String,
     pub branch: String,
     pub review: bool,
+    pub snoozed_until: i64,
+    pub snoozed_at: i64,
 }
 
 /// GET /api/stats, the few fields the shell shows.

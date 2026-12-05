@@ -164,6 +164,8 @@ pub struct Shell {
     shared: Option<(String, bool)>,
     /// The open session's worktree, when it works in one.
     wt: worktree::WtCard,
+    /// The sidebar's snoozed shelf is open.
+    snooze_open: bool,
     /// What the open session is serving.
     previews: previews::PreviewCard,
     home: HomeState,
@@ -223,6 +225,7 @@ impl Shell {
             resuming: None,
             shared: None,
             wt: worktree::WtCard::default(),
+            snooze_open: false,
             previews: previews::PreviewCard::default(),
             home: HomeState {
                 project: None,
@@ -413,6 +416,7 @@ impl Shell {
         if !self.tabs.iter().any(|t| t == id) {
             self.tabs.push(id.to_string());
         }
+        self.clear_snooze(id, cx);
         if self.open.as_ref().is_some_and(|o| o.id == id) {
             self.push_conversation(cx);
             cx.notify();
@@ -796,6 +800,7 @@ impl Shell {
             return self.resume_entry(id, cx);
         };
         self.selected = Some(id.to_string());
+        self.clear_snooze(id, cx);
         let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
         self.create(body, None, None, cx);
     }
@@ -974,6 +979,36 @@ impl Shell {
             }
             this.kick();
         });
+    }
+
+    /// Parks a session on the snoozed shelf until `until` (unix ms; 0 wakes
+    /// it). Applied to both lists at once so the row moves at the click; the
+    /// server's copy is what makes it hold across devices.
+    fn set_snooze(&mut self, id: &str, until: i64, cx: &mut Context<Self>) {
+        let at = if until > 0 { now_ms() } else { 0 };
+        for m in self.live.iter_mut().filter(|m| m.id == id) {
+            (m.snoozed_until, m.snoozed_at) = (until, at);
+        }
+        for h in self.history.iter_mut().filter(|h| h.id == id) {
+            (h.snoozed_until, h.snoozed_at) = (until, at);
+        }
+        let sid = id.to_string();
+        self.call(cx, move |c| c.patch_session(&sid, serde_json::json!({ "snoozed_until": until })), move |this, res, cx| {
+            if let Err(e) = res {
+                toast::error(cx, if until > 0 { "Could not snooze it" } else { "Could not wake it" }, Some(format!("{e:#}")));
+            }
+            this.kick();
+        });
+    }
+
+    /// Looking at a session is what retires its snooze, and with it the Woke
+    /// note (server-side, so it clears on other devices too).
+    fn clear_snooze(&mut self, id: &str, cx: &mut Context<Self>) {
+        let snoozed = self.live.iter().any(|m| m.id == id && m.snoozed_until > 0)
+            || self.history.iter().any(|h| h.id == id && h.snoozed_until > 0);
+        if snoozed {
+            self.set_snooze(id, 0, cx);
+        }
     }
 
     /// An empty name clears the override, back to the derived title.

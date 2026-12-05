@@ -143,6 +143,39 @@ impl Shell {
                 }
             }
         }
+        // The snoozed shelf: collapsed by default, because its whole job is to
+        // be out of the way; the count says whether anything is parked.
+        if !sb.snoozed.is_empty() {
+            let open = self.snooze_open;
+            list = list.child(
+                div()
+                    .id("snoozed-head")
+                    .flex_none()
+                    .mt(px(14.))
+                    .mb(px(4.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.5))
+                    .text_color(t.text3)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme::calm().text2))
+                    .child(ico(if open { "caret-down" } else { "caret-right" }, 11., t.text3))
+                    .child("Snoozed")
+                    .child(div().font_family(theme::MONO).text_size(px(11.5)).child(sb.snoozed.len().to_string()))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.snooze_open = !this.snooze_open;
+                        cx.notify();
+                    })),
+            );
+            if open {
+                for row in sb.snoozed {
+                    let on = selected.as_deref() == Some(&*row.id);
+                    list = list.child(self.session_row(row, on, cx));
+                }
+            }
+        }
         if sb.more || !self.history.is_empty() || self.fixture_rows.is_some() {
             let label = match sb.hidden_groups {
                 0 => "View all sessions \u{2192}".to_string(),
@@ -513,6 +546,9 @@ fn row_status(row: &SessionSummary, t: &Theme) -> Option<gpui::Div> {
             (text, t.run, FontWeight::NORMAL)
         }
         SessionState::AwaitingPermission => (row.note.clone().unwrap_or_else(|| "Needs you".into()), t.ask, FontWeight::MEDIUM),
+        // Back from a snooze and not yet looked at: amber, because you asked
+        // to be shown it again.
+        _ if row.note.as_deref() == Some(crate::api::sidebar::WOKE) => (row.note.clone()?, t.ask, FontWeight::MEDIUM),
         _ => (row.note.clone()?, t.text3, FontWeight::NORMAL),
     };
     Some(div().flex_none().ml_auto().text_size(px(12.)).font_weight(weight).text_color(color).child(text))
