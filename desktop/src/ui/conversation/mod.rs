@@ -69,6 +69,10 @@ pub enum ConversationEvent {
     /// A subagent on the agents card was clicked: show what it did (its
     /// trace), by the Agent call that started it.
     OpenAgent(Id),
+    /// A question card has just appeared. The shell answers with
+    /// `focus_question` when nothing is being typed in the composer, so the
+    /// number keys pick at once without taking a half-written message.
+    QuestionShown,
 }
 
 actions!(kunai_conversation, [CopySelection]);
@@ -139,6 +143,8 @@ pub struct ConversationView {
     /// The copy button that just copied, to say so for a moment.
     copied: Option<(String, Instant)>,
     question: Option<question::QuestionForm>,
+    /// Where the keyboard goes once a question card it was on has gone.
+    focus_back: Option<FocusHandle>,
     /// Rows that arrived while the session was open, by identity, with when:
     /// they ease into place. Rows already there when it opened, and older
     /// turns paged in above, never animate (nothing arrived; it was loaded).
@@ -181,6 +187,7 @@ impl ConversationView {
             explain: None,
             copied: None,
             question: None,
+            focus_back: None,
             born: HashMap::new(),
             agents_spread: false,
             pill_room: Rc::new(Cell::new(704.)),
@@ -287,7 +294,11 @@ impl ConversationView {
             }
         }
         if self.conversation.pending.first().is_none_or(|p| self.question.as_ref().is_none_or(|q| q.id != p.id)) {
-            self.question = None;
+            // Answered somewhere else (another device): the keyboard goes back
+            // where it was at the next draw, if the card had it.
+            if let Some(q) = self.question.take() {
+                self.focus_back = q.restore;
+            }
         }
         self.refresh_markdown();
         self.refresh_checkpoints(cx);
@@ -496,12 +507,12 @@ impl ConversationView {
             RowKind::Permission => match self.conversation.pending.first() {
                 Some(p) => {
                     let more = self.conversation.pending.len() - 1;
-                    let card = if p.question && !p.questions.is_empty() {
+                    if p.question && !p.questions.is_empty() {
+                        // Edge to edge with the composer (see `aligned`).
                         self.render_question(ix, p.clone(), more, &t, window, cx)
                     } else {
-                        self.render_permission(p.clone(), more, &t, cx)
-                    };
-                    div().pl(px(GUTTER)).child(card).into_any_element()
+                        div().pl(px(GUTTER)).child(self.render_permission(p.clone(), more, &t, cx)).into_any_element()
+                    }
                 }
                 None => div().into_any_element(),
             },
@@ -516,11 +527,19 @@ impl ConversationView {
         if arriving.is_some() {
             window.request_animation_frame();
         }
+        // A question card lines up with the composer box beneath it, edge to
+        // edge, as the agents pill does. The composer sits inside the shell's
+        // own 28px margin AND its own 28px padding, while a row has only the
+        // second: the same at any width the 760px cap binds, but a row grew
+        // 28px wider each side once the window was narrower than that.
+        let aligned = matches!(row.kind, RowKind::Permission)
+            && self.conversation.pending.first().is_some_and(|p| p.question && !p.questions.is_empty());
         div()
             .id(ElementId::NamedInteger("row".into(), ix as u64))
             .w_full()
             .flex()
             .justify_center()
+            .when(aligned, |d| d.px(px(28.)))
             .pt(px(self.top_gap(ix)))
             .child(
                 div()
@@ -546,6 +565,11 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         bind_keys(cx);
         let t = theme::calm();
+        if let Some(back) = self.focus_back.take()
+            && window.focused(cx).is_none()
+        {
+            window.focus(&back, cx);
+        }
         self.sel.borrow_mut().begin_frame();
         // The pill appears once the reader has scrolled away from the newest.
         let away = self.list.is_scrolled_to_end() == Some(false);

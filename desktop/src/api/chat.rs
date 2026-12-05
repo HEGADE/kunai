@@ -703,7 +703,8 @@ impl ChatState {
         let elapsed = |now: i64| started.map(|s| (now - s).max(0) as u64).unwrap_or(0);
         let live = running.then(|| {
             let (label, settled, done) = self.live_label();
-            LiveActivity { label, elapsed_ms: elapsed(now_ms), settled, done }
+            let waiting = self.state == "awaiting_permission";
+            LiveActivity { label, elapsed_ms: elapsed(now_ms), settled, done, waiting }
         });
 
         let agents = self
@@ -797,7 +798,7 @@ impl ChatState {
     /// for the whole turn), whether it has, and how many came before.
     fn live_label(&self) -> (String, bool, usize) {
         if self.state == "awaiting_permission" {
-            return ("Waiting for your approval".into(), false, 0);
+            return (waiting_label(self.pending.first().map(|p| p.tool.as_str())).into(), false, 0);
         }
         let mut calls: Vec<&AppBlock> = Vec::new();
         for it in self.items.iter().rev() {
@@ -1122,6 +1123,16 @@ struct Described {
     doing: &'static str,
     target: String,
     note: Option<String>,
+}
+
+/// What the live line says while the turn is stopped on you, by what is
+/// actually pending: a question is answered, not approved.
+fn waiting_label(tool: Option<&str>) -> &'static str {
+    match tool {
+        Some("AskUserQuestion") => "Waiting for your answer",
+        Some(_) => "Waiting for your approval",
+        None => "Waiting for you",
+    }
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -1497,6 +1508,25 @@ mod tests {
         assert_eq!(asks(&c).iter().map(|a| a.id.to_string()).collect::<Vec<_>>(), vec!["r2"]);
         c.resolve_pending("r2");
         assert!(asks(&c).is_empty());
+    }
+
+    // The live line under a stopped turn read "Waiting for your approval"
+    // with the working spinner for a question too. It names what is pending
+    // and says the turn is waiting rather than working.
+    #[test]
+    fn the_live_line_says_what_it_is_waiting_for() {
+        let live = |c: &ChatState| c.conversation(0, &HashMap::new()).live.unwrap();
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"awaiting_permission","high_seq":0,
+            "pending":[{"t":"permission","request_id":"r2","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"question":"Which branch?","options":[{"label":"main"}]}]}}]}"#), 0);
+        assert_eq!(live(&c).label, "Waiting for your answer");
+        assert!(live(&c).waiting);
+        c.resolve_pending("r2");
+        c.apply(ev(r#"{"seq":1,"t":"permission","request_id":"r1","tool_name":"Bash","input":{"command":"git push"}}"#), 0);
+        assert_eq!(live(&c).label, "Waiting for your approval");
+        c.apply(ev(r#"{"seq":2,"t":"state","state":"running"}"#), 0);
+        assert!(!live(&c).waiting, "a working turn is not waiting");
     }
 
     #[test]

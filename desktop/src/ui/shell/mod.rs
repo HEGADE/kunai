@@ -964,6 +964,13 @@ impl Shell {
             ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string() }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
             ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
+            // A question takes the keyboard only from an empty composer: a
+            // half-written message keeps it, and its digits are not picks.
+            ConversationEvent::QuestionShown => {
+                if self.composer.read(cx).text().trim().is_empty() {
+                    self.conversation.update(cx, |v, cx| v.focus_question(cx));
+                }
+            }
             // The card goes at once; the server's permission_resolved confirms it,
             // and a hello on reconnect would bring it back if the answer was lost.
             ConversationEvent::Answer { id, allow, always } => {

@@ -8,7 +8,9 @@
 //   --open         open every step group (the reference shows them open)
 //   --idle         no turn running (the button becomes Send)
 //   --ask          two permission asks waiting (the card shows the first)
-//   --question     an AskUserQuestion waiting instead
+//   --question     an AskUserQuestion waiting instead (long descriptions)
+//   --question-multi   one that allows several answers
+//   --question-steps   three questions in one ask, the second multi-select
 //   --mode M       the permission mode the composer shows (default auto)
 //   --text "..."   pre-fill the composer ("\n" for a new line)
 //   --scroll N     scroll up N pixels after the first frame
@@ -140,6 +142,54 @@ fn sample_agents(spec: &str) -> Vec<model::AgentRun> {
         .collect()
 }
 
+fn option(label: &str, description: &str) -> model::QuestionOption {
+    model::QuestionOption { label: label.into(), description: description.into() }
+}
+
+/// The owner's screenshot: one question, three options whose descriptions run
+/// well past the card's width.
+fn layout_question() -> model::Question {
+    model::Question {
+        question: "Where should the account icon sit in the top bar once the tabs are gone?".into(),
+        header: "Center".into(),
+        options: vec![
+            option(
+                "Centre it",
+                "Account icon sits in the middle of the top bar, between the session title on the left and the actions on the right, so it reads as the window's identity rather than one more button.",
+            ),
+            option(
+                "Keep it on the right",
+                "Leave it where it is today, after the share and info buttons. Nothing moves for anyone who has learned where it lives, at the cost of a crowded right edge on a narrow window.",
+            ),
+            option("Move it to the sidebar", "Put it at the foot of the sidebar beside Settings, out of the top bar entirely."),
+        ],
+        multi: false,
+    }
+}
+
+fn multi_question() -> model::Question {
+    model::Question {
+        question: "Which checks should run before every push?".into(),
+        header: "Checks".into(),
+        options: vec![
+            option("Unit tests", "go test ./... and cargo test --lib, about forty seconds on this machine."),
+            option("Type check", "svelte-check and tsc over the web app."),
+            option("Lint", "clippy with warnings as errors, which currently fails on two files nobody has touched in a month."),
+            option("End to end", "Spawns a real claude and drives a session over the websocket; slow and needs a login."),
+        ],
+        multi: true,
+    }
+}
+
+fn branch_question() -> model::Question {
+    model::Question {
+        question: "Which branch should the fix land on?".into(),
+        header: "Branch".into(),
+        options: vec![option("nightly", "Ships with the next nightly build."), option("main", "")],
+        multi: false,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |f: &str| args.iter().any(|a| a == f);
@@ -173,15 +223,29 @@ fn main() {
             PermissionAsk { id: "r2".into(), tool: "Write".into(), title: "Claude wants to write a file".into(), detail: None, question: false, questions: vec![] },
         ];
     }
-    if has("--question") {
+    if has("--question") || has("--question-multi") || has("--question-steps") {
+        let questions = if has("--question-multi") {
+            vec![multi_question()]
+        } else if has("--question-steps") {
+            vec![layout_question(), multi_question(), branch_question()]
+        } else {
+            vec![layout_question()]
+        };
         conv.pending = vec![PermissionAsk {
             id: "r3".into(),
             tool: "AskUserQuestion".into(),
-            title: "Which branch should the fix land on?".into(),
+            title: questions[0].question.clone(),
             detail: None,
             question: true,
-            questions: vec![],
+            questions,
         }];
+        // The session is waiting on the person, as the server reports it.
+        if let Some(live) = conv.live.as_mut() {
+            live.label = "Waiting for your answer".into();
+            live.waiting = true;
+            live.done = 0;
+            live.settled = false;
+        }
     }
     if has("--older") {
         conv.more_history = true;
@@ -265,11 +329,20 @@ fn main() {
                     other => println!("composer {other:?}"),
                 })
                 .detach();
-                cx.subscribe(&conversation, |_, ev: &ConversationEvent, _| match ev {
+                let composer_for_q = composer.clone();
+                cx.subscribe(&conversation, move |conv, ev: &ConversationEvent, cx| match ev {
+                    // As the shell does: the card takes the keyboard from an empty composer.
+                    ConversationEvent::QuestionShown => {
+                        if composer_for_q.read(cx).text().trim().is_empty() {
+                            conv.update(cx, |v, cx| v.focus_question(cx));
+                        }
+                        println!("question shown");
+                    }
                     ConversationEvent::EditQueued(id) => println!("edit queued {id}"),
                     ConversationEvent::RemoveQueued(id) => println!("remove queued {id}"),
                     ConversationEvent::Answer { id, allow, always } => println!("answer {id} allow={allow} always={always}"),
                     ConversationEvent::OpenAgent(id) => println!("open agent {id}"),
+                    ConversationEvent::Answers { id, answers } => println!("answers {id} {answers:?}"),
                     _ => println!("conversation event"),
                 })
                 .detach();

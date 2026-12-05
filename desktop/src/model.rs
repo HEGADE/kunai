@@ -283,6 +283,9 @@ pub struct LiveActivity {
     pub settled: bool,
     /// Calls this turn that have finished, as a number rather than a column.
     pub done: usize,
+    /// The turn is stopped on you (a permission ask or a question), not
+    /// working: the line says so in the ask colour, with no spinner.
+    pub waiting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -426,7 +429,7 @@ pub fn fixture() -> Conversation {
             seq: Some(1),
             ..Default::default()
         }],
-        live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4 }),
+        live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4, waiting: false }),
         agents: vec![
             AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true, tool_use_id: "t-a1".into(), command: false },
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: false, tool_use_id: "t-a2".into(), command: false },

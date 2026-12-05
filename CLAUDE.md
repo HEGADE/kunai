@@ -2368,6 +2368,16 @@ workspace and is not part of the Go build or the release workflow yet.
   with C4's in-chat pieces: running agents as a card in the conversation and
   queued prompts as dashed bubbles. Editing a queued prompt takes it back out
   of the queue into the box, so only the edited text is sent.
+- **A question** (AskUserQuestion, `ui/conversation/question/`) is a white
+  card edge to edge with the composer, options as numbered rows (checkboxes
+  for multi-select), Other as one more row that opens into a field. The
+  answer rules live in `question/state.rs` and are tested there: a single
+  choice has ONE answer (picking an option turns Other off, typing into Other
+  lets the option go). It takes the keyboard only from an EMPTY composer
+  (`QuestionShown` -> `focus_question`), so a half-written message keeps its
+  digits. A single choice moves on by itself; the last question never sends
+  on a pick, since a sent answer cannot be taken back. Text in a flex row
+  wraps only under `min_w_0`; without it a long description ran off the card.
 - **The log is a GPUI `list`** aligned to the bottom, with a per-row height key
   so a streaming reply remeasures one row; it follows new text unless the
   reader scrolled up. Markdown is parsed once per text (`pulldown-cmark`) into

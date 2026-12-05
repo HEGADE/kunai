@@ -104,7 +104,11 @@ impl Render for ListTip {
                             .w(px(18.))
                             .text_size(px(11.5))
                             .text_color(if r.running { t.accent } else { t.text3 })
-                            .child(r.n.to_string()),
+                            // A command is not numbered (the agents pill's rule).
+                            .when(r.command, |d| d.child(
+                                gpui::svg().path(crate::assets::icon("terminal-window")).size(px(12.)).text_color(if r.running { t.accent } else { t.text3 }),
+                            ))
+                            .when(!r.command, |d| d.child(r.n.to_string())),
                     )
                     .child(
                         div()

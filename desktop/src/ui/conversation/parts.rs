@@ -357,7 +357,14 @@ pub fn file_header(diff: &FileDiff, open: f32, t: &Theme) -> gpui::Div {
 
 /// The line under the reply while a turn runs: the call happening now (or
 /// just answered, with a tick), how many came before, and the turn's clock.
+/// A turn stopped on you is not working, so it does not wear the working
+/// spinner: a still bell in the ask colour says it is your move.
 pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement {
+    let mark = if live.waiting {
+        ic("bell-fill", 15., t.ask).into_any_element()
+    } else {
+        Spinner::new("live-spin", t.run_soft, t.run).into_any_element()
+    };
     div()
         .flex()
         .items_center()
@@ -367,7 +374,7 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
         .gap(px(8.))
         .text_size(px(14.))
         .text_color(t.text2)
-        .child(div().flex_none().w(px(22.)).flex().justify_center().child(Spinner::new("live-spin", t.run_soft, t.run)))
+        .child(div().flex_none().w(px(22.)).flex().justify_center().child(mark))
         .child(
             div()
                 .min_w_0()
@@ -375,6 +382,7 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .when(live.settled, |d| d.text_color(t.text3))
+                .when(live.waiting, |d| d.text_color(t.ask).font_weight(FontWeight::MEDIUM))
                 .child(SharedString::from(live.label.clone())),
         )
         .when(live.settled, |d| d.child(ic("check", 13., t.text3)))
