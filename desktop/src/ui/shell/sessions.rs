@@ -164,6 +164,10 @@ impl Shell {
             }))
     }
 
+    /// A machine's section label: small, spaced capitals with a reachability
+    /// dot, read as a section of the list rather than as one more row. How
+    /// many sessions need you or are working sits at the right; the chevron
+    /// and + appear only on hover, so a resting sidebar is just words.
     fn machine_header(&self, key: &str, label: &str, sb: &Sidebar, folded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let offline = self.machine_offline(key);
@@ -182,51 +186,65 @@ impl Shell {
         div()
             .id(SharedString::from(format!("mh-{key}")))
             .group("mh")
+            .relative()
             .flex_none()
-            .mt(px(14.))
+            .mt(px(18.))
             .mb(px(2.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(8.))
+            .h(px(24.))
+            .pl(px(10.))
+            .pr(px(10.))
+            .rounded(px(7.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(7.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .child(ico(if folded { "caret-right" } else { "caret-down" }, 11., t.text3))
-            .child(div().size(px(7.)).rounded_full().bg(if offline { t.line_strong } else { t.ok }))
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(if offline { t.line_strong } else { t.ok }))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.))
+                    .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if offline { t.text3 } else { t.text })
+                    .text_color(t.text3)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .child(label.to_string()),
+                    .child(label.to_uppercase()),
             )
-            .children(summary.map(|(s, c)| div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(c).child(s)))
+            .children(summary.map(|(s, c)| {
+                div().flex_none().text_size(px(11.)).text_color(c).group_hover("mh", |s| s.invisible()).child(s)
+            }))
             .child(
-                super::no_drag(div().id(SharedString::from(format!("mh-new-{key}"))))
-                    .size(px(22.))
-                    .rounded(px(6.))
+                div()
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(2.))
                     .flex()
-                    .items_center()
-                    .justify_center()
+                    .gap(px(2.))
                     .invisible()
                     .group_hover("mh", |s| s.visible())
-                    .hover(|s| s.bg(theme::calm().sunk))
-                    .child(ico("plus", 13., t.text2))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.new_session_in(k1.clone(), None, window, cx);
-                    })),
+                    .child(
+                        super::no_drag(div().id(SharedString::from(format!("mh-new-{key}"))))
+                            .size(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(theme::calm().sunk))
+                            .child(ico("plus", 12., t.text2))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.new_session_in(k1.clone(), None, window, cx);
+                            })),
+                    )
+                    .child(div().size(px(20.)).flex().items_center().justify_center().child(ico(if folded { "caret-right" } else { "caret-down" }, 10., t.text3))),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_collapsed(machine_key(&k2), cx)))
     }
 
+    /// A folder's label: plain quiet words, no icon. Folded, it says how many
+    /// sessions it holds; on hover the + (a new session in this folder, on
+    /// this machine) and the chevron take that place.
     fn folder_header(&self, machine: &str, g: &Group, folded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let key = folder_key(machine, &g.label);
@@ -237,65 +255,56 @@ impl Shell {
             .group("fh")
             .relative()
             .flex_none()
-            .mt(px(6.))
-            .h(px(26.))
-            .pl(px(8.))
-            .pr(px(12.))
+            .mt(px(10.))
+            .h(px(24.))
+            .pl(px(10.))
+            .pr(px(10.))
             .rounded(px(7.))
             .flex()
             .items_center()
-            .gap(px(6.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .child(ico(if folded { "caret-right" } else { "caret-down" }, 10., t.text3))
-            .child(if g.named { ico("stack", 12., t.text3).into_any_element() } else { ico("folder-simple", 12., t.text3).into_any_element() })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.5))
-                    .text_color(t.text2)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text3)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
                     .child(g.label.clone()),
             )
-            // Folded, it says how much is inside, so nothing is out of mind.
-            // The count lines up with the times on the rows below; the + takes
-            // its place on hover rather than reserving a gap beside it.
             .when(folded, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
-                        .text_color(t.text3)
-                        .group_hover("fh", |s| s.invisible())
-                        .child(count.to_string()),
-                )
+                d.child(div().flex_none().text_size(px(11.)).text_color(t.text3).group_hover("fh", |s| s.invisible()).child(count.to_string()))
             })
-            .when_some(path, |d, path| {
-                d.child(
-                    super::no_drag(div().id(SharedString::from(format!("fh-new-{key}"))))
-                        .absolute()
-                        .right(px(4.))
-                        .top(px(3.))
-                        .size(px(20.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .invisible()
-                        .group_hover("fh", |s| s.visible())
-                        .hover(|s| s.bg(theme::calm().sunk))
-                        .child(ico("plus", 12., t.text2))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.new_session_in(m.clone(), Some(path.clone()), window, cx);
-                        })),
-                )
-            })
+            .child(
+                div()
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(2.))
+                    .flex()
+                    .gap(px(2.))
+                    .invisible()
+                    .group_hover("fh", |s| s.visible())
+                    .when_some(path, |d, path| {
+                        d.child(
+                            super::no_drag(div().id(SharedString::from(format!("fh-new-{key}"))))
+                                .size(px(20.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(theme::calm().sunk))
+                                .child(ico("plus", 12., t.text2))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.new_session_in(m.clone(), Some(path.clone()), window, cx);
+                                })),
+                        )
+                    })
+                    .child(div().size(px(20.)).flex().items_center().justify_center().child(ico(if folded { "caret-right" } else { "caret-down" }, 10., t.text3))),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_collapsed(key.clone(), cx)))
     }
 }

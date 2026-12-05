@@ -174,12 +174,8 @@ impl Shell {
         let title = row.title.clone();
         let rid = row.id.to_string();
         let ended = row.state == SessionState::Ended;
-        // Which machine, said only when the list mixes machines and the row
-        // is not on this one (tagging every row would bury the titles).
-        let elsewhere = !self.machine_of(&row.id).is_empty();
-        let tag = (self.machine_filter.is_none() && elsewhere && !row.machine.is_empty()).then(|| {
-            div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(row.machine.to_string())
-        });
+        // No machine tag: the sections already say which machine, and a tag
+        // beside a status on a narrow row is what made the list feel crowded.
         // Whose model the session runs on, said only where it differs: a row
         // on another PROVIDER (Codex, Grok, GLM) carries that provider's mark.
         // Another Claude account is still Claude, and the same logo down every
@@ -190,13 +186,13 @@ impl Shell {
         div()
             .id(id)
             .flex_none()
-            .h(px(34.))
+            .h(px(30.))
             .px(px(10.))
-            .rounded(px(10.))
+            .rounded(px(8.))
             .flex()
             .items_center()
-            .gap(px(10.))
-            .text_size(px(14.))
+            .gap(px(8.))
+            .text_size(px(13.5))
             .cursor_pointer()
             .when(on, |d| d.bg(t.sunk))
             .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
@@ -208,10 +204,11 @@ impl Shell {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .when(ended, |d| d.text_color(t.text2))
+                    // Past sessions read a step quieter than live ones, so what
+                    // is happening now stands out without a label saying so.
+                    .text_color(if ended { t.text2 } else { t.text })
                     .child(title),
             )
-            .children(tag)
             .children(status)
             // Right-click offers the same actions as the web's row menu.
             .on_mouse_down(
@@ -457,16 +454,18 @@ fn nav_item(
         }))
 }
 
+/// A section of the list (Pinned, Working), set like a machine's label:
+/// small spaced capitals, so every section heading reads the same way.
 pub(super) fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
     div()
         .flex_none()
-        .pt(px(16.))
+        .pt(px(18.))
         .px(px(10.))
-        .pb(px(6.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
+        .pb(px(4.))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::calm().text3)
-        .child(label)
+        .child(label.to_uppercase())
 }
 
 /// A row's right side: a blue clock while running, amber "Needs you", or a
