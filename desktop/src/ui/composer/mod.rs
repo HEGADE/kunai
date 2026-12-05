@@ -55,6 +55,10 @@ pub struct Choices {
     pub mode: String,
     /// The placeholder: "Reply to kunai..." in a conversation, an invitation on a new one.
     pub placeholder: &'static str,
+    /// The session runs on a provider (Codex, Grok): `models` are the real
+    /// model ids it serves, and effort is not offered, since the provider's
+    /// model never sees a Claude reasoning level.
+    pub provider: bool,
 }
 
 /// "xhigh" -> "X-High"; None for "" (the server's default, shown as nothing).
@@ -321,6 +325,16 @@ impl Composer {
                 cx.notify();
             }));
         match which {
+            Menu::Model if self.choices.provider => {
+                list = list.child(heading("Model served by this provider"));
+                for (id, label) in &self.choices.models {
+                    let on = self.choices.model == *id;
+                    list = list.child(row(format!("m-{id}"), label.clone(), "", on, ComposerEvent::SetModel(id.clone()), false));
+                }
+                if self.choices.models.is_empty() {
+                    list = list.child(div().px(px(10.)).py(px(6.)).text_size(px(13.)).text_color(t.text3).child("Loading models\u{2026}"));
+                }
+            }
             Menu::Model => {
                 list = list.child(heading("Model"));
                 for (id, label) in &self.choices.models {

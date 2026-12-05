@@ -166,6 +166,8 @@ pub struct Shell {
     wt: worktree::WtCard,
     /// The sidebar's snoozed shelf is open.
     snooze_open: bool,
+    /// The models each provider can serve, once asked.
+    provider_served: HashMap<String, Vec<String>>,
     /// What the open session is serving.
     previews: previews::PreviewCard,
     home: HomeState,
@@ -226,6 +228,7 @@ impl Shell {
             shared: None,
             wt: worktree::WtCard::default(),
             snooze_open: false,
+            provider_served: HashMap::new(),
             previews: previews::PreviewCard::default(),
             home: HomeState {
                 project: None,
@@ -579,14 +582,31 @@ impl Shell {
         if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
             debug_dump(&conv, open.status);
         }
-        let (running, model_label, effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
-        let choices = Choices {
+        let (running, mut model_label, mut effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
+        let mut choices = Choices {
             models: self.model_choices(),
             model: crate::api::chat::model_family(&open.chat.model),
             effort: open.chat.effort.clone(),
             mode: open.chat.mode.clone(),
             placeholder: "",
+            provider: false,
         };
+        // On a provider the chip reads the real upstream model (gpt-5.5), not
+        // the Claude slot it was spawned under, and the menu switches it.
+        if let Some((cli, current)) = self.provider_of(&open.id) {
+            let served = self.provider_served.get(&cli).cloned();
+            if served.is_none() {
+                self.fetch_provider_models(&cli, cx);
+            }
+            model_label = current.clone();
+            effort = None;
+            choices.models = net::provider_model_choices(&current, &served.unwrap_or_default())
+                .into_iter()
+                .map(|m| (m.clone(), m))
+                .collect();
+            choices.model = current;
+            choices.provider = true;
+        }
         self.composer.update(cx, |c, cx| {
             c.set_state(running, model_label, effort, cx);
             c.set_choices(choices, cx);
@@ -594,6 +614,45 @@ impl Shell {
             c.set_conversation_state(&conv, cx);
         });
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
+    }
+
+    /// (provider, the model it serves) when the session runs on a provider:
+    /// told apart by the provider->model map alone, already in /api/stats.
+    fn provider_of(&self, id: &str) -> Option<(String, String)> {
+        let cli = self.live.iter().find(|m| m.id == id).map(|m| m.cli.clone())?;
+        let model = self.stats.provider_models.get(&cli)?.clone();
+        Some((cli, model))
+    }
+
+    /// The models a provider can serve, asked once per provider.
+    fn fetch_provider_models(&mut self, cli: &str, cx: &mut Context<Self>) {
+        self.provider_served.insert(cli.to_string(), Vec::new());
+        let name = cli.to_string();
+        self.call(cx, { let n = name.clone(); move |c| c.provider_models(&n) }, move |this, res, cx| {
+            this.provider_served.insert(name, res.unwrap_or_default());
+            this.push_conversation(cx);
+        });
+    }
+
+    /// Switches a provider session's upstream model. The server respawns the
+    /// session to bake the model into its environment, so the socket follows.
+    fn set_provider_model(&mut self, model: String, cx: &mut Context<Self>) {
+        let Some(id) = self.open.as_ref().map(|o| o.id.clone()) else { return };
+        if self.provider_of(&id).is_some_and(|(_, cur)| cur == model) {
+            return;
+        }
+        toast::info(cx, format!("Switching to {model}\u{2026}"), Some("The session restarts on the new model; the conversation carries on.".into()));
+        self.call(cx, { let m = model.clone(); move |c| c.set_provider_model(&id, &m) }, move |this, res, cx| match res {
+            Ok(meta) => {
+                if !meta.cli.is_empty() {
+                    this.stats.provider_models.insert(meta.cli.clone(), model.clone());
+                }
+                this.reattach(cx);
+                toast::success(cx, format!("Now on {model}"), None);
+                this.kick();
+            }
+            Err(e) => toast::error(cx, format!("Could not switch to {model}"), Some(format!("{e:#}"))),
+        });
     }
 
     /// The model menu's entries, labelled with the versions the server reports.
@@ -614,6 +673,7 @@ impl Shell {
             effort: self.home.effort.clone(),
             mode: self.home.mode.clone(),
             placeholder: "Describe a task\u{2026}",
+            provider: false,
         };
         self.home_composer.update(cx, |c, cx| {
             c.set_state(false, label, effort, cx);
@@ -649,6 +709,9 @@ impl Shell {
                 }
             }
             ComposerEvent::Stop => self.send(Command::interrupt()),
+            ComposerEvent::SetModel(m) if self.open.as_ref().is_some_and(|o| self.provider_of(&o.id).is_some()) => {
+                self.set_provider_model(m.clone(), cx)
+            }
             ComposerEvent::SetModel(m) => {
                 self.send(Command::set_model(m.clone()));
                 if let Some(open) = self.open.as_mut() {

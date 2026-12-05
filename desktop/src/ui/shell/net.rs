@@ -227,6 +227,21 @@ impl Worktree {
     }
 }
 
+/// What a provider session's model menu offers: the models it serves in the
+/// current model's own family (a cross-family pick would rewrite the shared
+/// provider mapping and send every Codex session to Grok), plus the current
+/// one when the list came back without it, so the menu is never empty at the
+/// moment somebody most needs to see what they are about to run.
+pub fn provider_model_choices(current: &str, served: &[String]) -> Vec<String> {
+    let fam: String = current.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase();
+    let mut out: Vec<String> =
+        served.iter().filter(|m| fam.is_empty() || m.to_lowercase().starts_with(&fam)).cloned().collect();
+    if !current.is_empty() && !out.iter().any(|m| m == current) {
+        out.insert(0, current.to_string());
+    }
+    out
+}
+
 fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -313,6 +328,18 @@ impl Client {
     /// (the server copies the transcript and resumes under the same id).
     pub fn set_account(&self, id: &str, name: &str) -> Result<Meta> {
         self.fetch("POST", &format!("/api/sessions/{id}/account"), Some(json!({ "name": name })))
+    }
+
+    /// POST /api/sessions/{id}/provider-model: which upstream model a
+    /// provider session runs on. The server respawns the session (same id, the
+    /// conversation resumes) and saves the provider's new model.
+    pub fn set_provider_model(&self, id: &str, model: &str) -> Result<Meta> {
+        self.fetch("POST", &format!("/api/sessions/{id}/provider-model"), Some(json!({ "model": model })))
+    }
+
+    /// GET /api/providers/models?cli=: the model ids a provider can serve now.
+    pub fn provider_models(&self, cli: &str) -> Result<Vec<String>> {
+        Ok(self.fetch::<Option<Vec<String>>>("GET", &format!("/api/providers/models?cli={}", encode(cli)), None)?.unwrap_or_default())
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
@@ -491,6 +518,25 @@ mod tests {
         assert!(req.starts_with("POST /api/worktrees/pr HTTP/1.1\r\n"), "{req}");
         let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
         assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "path": "/tmp/agent-rest/wt/fix one" }));
+    }
+
+    #[test]
+    fn a_provider_model_switch_names_the_session_and_the_model() {
+        let (base, h) = serve_once(200, r#"{"id":"s1","cli":"Codex","state":"starting"}"#);
+        let meta = Client::new(&base).set_provider_model("s1", "gpt-5.4-mini").unwrap();
+        assert_eq!((meta.id.as_str(), meta.cli.as_str()), ("s1", "Codex"));
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/sessions/s1/provider-model HTTP/1.1\r\n"), "{req}");
+        let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "model": "gpt-5.4-mini" }));
+    }
+
+    #[test]
+    fn provider_model_choices_keep_the_family_and_the_current_one() {
+        let served = ["gpt-5.5", "gpt-5.4-mini", "grok-4.5"].map(String::from).to_vec();
+        assert_eq!(provider_model_choices("gpt-5.5", &served), ["gpt-5.5", "gpt-5.4-mini"]);
+        // A list that came back without the current model still offers it.
+        assert_eq!(provider_model_choices("gpt-6", &[]), ["gpt-6"]);
     }
 
     #[test]

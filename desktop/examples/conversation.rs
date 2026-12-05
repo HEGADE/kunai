@@ -190,6 +190,7 @@ fn main() {
                             effort: "high".into(),
                             mode: mode.clone(),
                             placeholder: "",
+                            provider: false,
                         },
                         cx,
                     );
