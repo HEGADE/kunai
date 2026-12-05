@@ -26,6 +26,8 @@ pub struct AppEvent {
     pub effort: String,
     pub cli: String,
     pub high_seq: u64,
+    /// hello: when the running turn began (unix ms); 0 when idle.
+    pub turn_started_at: i64,
     pub pending: Vec<AppEvent>,
     pub queued: Vec<AppEvent>,
     /// Transcript byte offset older-than-seed history begins before; 0 when

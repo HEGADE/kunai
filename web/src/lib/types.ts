@@ -277,6 +277,9 @@ export interface AppEvent {
   effort?: string
   cli?: string // which Claude account this session runs on
   high_seq?: number
+  // hello: when the running turn began (unix ms), so an attach mid-turn shows
+  // the real elapsed time instead of starting the clock at the attach.
+  turn_started_at?: number
   // hello: transcript byte offset older-than-seed history begins before (reverse
   // scroll cursor); 0/absent means nothing older to page in.
   hist_before?: number
