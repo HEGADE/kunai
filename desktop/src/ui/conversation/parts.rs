@@ -354,10 +354,13 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
     div()
         .flex()
         .items_center()
-        .gap(px(10.))
+        // The step header above it puts its icon in a 22px box and its words 8px
+        // after; the spinner takes the same slot, so the two lines share a
+        // centre for the icon and a left edge for the text.
+        .gap(px(8.))
         .text_size(px(14.))
         .text_color(t.text2)
-        .child(Spinner::new("live-spin", t.run_soft, t.run))
+        .child(div().flex_none().w(px(22.)).flex().justify_center().child(Spinner::new("live-spin", t.run_soft, t.run)))
         .child(
             div()
                 .min_w_0()
