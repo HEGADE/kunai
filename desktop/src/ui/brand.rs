@@ -45,7 +45,7 @@ impl Brand {
             Brand::Claude => 0xd97757,
             Brand::OpenAi | Brand::Xai => 0x000000,
             Brand::Zai => 0x2d2d2d,
-            Brand::Other => 0x9d998f,
+            Brand::Other => 0x77736b,
         })
     }
 

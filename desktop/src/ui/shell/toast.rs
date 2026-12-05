@@ -158,7 +158,7 @@ pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
         } else {
             // The dwell as a hairline that burns down to nothing.
             card = card.child(
-                div().absolute().bottom_0().left_0().h(px(2.)).w_full().bg(rgb(0xd9d5cc)).with_animation(
+                div().absolute().bottom_0().left_0().h(px(2.)).w_full().bg(rgb(0xcfcac0)).with_animation(
                     SharedString::from(format!("toast-burn-{id}-{}", toast.generation)),
                     Animation::new(DWELL),
                     |el, delta| el.w(relative(1. - delta)),

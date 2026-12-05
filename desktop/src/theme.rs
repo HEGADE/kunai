@@ -1,4 +1,8 @@
-// The Calm design's tokens, the same values as the approved mockup
+// The Calm design's tokens. The greys are darker than the mockup's: text3 at
+// 2.7:1 on the canvas and hairlines at 1.2:1 made the whole window read as
+// soft on a real Retina screen, though every glyph was sharp. text3 now
+// clears 4.5:1, text2 8:1.
+// Otherwise the values follow the approved mockup
 // (/tmp/kunai-redesign/v4/src/v1-calm.html), so the app and the design can be
 // compared side by side.
 
@@ -42,11 +46,11 @@ pub fn calm() -> Theme {
         canvas: rgb(0xfaf9f6),
         box_bg: rgb(0xffffff),
         sunk: rgb(0xf0eee9),
-        line: rgb(0xe6e3dc),
-        line_strong: rgb(0xd9d5cc),
+        line: rgb(0xe0dcd3),
+        line_strong: rgb(0xcfcac0),
         text: rgb(0x1f1e1c),
-        text2: rgb(0x63605a),
-        text3: rgb(0x9d998f),
+        text2: rgb(0x4f4c46),
+        text3: rgb(0x77736b),
         run: rgb(0x2f6fdb),
         run_soft: rgb(0xdbe6f8),
         ask: rgb(0xb8620e),

@@ -152,8 +152,8 @@ actions!(
 const CONTEXT: &str = "KunaiComposer";
 const FIELD_SIZE: f32 = 16.5;
 const FIELD_LINE: f32 = 16.5 * 1.6;
-const PLACEHOLDER: u32 = 0xa8a49a;
-const BOX_LINE: u32 = 0xe3dfd6;
+const PLACEHOLDER: u32 = 0x8f8b82;
+const BOX_LINE: u32 = 0xdcd8ce;
 
 /// Binds the composer's keys. Called on first render, so the window needs
 /// nothing; safe to call again.
@@ -972,7 +972,7 @@ impl Render for Composer {
             .id("send")
             .size(px(36.))
             .rounded(px(11.))
-            .bg(t.accent)
+            .bg(if send_enabled { t.accent } else { t.sunk })
             .flex()
             .items_center()
             .justify_center()
@@ -985,11 +985,10 @@ impl Render for Composer {
                     inset: false,
                 }])
             })
-            .when(!send_enabled, |d| d.opacity(0.45))
             .child(if stop {
                 svg().path(icon("stop-fill")).size(px(13.)).text_color(rgb(0xffffff))
             } else {
-                svg().path(icon("arrow-up")).size(px(17.)).text_color(rgb(0xffffff))
+                svg().path(icon("arrow-up")).size(px(17.)).text_color(if send_enabled { rgb(0xffffff) } else { t.text3 })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if stop {
@@ -1009,8 +1008,8 @@ impl Render for Composer {
             },
             BoxShadow {
                 color: hsla(40. / 360., 0.33, 0.18, 0.07),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(28.),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(14.),
                 spread_radius: px(0.),
                 inset: false,
             },
