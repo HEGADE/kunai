@@ -23,6 +23,7 @@ mod topbar;
 mod worktree;
 mod previews;
 mod quick;
+mod sessions;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -155,6 +156,8 @@ pub struct Shell {
     target: String,
     /// The sidebar shows only this machine's sessions; None is all of them.
     machine_filter: Option<String>,
+    /// Sidebar machines and folders the person folded away (sessions.rs).
+    folded: std::collections::HashSet<String>,
     /// Quota per account, read when the account menu opens.
     quotas: HashMap<String, Usage>,
     /// Why the server cannot be reached, while it cannot.
@@ -239,6 +242,7 @@ impl Shell {
             lists: fleet::Lists::new(),
             target: String::new(),
             machine_filter: None,
+            folded: crate::config::load().collapsed.into_iter().collect(),
             quotas: HashMap::new(),
             offline: None,
             fixture_rows: None,
@@ -1187,19 +1191,23 @@ impl Shell {
             let (working, recent): (Vec<_>, Vec<_>) = rows.iter().cloned().partition(|r| r.state != SessionState::Ended);
             return Sidebar {
                 working,
-                groups: vec![Group { label: "kunai".into(), named: false, rows: recent, live: false }],
+                groups: vec![Group { label: "kunai".into(), named: false, rows: recent, live: false, path: "~/coding/kunai".into() }],
                 more: true,
                 ..Default::default()
             };
         }
+        self.sidebar_for(self.machine_filter.clone())
+    }
+
+    /// The sidebar for one machine (Some(key)) or for all of them (None).
+    pub(super) fn sidebar_for(&self, filter: Option<String>) -> crate::api::sidebar::Sidebar {
         let machine = self.machine_name();
-        // The machine filter narrows the whole sidebar to one machine.
         let history: Vec<HistoryEntry> =
-            self.history.iter().filter(|h| self.machine_filter.as_ref().is_none_or(|f| *f == h.machine)).cloned().collect();
+            self.history.iter().filter(|h| filter.as_ref().is_none_or(|f| *f == h.machine)).cloned().collect();
         let live: Vec<LiveRow> = self
             .live
             .iter()
-            .filter(|m| self.machine_filter.as_ref().is_none_or(|f| *f == m.machine))
+            .filter(|m| filter.as_ref().is_none_or(|f| *f == m.machine))
             .map(|m| {
                 let mut row = crate::api::sidebar::live_row(m, &machine);
                 let mut looping = false;

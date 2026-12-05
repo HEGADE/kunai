@@ -40,6 +40,12 @@ fn project_of(repo: &str, project: &str, cwd: &str) -> Option<String> {
 
 /// The heading a session sits under: a workspace name somebody chose wins,
 /// else the codebase.
+/// The folder a group's new sessions start in: the most specific codebase the
+/// session belongs to, as the grouping itself prefers.
+fn folder_of(repo: &str, project: &str, cwd: &str) -> String {
+    [repo, project, cwd].into_iter().find(|p| !p.trim().is_empty()).unwrap_or_default().to_string()
+}
+
 pub fn group_label(workspace: &str, repo: &str, project: &str, cwd: &str) -> String {
     let named = workspace.trim();
     if !named.is_empty() {
@@ -113,6 +119,9 @@ impl LiveRow<'_> {
 
 pub struct Group {
     pub label: String,
+    /// The folder the group stands for, where a new session in it starts:
+    /// its first session's codebase or working directory.
+    pub path: String,
     /// A workspace somebody named, rather than a folder.
     pub named: bool,
     pub rows: Vec<SessionSummary>,
@@ -280,7 +289,7 @@ pub fn build(live: &[LiveRow], history: &[HistoryEntry], machine: &str, now_ms: 
 
     // Grouped items: (label, named, row, live), live ones first so the folders
     // with something live in them float to the top.
-    let mut items: Vec<(String, bool, SessionSummary, bool)> = Vec::new();
+    let mut items: Vec<(String, bool, SessionSummary, bool, String)> = Vec::new();
     for l in live.iter().filter(|l| !l.meta.pinned) {
         if l.working() {
             out.working.push(l.row.clone());
@@ -291,7 +300,7 @@ pub fn build(live: &[LiveRow], history: &[HistoryEntry], machine: &str, now_ms: 
         if row.note.is_none() {
             row.note = mtime_of(&m.id).map(|t| short_ago(now_ms - t)).filter(|s| !s.is_empty());
         }
-        items.push((group_label(&m.workspace, &m.repo, &m.project, &m.cwd), !m.workspace.trim().is_empty(), row, true));
+        items.push((group_label(&m.workspace, &m.repo, &m.project, &m.cwd), !m.workspace.trim().is_empty(), row, true, folder_of(&m.repo, &m.project, &m.cwd)));
     }
     let past: Vec<&HistoryEntry> = history.iter().filter(|h| !h.pinned && !is_live(&h.id)).collect();
     out.more = past.len() > RECENT_MAX;
@@ -301,17 +310,18 @@ pub fn build(live: &[LiveRow], history: &[HistoryEntry], machine: &str, now_ms: 
             !h.workspace.trim().is_empty(),
             recent_row(h, machine, now_ms),
             false,
+            folder_of(&h.repo, &h.project, &h.cwd),
         ));
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (label, named, row, live) in items {
+    for (label, named, row, live, path) in items {
         match groups.iter_mut().find(|g| g.label == label) {
             Some(g) => {
                 g.rows.push(row);
                 g.named |= named;
                 g.live |= live;
             }
-            None => groups.push(Group { label, named, rows: vec![row], live }),
+            None => groups.push(Group { label, named, rows: vec![row], live, path }),
         }
     }
     // A folder with something live in it is never hidden; only quiet ones count.

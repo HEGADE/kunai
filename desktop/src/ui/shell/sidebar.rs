@@ -21,7 +21,7 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
 /// The avatar's grey (`.who .av2`).
 const AVATAR_BG: u32 = 0xe2ddd2;
 /// A row's hover, and the active nav item's fill.
-const HOVER: u32 = 0xf4f2ee;
+pub(super) const HOVER: u32 = 0xf4f2ee;
 
 fn initial() -> String {
     std::env::var("USER")
@@ -114,73 +114,8 @@ impl Shell {
             );
 
         let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
-        // The machine filter, once there is more than one machine: every
-        // machine's sessions by default, or one machine's.
-        let machines = self.machine_labels();
-        if machines.len() > 1 && self.fixture_rows.is_none() {
-            let chip = |id: String, label: String, on: bool, offline: bool| {
-                div()
-                    .id(SharedString::from(id))
-                    .h(px(24.))
-                    .px(px(9.))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_size(px(12.5))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(t.sunk).text_color(t.text).font_weight(FontWeight::MEDIUM))
-                    .when(!on, |d| d.text_color(t.text2).hover(|s| s.bg(rgb(HOVER))))
-                    .when(offline, |d| d.child(div().size(px(6.)).rounded_full().bg(t.text3)))
-                    .child(label)
-            };
-            let mut row = div().flex().flex_wrap().gap(px(4.)).px(px(6.)).mb(px(6.)).child(
-                chip("mf-all".into(), "All machines".into(), self.machine_filter.is_none(), false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.machine_filter = None;
-                        cx.notify();
-                    },
-                )),
-            );
-            for (key, label) in machines {
-                let on = self.machine_filter.as_deref() == Some(key.as_str());
-                let offline = self.machine_offline(&key);
-                row = row.child(chip(format!("mf-{label}"), label, on, offline).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.machine_filter = Some(key.clone());
-                    cx.notify();
-                })));
-            }
-            list = list.child(row);
-        }
-        if !sb.pinned.is_empty() {
-            list = list.child(group_label("Pinned".into(), false));
-            for row in sb.pinned {
-                let on = selected.as_deref() == Some(&*row.id);
-                list = list.child(self.session_row(row, on, cx));
-            }
-        }
-        if !sb.working.is_empty() {
-            list = list.child(group_label("Working".into(), false));
-            for row in sb.working {
-                let on = selected.as_deref() == Some(&*row.id);
-                list = list.child(self.session_row(row, on, cx));
-            }
-        }
-        if !sb.groups.is_empty() {
-            list = list.child(group_label("Recent".into(), false));
-            // A single group needs no heading: a one-project machine looks as
-            // it always did.
-            let headings = sb.groups.len() > 1;
-            for g in sb.groups {
-                if headings {
-                    list = list.child(folder_label(g.label.clone(), g.named));
-                }
-                for row in g.rows {
-                    let on = selected.as_deref() == Some(&*row.id);
-                    list = list.child(self.session_row(row, on, cx));
-                }
-            }
-        }
+        // Pinned, then each machine's working sessions and folders (sessions.rs).
+        list = self.render_sessions(list, &sb, cx);
         // The snoozed shelf: collapsed by default, because its whole job is to
         // be out of the way; the count says whether anything is parked.
         if !sb.snoozed.is_empty() {
@@ -262,7 +197,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn session_row(&self, row: SessionSummary, on: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn session_row(&self, row: SessionSummary, on: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let status = row_status(&row, &t);
         let id = SharedString::from(format!("row-{}", row.id));
@@ -541,7 +476,7 @@ fn nav_item(
         }))
 }
 
-fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
+pub(super) fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
     div()
         .flex_none()
         .pt(px(16.))
@@ -551,32 +486,6 @@ fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::calm().text3)
         .child(label)
-}
-
-/// A codebase heading inside Recent: mono, because a folder name is data. A
-/// workspace somebody named gets a small mark so chosen and derived headings
-/// can be told apart.
-fn folder_label(label: String, named: bool) -> impl IntoElement {
-    let t = theme::calm();
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .pt(px(10.))
-        .px(px(10.))
-        .pb(px(3.))
-        .child(if named { ico("stack", 12., t.text3).into_any_element() } else { ico("folder-simple", 12., t.text3).into_any_element() })
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .text_size(px(11.5))
-                .text_color(t.text3)
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(label),
-        )
 }
 
 /// A row's right side: a blue clock while running, amber "Needs you", or a

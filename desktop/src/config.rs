@@ -11,11 +11,13 @@ pub struct Config {
     /// The shortcut that opens the quick panel from anywhere, written the way
     /// it is registered ("cmd+shift+space"). Empty turns it off.
     pub quick_shortcut: String,
+    /// Sidebar sections the person closed: "m:<machine>" and "f:<machine>/<folder>".
+    pub collapsed: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { quick_shortcut: default_shortcut().to_string() }
+        Config { quick_shortcut: default_shortcut().to_string(), collapsed: Vec::new() }
     }
 }
 
