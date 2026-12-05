@@ -7,7 +7,7 @@
 // hairline, and exist only while it is on. A limit is saved with Enter or the
 // Save beside it; nothing is sent while a number is half typed.
 
-use super::SettingsView;
+use super::{SettingsView, fail};
 use super::widgets::{self, Weight, button, card, checkbox, row};
 use crate::api::settings::{MachineStats, ThermalConfig, req};
 use crate::theme;
@@ -45,11 +45,10 @@ impl SettingsView {
             return;
         }
         self.unatt.thermal_busy = true;
-        self.error = None;
         self.call(req::set_thermal(&cfg), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             this.unatt.thermal_busy = false;
             if let Err(e) = res {
-                this.error = Some(e.to_string());
+                fail(cx, "Could not change the thermal guard", e);
             }
             this.reload_stats(cx);
         });
@@ -91,7 +90,7 @@ impl SettingsView {
         self.call(req::set_keep_awake(on), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             this.unatt.awake_busy = false;
             if let Err(e) = res {
-                this.error = Some(e.to_string());
+                fail(cx, "Could not change staying awake", e);
             }
             this.reload_stats(cx);
         });
@@ -105,7 +104,7 @@ impl SettingsView {
         self.call(req::set_lid(on), cx, |this, res: anyhow::Result<serde_json::Value>, cx| {
             this.unatt.lid_busy = false;
             if let Err(e) = res {
-                this.error = Some(e.to_string());
+                fail(cx, "Could not change the lid setting", e);
             }
             this.reload_stats(cx);
         });
