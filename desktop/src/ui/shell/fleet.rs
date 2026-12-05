@@ -92,8 +92,11 @@ impl Shell {
     /// One machine's lists landed.
     pub(super) fn on_lists(&mut self, key: &str, batch: Vec<ListUpdate>, cx: &mut Context<Self>) {
         let target = key == self.target;
-        let entry = self.lists.entry(key.to_string()).or_default();
         for u in batch {
+            if let ListUpdate::Sessions(s) = &u {
+                self.notice_changes(key, s, cx);
+            }
+            let entry = self.lists.entry(key.to_string()).or_default();
             match u {
                 ListUpdate::Sessions(mut s) => {
                     s.iter_mut().for_each(|m| m.machine = key.to_string());

@@ -11,6 +11,7 @@
 mod forms;
 mod agenttrace;
 mod fleet;
+mod notify;
 mod home;
 pub mod input;
 mod net;
@@ -176,6 +177,10 @@ pub struct Shell {
     wt: worktree::WtCard,
     /// The sidebar's snoozed shelf is open.
     snooze_open: bool,
+    /// The window is the one in front (notifications are only for when not).
+    window_active: bool,
+    /// What each session was doing when last polled, to notice a change.
+    seen: notify::Seen,
     /// The models each provider can serve, once asked.
     provider_served: HashMap<String, Vec<String>>,
     /// What the open session is serving.
@@ -242,6 +247,8 @@ impl Shell {
             shared: None,
             wt: worktree::WtCard::default(),
             snooze_open: false,
+            window_active: true,
+            seen: notify::Seen::new(),
             provider_served: HashMap::new(),
             previews: previews::PreviewCard::default(),
             home: HomeState {
@@ -294,6 +301,7 @@ impl Shell {
             }
         }
         shell.refresh_home_composer(cx);
+        shell.watch_for_notifications(window, cx);
 
         // Clocks: the turn timers in the sidebar and the top bar, the elapsed
         // times inside the conversation, and toasts whose time is up.
