@@ -2418,6 +2418,15 @@ workspace and is not part of the Go build or the release workflow yet.
   models and prices live in `internal/server/glm.go`. A provider's 401/403 ends
   the turn at once (`internal/session/authfail.go`), because the CLI retries a
   401 ten times and a bad key otherwise read as minutes of "Thinking".
+- **The installer image** (`scripts/mac-dmg.sh`, called by `mac-bundle.sh`)
+  is a drag-to-Applications window, and Finder is never driven to make it:
+  `scripts/dmg-layout.py` writes the volume's `.DS_Store` and the background's
+  alias record directly (stdlib only), so it builds over SSH with no
+  Automation grant. Art and icon positions share `assets/dmg/layout.json`; the
+  PNGs are drawn by `scripts/dmg-background.py` and checked in. In a Finder
+  `WindowBounds` the y is measured from the BOTTOM of the screen, and the title
+  bar is 32pt on macOS 27, so the art runs 40px long rather than end short.
+  An ad hoc build is named `kunai-TEST-adhoc.dmg`, volume "kunai TEST".
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app; a signed, notarised app bundle (needed
   for desktop notifications on macOS); the motion pass beyond arrivals, Copy

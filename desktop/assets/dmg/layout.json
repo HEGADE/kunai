@@ -1,0 +1,10 @@
+{
+  "volume": "kunai",
+  "window": {"x": 400, "y": 360, "width": 640, "height": 400},
+  "titlebar": 32,
+  "icon_size": 128,
+  "text_size": 13,
+  "icons": {"kunai.app": [160, 178], "Applications": [480, 178]},
+  "background": ".background/background.tiff",
+  "caption": "Drag kunai to Applications"
+}
