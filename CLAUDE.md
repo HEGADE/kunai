@@ -2366,11 +2366,60 @@ workspace and is not part of the Go build or the release workflow yet.
   extended to multi-line.
 - **Headless development:** `scripts/shot.sh out.png [wait] [args]` runs the
   app on an Xvfb display sized to the window with Vulkan on the NVIDIA GPU and
-  screenshots it. No input simulator exists on the Linux box, so clicks and
-  keys are exercised through test flags (`--fixture`, `--session`, `--send`,
-  the example's `--keys`), not by hand.
-- Not yet: a Mac build (GPUI's Metal shaders need Apple's tools, so it is built
-  on a Mac), permission prompts, search, usage, reviews, a file viewer.
+  screenshots it. There is no input simulator on the Linux box, so the app
+  drives itself: `--drive "<steps>"` (`src/drive.rs`) clicks, types, scrolls,
+  drops files and takes `shot:PATH` screenshots through the window's own input
+  dispatch, sending to the NEWEST window so a panel the app opened can be
+  driven too. The first click after launch is sometimes dropped; a `move:`
+  first makes it land. `examples/xpress.rs` presses keys at the X server
+  itself, which is the only way to prove a system-wide shortcut: press and
+  release must be paced like fingers, or the listener rightly ignores it.
+- **The PWA is the specification of behaviour and words, never of the look.**
+  Every desktop screen is designed fresh in Calm; a reskinned PWA layout is
+  the thing the owner rejected. One file per job (split past ~600 lines) and
+  one copy of each widget; `ui/motion.rs` holds every timing, curve and spring.
+- **Builds on a Mac with only the Command Line Tools:** GPUI's
+  `runtime_shaders` compiles the Metal shaders at startup. A binary you build
+  yourself needs no signing to run.
+- **The Mac title bar is ours:** transparent, its window buttons placed in the
+  sidebar header (`TRAFFIC_X/Y`), the header and top bar drag the window. With
+  the sidebar closed the rail is narrower than the buttons, so the top bar
+  starts after them (`lights_inset`). Usage, Reviews and Settings name
+  themselves in their own header; the top bar does not repeat it.
+- **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`):
+  with more than one machine each machine is a section (reachability and how
+  many need you) with its sessions inside, so no row repeats its machine.
+  Machines and folders fold, remembered in the app's own settings; a folder's
+  `+` starts a new session in it, on its own machine. A row carries a brand
+  mark only when its PROVIDER differs from the default: another Claude account
+  is still Claude, and a logo on every row said nothing.
+- **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
+  system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
+  Settings > This app by pressing the keys) opens a floating panel over
+  anything, a full-screen video included (GPUI's PopUp window kind already
+  joins every Space on macOS). Sessions by how much they want you; Enter opens
+  one to read its last reply, allow or deny (Cmd+Y/N), reply, or stop. A
+  session opened there uses its own connection, opened quietly and closed with
+  the panel. While the panel has focus it holds the keyboard, so the system
+  never sees the shortcut: the panel answers the same keys itself to close.
+  The shortcut's own key release moves focus on X11, so the panel only treats
+  losing focus as "clicked elsewhere" once it has actually held it.
+- **The app's own settings** (`src/config.rs`) live on this computer, not on a
+  kunai server: `Library/Application Support/kunai-desktop/config.json` on a
+  Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not
+  parse is ignored, never fatal.
+- **Add a machine** (`ui/addmachine/`, `src/remote/`): installs kunai on
+  another computer over SSH with a key or a password (pure-Rust `russh`),
+  host key trusted on first use and kept in the app's own known_hosts, the
+  installer carried inside the app. Credentials are used for the install only.
+- **GLM (z.ai)** is a provider kind (an API key, no proxy); its endpoint,
+  models and prices live in `internal/server/glm.go`. A provider's 401/403 ends
+  the turn at once (`internal/session/authfail.go`), because the CLI retries a
+  401 ten times and a bad key otherwise read as minutes of "Thinking".
+- Not yet: answering on a real Mac for the title bar, the file picker and the
+  quick panel over a full-screen app; a signed, notarised app bundle (needed
+  for desktop notifications on macOS); the motion pass beyond arrivals, Copy
+  and the panel.
 
 ## Commit conventions
 
