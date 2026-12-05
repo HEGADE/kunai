@@ -13,7 +13,7 @@ use crate::api::wire::Command;
 use crate::theme;
 use crate::ui::motion::{self, lerp};
 use gpui::{
-    AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, ElementId, IntoElement, Render, Rgba, SharedString, SpringAnimation,
+    AnimationExt, AnyElement, App, ClickEvent, Context, ElementId, IntoElement, Render, Rgba, SharedString, SpringAnimation,
     WeakEntity, Window, div, point, prelude::*, px,
 };
 use std::time::Duration;
@@ -291,16 +291,10 @@ fn slot(s: Slot, lead: f32, p: f32) -> impl IntoElement {
 }
 
 /// A tooltip: the action's name, and a quieter line saying what it does.
-pub(super) struct Tip {
+struct Tip {
     title: SharedString,
     note: Option<SharedString>,
     arm: Option<(WeakEntity<Shell>, String)>,
-}
-
-/// A plain tooltip (no arming), for other small icon buttons in the shell.
-pub(super) fn tip(title: impl Into<SharedString>, note: Option<SharedString>, cx: &mut App) -> AnyView {
-    let title = title.into();
-    cx.new(move |_| Tip { title, note, arm: None }).into()
 }
 
 impl Render for Tip {

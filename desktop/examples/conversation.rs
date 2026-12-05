@@ -14,6 +14,7 @@
 //   --scroll N     scroll up N pixels after the first frame
 //   --stream       stream a new reply in through set_conversation
 //   --agents SPEC  the agents pill: 1, 3, 8 (running), done (3 finished)
+//   --older        older turns are on disk (the "Earlier messages" row)
 //   --width W      a window W wide instead of 1280
 //   --drive SCRIPT after 3s, drive the window (src/drive.rs): move, shot, ...
 //   --keys "..."   then press keys through the window's real key dispatch:
@@ -182,13 +183,16 @@ fn main() {
             questions: vec![],
         }];
     }
+    if has("--older") {
+        conv.more_history = true;
+    }
     if let Some(spec) = value("--agents") {
         conv.agents = sample_agents(&spec);
     }
     let width = value("--width").and_then(|s| s.parse::<f32>().ok()).unwrap_or(1280.);
     let drive = value("--drive");
     let open = has("--open");
-    let text =value("--text").map(|s| s.replace("\\n", "\n"));
+    let text = value("--text").map(|s| s.replace("\\n", "\n"));
     let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
     let keys = value("--keys").unwrap_or_default();
     let mode = value("--mode").unwrap_or_else(|| "auto".into());

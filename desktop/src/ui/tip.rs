@@ -3,7 +3,7 @@
 // agents pill read as the same kind of thing.
 
 use crate::theme;
-use gpui::{Context, Div, IntoElement, Render, Rgba, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyView, App, Context, Div, IntoElement, Render, Rgba, SharedString, Window, div, prelude::*, px};
 
 /// The card itself, for a tooltip view that decides its own words.
 pub fn card(title: SharedString, title_color: Rgba, note: Option<SharedString>, mono_note: bool) -> Div {
@@ -43,4 +43,11 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         card(self.title.clone(), theme::calm().text, self.note.clone(), self.mono)
     }
+}
+
+/// A plain tooltip with a name and an optional quieter line, for the small
+/// icon buttons that need nothing more.
+pub fn tip(title: impl Into<SharedString>, note: Option<SharedString>, cx: &mut App) -> AnyView {
+    let title = title.into();
+    cx.new(move |_| Tip { title, note, mono: false }).into()
 }
