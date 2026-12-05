@@ -776,7 +776,7 @@ impl Shell {
 
     pub(super) fn open_account(&mut self, window: &Window, cx: &mut Context<Self>) {
         let h = f32::from(window.viewport_size().height);
-        let x = if self.collapsed { 62. } else { 10. };
+        let x = if self.collapsed { super::rail::RAIL_W + 6. } else { 10. };
         self.set_overlay(Overlay::Account { at: point(px(x), px(h - 64.)) }, cx);
         // Each account's quota, read now (the server caches them a minute).
         for cli in self.stats.clis.clone() {
