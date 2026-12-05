@@ -201,7 +201,7 @@ impl ConversationView {
                         (true, true) => "check-square",
                         (true, false) => "square",
                         (false, true) => "check-circle-fill",
-                        (false, false) => "dot-outline",
+                        (false, false) => "circle",
                     },
                     16.,
                     if on { t.accent } else { t.text3 },
