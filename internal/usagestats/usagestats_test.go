@@ -399,3 +399,43 @@ func TestPricingFileIsOptionalAndTolerant(t *testing.T) {
 		t.Errorf("a malformed pricing.json = %+v, want the built-ins kept", r)
 	}
 }
+
+// A GLM session is priced from z.ai's published list, which states a cached
+// input PRICE rather than a discount and has no write premium, and a GLM model
+// with no published rate stays unpriced rather than borrowing a neighbour's.
+func TestGLMIsPricedFromZaiList(t *testing.T) {
+	tbl := &Table{}
+	near := func(a, b float64) bool { d := a - b; return d < 1e-9 && d > -1e-9 }
+	for _, tc := range []struct {
+		model           string
+		in, out, cached float64
+	}{
+		{"glm-5.4", 1.4, 4.4, 0.26},
+		{"glm-5.4[1m]", 1.4, 4.4, 0.26},
+		{"glm-5.3-flash", 0.15, 0.50, 0.03},
+		{"glm-5.3-flashx", 0.37, 1.25, 0.075},
+		{"GLM-5.3", 1.4, 4.4, 0.26},
+	} {
+		r, ok := tbl.Rate(tc.model)
+		if !ok {
+			t.Errorf("%s is unpriced", tc.model)
+			continue
+		}
+		if r.In != tc.in || r.Out != tc.out || !near(r.In*r.cacheRead(), tc.cached) {
+			t.Errorf("%s = in %v out %v cached %v, want %v/%v/%v", tc.model, r.In, r.Out, r.In*r.cacheRead(), tc.in, tc.out, tc.cached)
+		}
+	}
+	// A cache write is ordinary input on z.ai: a million written tokens of
+	// glm-5.4 cost what a million input tokens do.
+	cost, _ := tbl.Cost("glm-5.4", Tokens{CacheWrite5m: 1_000_000})
+	if !near(cost, 1.4) {
+		t.Errorf("1M cache-write tokens = $%v, want $1.40", cost)
+	}
+	// glm-5-turbo has no published rate and must not match a glm-5.x row.
+	if _, ok := tbl.Rate("glm-5-turbo"); ok {
+		t.Error("glm-5-turbo was priced at a neighbour's rate")
+	}
+	if got := Agent("glm-5.4[1m]"); got != "GLM" {
+		t.Errorf("Agent = %q, want GLM", got)
+	}
+}

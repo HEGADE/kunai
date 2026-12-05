@@ -65,6 +65,10 @@ type Stats struct {
 	// client can label a provider session with its real model (gpt-5.5) instead
 	// of the Claude slot it was spawned under (Opus). Only proxy providers appear.
 	ProviderModels map[string]string `json:"provider_models,omitempty"`
+	// ProviderKinds maps a provider name to which product it is ("codex", "grok",
+	// "glm", "kimi"), so a client draws the right brand mark without guessing from
+	// a name the owner typed.
+	ProviderKinds map[string]string `json:"provider_kinds,omitempty"`
 	// Failover is the per-machine account auto-failover opt-in, so the Settings
 	// fan-out can render the toggle without a second fetch.
 	Failover bool `json:"failover"`
@@ -125,8 +129,12 @@ func (s *Server) collectStats() *Stats {
 	}
 	if provs := s.providerList(); len(provs) > 0 {
 		st.ProviderModels = make(map[string]string, len(provs))
+		st.ProviderKinds = make(map[string]string, len(provs))
 		for _, p := range provs {
 			st.ProviderModels[p.Name] = providerDisplayModel(p)
+			if k := providerKind(p); k != "" {
+				st.ProviderKinds[p.Name] = k
+			}
 		}
 	}
 	return &st

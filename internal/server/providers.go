@@ -49,6 +49,26 @@ type Provider struct {
 	// CLI resolves that slot through these env vars, so mapping all three to the
 	// same model makes every in-app model pick land on this provider's model.
 	Models map[string]string `json:"models,omitempty"`
+	// Kind says which product this is when the endpoint and model alone might
+	// not ("glm" for z.ai). Empty for the providers that predate it, whose kind
+	// is read off the model (see providerKind).
+	Kind string `json:"kind,omitempty"`
+}
+
+// providerView is a provider as a client sees it: everything but the key. A key
+// pasted into Settings is a credential for somebody's paid plan, so once saved
+// it never leaves the machine again; the client is only told that one is set,
+// which is all a settings row needs to say.
+type providerView struct {
+	Name     string            `json:"name"`
+	BaseURL  string            `json:"base_url"`
+	Models   map[string]string `json:"models,omitempty"`
+	Kind     string            `json:"kind,omitempty"`
+	HasToken bool              `json:"has_token"`
+}
+
+func viewOf(p Provider) providerView {
+	return providerView{Name: p.Name, BaseURL: p.BaseURL, Models: p.Models, Kind: providerKind(p), HasToken: p.Token != ""}
 }
 
 // providerSlotEnv names the env vars claude 2.x reads to map its model slots to
@@ -78,6 +98,9 @@ func (p Provider) profile(dataDir string) CLIProfile {
 		if key := providerSlotEnv[slot]; key != "" {
 			env[key] = model
 		}
+	}
+	if providerKind(p) == glmKind {
+		glmEnv(p, env)
 	}
 	dir := ""
 	if dataDir != "" {
@@ -221,7 +244,12 @@ func (s *providerStore) saveLocked() {
 // it in resolveCLI, since accounts are matched first).
 func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, s.providers.all())
+		all := s.providers.all()
+		out := make([]providerView, 0, len(all))
+		for _, p := range all {
+			out = append(out, viewOf(p))
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	var p Provider
@@ -231,9 +259,24 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Name = strings.TrimSpace(p.Name)
 	p.BaseURL = strings.TrimSpace(p.BaseURL) // blank = use the managed sidecar
+	p.Token = strings.TrimSpace(p.Token)
+	p.Kind = strings.TrimSpace(p.Kind)
 	if p.Name == "" {
 		writeErr(w, http.StatusBadRequest, "name is required")
 		return
+	}
+	// The key is never sent back, so a client editing a provider cannot send it
+	// either: a blank key on an existing provider means "keep the one saved",
+	// not "remove it".
+	if prev := s.providerNamed(p.Name); prev != nil && p.Token == "" {
+		p.Token = prev.Token
+	}
+	if p.Kind == glmKind {
+		if p.Token == "" {
+			writeErr(w, http.StatusBadRequest, "paste the API key from your z.ai account")
+			return
+		}
+		normalizeGLM(&p)
 	}
 	for _, c := range s.cliList() {
 		if strings.EqualFold(c.Name, p.Name) {
@@ -249,7 +292,13 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	if p.BaseURL == "" {
 		go s.ensureCLIProxy()
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, viewOf(p))
+}
+
+// handleProviderKinds lists the providers that are set up with a pasted key and
+// what each needs, so both clients offer the same models and defaults.
+func (s *Server) handleProviderKinds(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, []providerKindInfo{glmKindInfo()})
 }
 
 func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
