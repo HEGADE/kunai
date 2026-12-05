@@ -1,11 +1,11 @@
 // The top bar (54px): the session's title with its project in grey and a
-// caret (the session's menu), and on the right its state ("Working 1:42"
-// behind a blue dot) and the session's action icons (actions.rs). On the
+// caret (the session's menu), and on the right its state ("Needs you",
+// "Ended", a loop's progress) and the session's action icons (actions.rs). On the
 // other screens it names the screen instead.
 
 use super::sidebar::ico;
-use super::{Screen, Shell, lights_inset, no_drag, now_ms};
-use crate::api::chat::{clock, project_name};
+use super::{Screen, Shell, lights_inset, no_drag};
+use crate::api::chat::project_name;
 use crate::api::socket::ConnStatus;
 use crate::model::SessionState;
 use crate::theme;
@@ -19,7 +19,6 @@ impl Shell {
             let row = rows.iter().find(|r| Some(&*r.id) == self.selected.as_deref());
             let title = row.map(|r| r.title.clone()).unwrap_or_default();
             let status = row.and_then(|r| match r.state {
-                SessionState::Running => Some((format!("Working {}", r.note.clone().unwrap_or_default()), t.run, true)),
                 SessionState::AwaitingPermission => Some(("Needs you".into(), t.ask, true)),
                 _ => None,
             });
@@ -44,16 +43,14 @@ impl Shell {
         };
         // Only states worth trusting are named: a resumed session reports
         // `starting` until its first prompt, so naming it would claim work
-        // that is not happening.
+        // that is not happening. A running turn is not named here at all: the
+        // conversation already shows it working, and the owner found a
+        // "Working 0:10" clock in the bar to be noise.
         let status = match open.status {
             ConnStatus::Gone => Some(("Ended".into(), t.text3, false)),
             ConnStatus::Offline => Some(("Reconnecting".into(), t.text3, false)),
             _ if !chat.heard => None,
             _ => match chat.state.as_str() {
-                "running" => {
-                    let elapsed = chat.turn_started_ms.map(|s| format!(" {}", clock(now_ms() - s))).unwrap_or_default();
-                    Some((format!("Working{elapsed}"), t.run, true))
-                }
                 "awaiting_permission" => Some(("Needs you".into(), t.ask, true)),
                 _ => chat.note().map(|n| (format!("Loop {n}"), t.run, true)),
             },
