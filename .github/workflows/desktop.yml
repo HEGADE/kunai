@@ -17,10 +17,12 @@ on:
 permissions:
   contents: write
 
-# A newer push to the same branch supersedes a build still running.
+# On nightly a newer push supersedes a build still running, as nightly.yml
+# does; elsewhere a run finishes, so a build that takes a while is not thrown
+# away by the next push.
 concurrency:
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref == 'refs/heads/nightly' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,6 +46,7 @@ jobs:
         with:
           workspaces: desktop -> target
           shared-key: windows
+          cache-on-failure: true
 
       - name: Build
         run: cargo build --release --bin kunai-desktop --example conversation -p kunai-desktop && cargo build --release -p kunai-capture --example snap
@@ -63,8 +66,9 @@ jobs:
           path: desktop/kunai-desktop-windows-x64.zip
           if-no-files-found: error
 
-      # The proof it launches: open the fixture screen (no server needed) and
-      # the app itself in the runner's desktop session, read the screen back
+      # The proof it launches: open the fixture conversation and the app
+      # itself on its sample data (neither needs a server) in the runner's
+      # desktop session, read the screen back
       # through the capture backend while they are up, and photograph it.
       - name: Smoke test
         shell: pwsh
@@ -93,7 +97,7 @@ jobs:
           Shot "shots\windows-conversation.png"
           & target\release\examples\snap.exe 400 300 shots\snap | Tee-Object -FilePath shots\snap.txt
           Stop-Process -Id $p.Id -Force
-          $p = Launch "target\release\kunai-desktop.exe" "app" @("--server", "http://127.0.0.1:9")
+          $p = Launch "target\release\kunai-desktop.exe" "app" @("--fixture")
           Shot "shots\windows-app.png"
           Stop-Process -Id $p.Id -Force
           Get-ChildItem shots
@@ -135,6 +139,7 @@ jobs:
         with:
           workspaces: desktop -> target
           shared-key: linux
+          cache-on-failure: true
 
       - name: Build
         run: cargo build --release --bin kunai-desktop --example conversation -p kunai-desktop && cargo build --release -p kunai-capture --example snap
@@ -168,7 +173,7 @@ jobs:
           import -window root shots/linux-conversation.png
           target/release/examples/snap 400 300 shots/snap | tee shots/snap.txt
           kill "$pid"
-          launch target/release/kunai-desktop app --server http://127.0.0.1:9
+          launch target/release/kunai-desktop app --fixture
           import -window root shots/linux-app.png
           kill "$pid"
           EOF
