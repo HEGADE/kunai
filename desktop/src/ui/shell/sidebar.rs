@@ -216,9 +216,9 @@ impl Shell {
             // Right-click offers the same actions as the web's row menu.
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(&rid, ev.position, cx);
+                    this.open_menu(&rid, ev.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)))

@@ -13,6 +13,7 @@
 //   sidebar  the lists mapped into sidebar rows
 //   usage    the Usage screen: cost report, fleet, quota
 //   reviews  the Reviews screen: pull requests and review drafts
+//   worktrees  a checkout of its own for a session: make, land, remove
 
 pub mod chat;
 pub mod poller;
@@ -22,6 +23,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod socket;
 pub mod usage;
+pub mod worktrees;
 pub mod wire;
 
 pub use rest::Client;

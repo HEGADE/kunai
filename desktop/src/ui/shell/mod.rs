@@ -25,6 +25,8 @@ mod sidebar;
 pub mod toast;
 mod topbar;
 mod worktree;
+mod wtstart;
+mod sessionmenu;
 mod previews;
 mod quick;
 mod sessions;
@@ -109,7 +111,7 @@ struct HomeState {
     /// Which folders are git repositories (only those can hold a worktree).
     is_repo: HashMap<String, bool>,
     /// The branches of the chosen repository, once asked.
-    branches: Option<(String, net::Branches)>,
+    branches: Option<(String, crate::api::worktrees::Branches)>,
 }
 
 /// "subrahmanyas-MacBook-Pro.local" -> "subrahmanyas-MacBook-Pro": the first
@@ -195,6 +197,8 @@ pub struct Shell {
     acts: actions::Acts,
     /// The open session's worktree, when it works in one.
     wt: worktree::WtCard,
+    /// The new-session screen's worktree name and setup (wtstart.rs).
+    wts: wtstart::WtStart,
     /// The sidebar's snoozed shelf is open.
     snooze_open: bool,
     /// The window is the one in front (notifications are only for when not).
@@ -280,6 +284,7 @@ impl Shell {
             shared: None,
             acts: actions::Acts::default(),
             wt: worktree::WtCard::default(),
+            wts: wtstart::WtStart::default(),
             snooze_open: false,
             window_active: true,
             seen: notify::Seen::new(),
@@ -308,6 +313,8 @@ impl Shell {
         } else {
             shell.connect(&opts.server, cx);
             shell.home.project = opts.cwd.clone();
+            // Asked now: the list poll only probes a folder it picked itself.
+            shell.probe_repo(cx);
             if let Some(id) = &opts.session {
                 shell.open_session(id, cx);
             }
@@ -995,7 +1002,7 @@ impl Shell {
     // --- starting and resuming ---
 
     /// Starts (or resumes) a session on machine `on`.
-    fn create(&mut self, on: String, body: CreateSession, prompt: Option<Command>, worktree_of: Option<(String, String)>, cx: &mut Context<Self>) {
+    fn create(&mut self, on: String, body: CreateSession, prompt: Option<Command>, worktree_of: Option<crate::api::worktrees::NewWorktree>, cx: &mut Context<Self>) {
         let resuming = !body.resume.is_empty();
         if resuming {
             self.resuming = Some(body.resume.clone());
@@ -1008,10 +1015,11 @@ impl Shell {
                 let mut body = body;
                 // A worktree is made first and handed to the session as a
                 // path; the server makes it the session's folder.
-                if let Some((repo, base)) = worktree_of {
-                    // The worktree is named from what the first message asks for.
+                if let Some(new) = worktree_of {
+                    // Unless a name was typed, the worktree is named from what
+                    // the first message asks for.
                     let task = prompt.as_ref().map(|p| p.text.as_str()).unwrap_or("");
-                    body.worktree = c.create_worktree(&repo, &base, task)?;
+                    body.worktree = c.create_worktree(&new, task).map_err(|e| e.context(wtstart::WorktreeFailed))?;
                 }
                 c.create_session(&body).map(|m| (m, prompt))
             },
@@ -1030,6 +1038,7 @@ impl Shell {
                         }
                         this.kick();
                     }
+                    Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => this.wt_create_failed(&e, cx),
                     Err(e) => {
                         let what = if resuming { "resume" } else { "start" };
                         toast::error(cx, format!("Could not {what} the session"), Some(format!("{e:#}")));
@@ -1116,7 +1125,10 @@ impl Shell {
             toast::error(cx, "Pick a project folder first", None);
             return;
         };
-        let worktree = (self.home.worktree && self.home.is_repo.get(&cwd) == Some(&true)).then(|| (cwd.clone(), self.home.wt_base.clone()));
+        let worktree = self.new_worktree(&cwd, cx);
+        if worktree.is_some() {
+            self.wt_started(cx);
+        }
         let body = CreateSession {
             cwd,
             model: self.home.model.clone(),
@@ -1304,24 +1316,6 @@ impl Shell {
                 this.kick();
             }
             Err(e) => toast::error(cx, "Could not close the session", Some(format!("{e:#}"))),
-        });
-    }
-
-    /// Removes a past session for good.
-    fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        let sid = id.to_string();
-        self.call_for(&sid.clone(), cx, { let s = sid.clone(); move |c| c.delete_history(&s) }, move |this, res, cx| match res {
-            Ok(()) => {
-                this.history.retain(|h| h.id != sid);
-                if let Some(Overlay::Palette(p)) = this.overlay.as_mut()
-                    && let Some(all) = p.all.as_mut()
-                {
-                    all.retain(|h| h.id != sid);
-                }
-                toast::success(cx, "Deleted", None);
-                this.kick();
-            }
-            Err(e) => toast::error(cx, "Could not delete it", Some(format!("{e:#}"))),
         });
     }
 
@@ -1658,6 +1652,7 @@ impl Render for Shell {
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| this.menu_key(ev, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.collapsed = !this.collapsed;
                 cx.notify();
