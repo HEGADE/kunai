@@ -58,6 +58,16 @@ objc2 = "0.6"
 block2 = "0.6"
 raw-window-handle = "0.6"
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba", features = ["font-kit", "runtime_shaders"] }
+# Voice input (src/voice/mic.rs): the microphone through CoreAudio, opened
+# only while the mic is held.
+cpal = "0.18"
+
+# Voice input on Linux: the sound server's simple recording API, loaded when
+# the mic is first held rather than linked, so building needs no audio
+# development package (cpal's ALSA backend would). libloading is already in
+# the tree through GPUI.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at

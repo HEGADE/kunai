@@ -22,7 +22,7 @@ pub struct State {
 /// A pressed key as the system hotkey service spells it ("ctrl+alt+k"), or
 /// None when it is not a usable shortcut: it needs Ctrl, Alt or Cmd, since a
 /// bare key or Shift+key would steal ordinary typing everywhere.
-fn shortcut_from(ev: &KeyDownEvent) -> Option<String> {
+pub(super) fn shortcut_from(ev: &KeyDownEvent) -> Option<String> {
     let ks = &ev.keystroke;
     let m = &ks.modifiers;
     if !(m.control || m.alt || m.platform) {
@@ -85,7 +85,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![self.render_quick(window, cx), self.render_fleet(window, cx)];
+        let mut out = vec![self.render_quick(window, cx), self.render_voice(window, cx), self.render_fleet(window, cx)];
         out.extend(render_background(cx));
         out.push(self.render_about(cx));
         out

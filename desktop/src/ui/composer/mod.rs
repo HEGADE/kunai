@@ -11,6 +11,7 @@ mod edit;
 mod extras;
 mod field;
 mod menu;
+mod voice;
 
 use crate::api::wire::Attachment;
 use crate::assets::icon;
@@ -28,6 +29,7 @@ use gpui::{
 use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Once;
+pub use voice::OpenVoiceSettings;
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {
@@ -258,6 +260,7 @@ pub fn bind_keys(cx: &mut App) {
         ]);
     }
     cx.bind_keys(keys);
+    voice::bind_keys(cx);
 }
 
 pub struct Composer {
@@ -287,6 +290,8 @@ pub struct Composer {
     failover: Option<(bool, String)>,
     /// The failover note last dismissed, so it stays gone until a new one.
     failover_dismissed: Option<String>,
+    /// The mic: a hold in progress, its words, a failure to show (voice.rs).
+    voice: voice::Mic,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -310,6 +315,7 @@ impl Composer {
             loop_run: None,
             failover: None,
             failover_dismissed: None,
+            voice: voice::Mic::default(),
         }
     }
 
@@ -407,7 +413,7 @@ impl Composer {
     /// and the bare one.
     fn field_area(&self, cx: &mut Context<Self>) -> gpui::Div {
         let focus = self.focus_handle(cx);
-        div()
+        self.voice_keys(div(), cx)
             .key_context(CONTEXT)
             .track_focus(&focus)
             .cursor(CursorStyle::IBeam)
@@ -457,8 +463,9 @@ impl Composer {
             color: ink,
             placeholder: SharedString::new_static(placeholder),
             placeholder_color: rgb(PLACEHOLDER).into(),
-            cursor_color: ink,
+            cursor_color: if self.voice.listening() { rgb(voice::CLAY).into() } else { ink },
             selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
+            interim_color: rgb(voice::INTERIM).into(),
         }
     }
 }
@@ -474,7 +481,9 @@ impl Render for Composer {
         let uploading = self.staged.iter().any(|s| s.attachment.is_none());
         let has_text = !self.field.content.trim().is_empty() || !self.staged.is_empty();
         let stop = self.running && !has_text;
-        let send_enabled = stop || (has_text && !uploading);
+        // Send dims while the mic is held: what is said is never sent by itself.
+        let listening = self.voice.listening();
+        let send_enabled = (stop || (has_text && !uploading)) && !listening;
         let has_model = !self.model_label.is_empty();
 
         let field = self.field_element(
@@ -493,7 +502,7 @@ impl Render for Composer {
             .id("send")
             .size(px(36.))
             .rounded(px(11.))
-            .bg(if send_enabled { t.accent } else { t.sunk })
+            .bg(if listening { rgb(voice::SEND_DIM) } else if send_enabled { t.accent } else { t.sunk })
             .flex()
             .items_center()
             .justify_center()
@@ -509,9 +518,12 @@ impl Render for Composer {
             .child(if stop {
                 svg().path(icon("stop-fill")).size(px(13.)).text_color(rgb(0xffffff))
             } else {
-                svg().path(icon("arrow-up")).size(px(17.)).text_color(if send_enabled { rgb(0xffffff) } else { t.text3 })
+                svg().path(icon("arrow-up")).size(px(17.)).text_color(if send_enabled || listening { rgb(0xffffff) } else { t.text3 })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
+                if listening {
+                    return;
+                }
                 if stop {
                     cx.emit(ComposerEvent::Stop);
                 } else {
@@ -519,7 +531,7 @@ impl Render for Composer {
                 }
             }));
 
-        let shadow = vec![
+        let mut shadow = vec![
             BoxShadow {
                 color: hsla(40. / 360., 0.33, 0.18, 0.04),
                 offset: point(px(0.), px(1.)),
@@ -536,6 +548,10 @@ impl Render for Composer {
             },
         ];
 
+        let ring = self.voice_ring();
+        if let Some((_, r)) = &ring {
+            shadow.push(r.clone());
+        }
         let attach = self.server.is_some();
         let chips = (!self.staged.is_empty()).then(|| self.render_chips(cx));
         let context = (self.session.is_some() && self.context.1 > 0).then(|| self.render_context(cx));
@@ -552,14 +568,16 @@ impl Render for Composer {
             .pb(px(18.))
             .children(loop_bar)
             .children(failover)
+            .children(self.render_voice_note(cx))
             .child(
                 div()
                     .id("composer-box")
+                    .relative()
                     .w_full()
                     .max_w(px(760.))
                     .bg(t.box_bg)
                     .border_1()
-                    .border_color(if yolo { rgb(YOLO_INK) } else { rgb(BOX_LINE) })
+                    .border_color(if let Some((line, _)) = ring { line } else if yolo { rgb(YOLO_INK) } else { rgb(BOX_LINE) })
                     .rounded(px(22.))
                     .shadow(shadow)
                     // Files dropped on the box are attached.
@@ -582,6 +600,7 @@ impl Render for Composer {
                                 d.child(icon_button("attach", "plus", 18.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
                             })
                             .child(settings)
+                            .children(self.render_voice_hint())
                             .child(
                                 div()
                                     .ml_auto()
@@ -591,6 +610,7 @@ impl Render for Composer {
                                     .children(context)
                                     .children(account)
                                     .when(has_model, |d| d.child(model))
+                                    .child(self.render_mic(cx))
                                     .child(action),
                             ),
                     ),

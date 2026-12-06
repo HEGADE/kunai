@@ -1670,6 +1670,11 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
+            // The mic with no voice key: Settings, at the row that takes one.
+            .on_action(cx.listener(|this, _: &crate::ui::composer::OpenVoiceSettings, window, cx| {
+                let v = this.open_settings(cx);
+                v.update(cx, |v, cx| v.open_voice(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(window, cx);

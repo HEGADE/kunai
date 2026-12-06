@@ -104,6 +104,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>kunai listens only while you hold the mic, to type what you say.</string>
 </dict>
 </plist>
 PLIST
@@ -115,7 +116,10 @@ echo "==> signing"
 # --deep, which would re-sign the server under the app's identifier.
 codesign --force --options runtime "$TIMESTAMP" --identifier dev.kunai.server \
   --sign "$IDENTITY" "$APP/Contents/MacOS/kunai-server"
-codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$APP"
+# The app's entitlements: under the hardened runtime the microphone is refused
+# unless the signature asks for audio input (voice input, src/voice/).
+codesign --force --options runtime "$TIMESTAMP" --entitlements assets/mac/kunai.entitlements \
+  --sign "$IDENTITY" "$APP"
 codesign --verify --strict --deep -vv "$APP"
 
 echo "==> packaging"

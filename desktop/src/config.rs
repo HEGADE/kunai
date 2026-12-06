@@ -13,11 +13,22 @@ pub struct Config {
     pub quick_shortcut: String,
     /// Sidebar sections the person closed: "m:<machine>" and "f:<machine>/<folder>".
     pub collapsed: Vec<String>,
+    /// The keys held to talk into the box, spelled like the shortcut. Empty
+    /// turns holding a key off (the mic button still works).
+    pub voice_hold_key: String,
+    /// The last four characters of the saved voice key, to show which key it
+    /// is. The key itself is in the Keychain (src/voice/key.rs), never here.
+    pub voice_key_end: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { quick_shortcut: default_shortcut().to_string(), collapsed: Vec::new() }
+        Config {
+            quick_shortcut: default_shortcut().to_string(),
+            collapsed: Vec::new(),
+            voice_hold_key: crate::voice::default_hold_key().to_string(),
+            voice_key_end: String::new(),
+        }
     }
 }
 
