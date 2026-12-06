@@ -46,7 +46,7 @@ pub enum VoiceError {
 /// What the message near the box offers to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fix {
-    /// Settings > App > Voice.
+    /// Settings > Voice.
     Settings,
     /// The system's microphone privacy pane.
     Privacy,

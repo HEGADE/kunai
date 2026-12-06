@@ -6,7 +6,7 @@
 //
 //   --server URL      the kunai server (default http://127.0.0.1:8443)
 //   --section NAME    open this tab (accounts, network, channels,
-//                     automation, github, app)
+//                     automation, github, voice, app)
 //   --drive SCRIPT    after 3s, click and type through the window's own input
 //                     dispatch (see src/drive.rs)
 

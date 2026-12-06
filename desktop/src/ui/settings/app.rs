@@ -3,6 +3,9 @@
 // than by spelling it, and switched off and on), the machines this app talks
 // to (machines.rs), where kunai's background part runs from (with Undo once
 // it has moved into the app), and About.
+//
+// The shortcut rows are drawn here for both of the app's shortcuts; Point at
+// it's is shown on the Voice tab (voicetab.rs), with the rest of voice.
 
 use super::rows;
 use super::SettingsView;
@@ -123,8 +126,6 @@ impl SettingsView {
     pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![
             self.render_shortcut(Which::Quick, window, cx),
-            self.render_shortcut(Which::Capture, window, cx),
-            self.render_voice(window, cx),
             self.render_server(window, cx),
             self.render_fleet(window, cx),
         ];
@@ -136,7 +137,7 @@ impl SettingsView {
 
     /// One of the app's own shortcuts: what it is (set by pressing it rather
     /// than by spelling it), and a switch to turn it off and on.
-    fn render_shortcut(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_shortcut(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let current = which.saved();
         let on = !current.is_empty();
         let slot = match which {
@@ -193,7 +194,9 @@ impl SettingsView {
                 }
             }))
             .child(rows::label("Shortcut"))
-            .child(rows::col().child(keycap).child(action));
+            // On the Voice tab every value starts on one x (voicetab.rs);
+            // the App tab's rows keep the panel's right-aligned cluster.
+            .child(if which == Which::Capture { super::voicetab::value_col() } else { rows::col() }.child(keycap).child(action));
         let default = which.default();
         let switch_label = match which {
             Which::Quick => "Open from anywhere",
@@ -211,7 +214,7 @@ impl SettingsView {
             Which::Quick => ("Quick panel", "Opens the quick panel over anything, full-screen apps too."),
             Which::Capture => (
                 "Point at it",
-                "Hold it and point at anything on screen, say what you want, and let go: the picture and your words go to the session open in kunai.",
+                "Hold it and point at anything on screen. The picture and your words go to the session.",
             ),
         };
         let note = match error {
