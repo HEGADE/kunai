@@ -140,6 +140,9 @@ pub struct TextInput {
     /// The placeholder's colour, where the field sits on something other
     /// than the app's own canvas (the quick panel's glass).
     placeholder_color: Option<gpui::Rgba>,
+    /// The caret's colour, where a surface asks for its own (the quick
+    /// panel's clay caret).
+    cursor_color: Option<gpui::Rgba>,
     mono: bool,
     secret: bool,
     digits: bool,
@@ -167,6 +170,7 @@ impl TextInput {
             content: String::new(),
             placeholder: placeholder.into(),
             placeholder_color: None,
+            cursor_color: None,
             mono: false,
             secret: false,
             digits: false,
@@ -186,6 +190,12 @@ impl TextInput {
     /// Draws the placeholder in `color` instead of the theme's third text.
     pub fn placeholder_color(mut self, color: gpui::Rgba) -> Self {
         self.placeholder_color = Some(color);
+        self
+    }
+
+    /// Draws the caret in `color` instead of the text's colour.
+    pub fn cursor_color(mut self, color: gpui::Rgba) -> Self {
+        self.cursor_color = Some(color);
         self
     }
 

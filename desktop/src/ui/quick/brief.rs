@@ -1,7 +1,6 @@
-// Making long things short enough for a panel read at a glance: what you
-// asked, clamped to a few lines (a pasted terminal log must not take the
-// panel over), and the live line, reduced to its verb and a target that fits
-// on one line with both of its ends showing.
+// Making long things short enough for a panel read at a glance: the live
+// line, reduced to its verb and a target that fits on one line with both of
+// its ends showing, and a count of the lines a text wraps to.
 //
 // Pure, so every rule is tested rather than eyeballed.
 
@@ -91,39 +90,10 @@ pub(super) fn middle_ellipsis(s: &str, max: usize) -> String {
 }
 
 /// How many lines `text` takes at `cols` characters a line, counting each
-/// hard line at least once.
+/// hard line at least once (the ask's command, to size its card).
 pub(super) fn line_count(text: &str, cols: usize) -> usize {
     let cols = cols.max(1);
     text.trim().lines().map(|l| l.chars().count().div_ceil(cols).max(1)).sum()
-}
-
-/// The first `lines` lines of `text` at `cols` a line, and whether anything
-/// was cut. What is cut ends in an ellipsis, so a clamped quote says so.
-pub(super) fn clamp_lines(text: &str, lines: usize, cols: usize) -> (String, bool) {
-    let text = text.trim();
-    if line_count(text, cols) <= lines {
-        return (text.to_string(), false);
-    }
-    // Clamped, a blank line spends one of the few lines on nothing.
-    let mut out = String::new();
-    let mut left = lines;
-    for l in text.lines().filter(|l| !l.trim().is_empty()) {
-        if left == 0 {
-            break;
-        }
-        let n = l.chars().count().div_ceil(cols.max(1)).max(1);
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        if n <= left {
-            out.push_str(l);
-            left -= n;
-        } else {
-            out.extend(l.chars().take(left * cols));
-            left = 0;
-        }
-    }
-    (format!("{}\u{2026}", out.trim_end()), true)
 }
 
 #[cfg(test)]
@@ -167,18 +137,9 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_log_is_clamped_to_three_lines() {
-        let log = "$ cargo build\n\n   Compiling a v1\n   Compiling b v1\n   Compiling c v1\nerror[E0599]: no method";
-        let (shown, cut) = clamp_lines(log, 3, 80);
-        assert!(cut);
-        assert_eq!(shown, "$ cargo build\n   Compiling a v1\n   Compiling b v1\u{2026}");
-        // One long line wraps, and is cut at the third wrapped line.
-        let long = "x".repeat(500);
-        let (shown, cut) = clamp_lines(&long, 3, 80);
-        assert!(cut);
-        assert_eq!(shown.chars().count(), 241);
-        // A short question is shown whole.
-        assert_eq!(clamp_lines("Paginate the table.", 3, 80), ("Paginate the table.".into(), false));
+    fn lines_are_counted_at_a_width() {
         assert_eq!(line_count("a\n\nb", 80), 3);
+        assert_eq!(line_count(&"x".repeat(161), 80), 3);
+        assert_eq!(line_count("short", 80), 1);
     }
 }

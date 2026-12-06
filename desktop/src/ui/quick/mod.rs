@@ -17,8 +17,8 @@ use crate::theme;
 use crate::ui::motion;
 use crate::ui::shell::input::{InputEvent, TextInput};
 use gpui::{
-    AnimationExt as _, MouseButton, AnyElement, App, BoxShadow, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyBinding, Render, Rgba, SharedString, Subscription, Window, actions, div, hsla, point,
+    AnimationExt as _, MouseButton, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyBinding, Render, Rgba, SharedString, Subscription, Window, actions, div,
     prelude::*, px, rgb, rgba, svg,
 };
 use std::time::Instant;
@@ -31,18 +31,23 @@ pub mod frameless;
 mod glass;
 mod list;
 pub mod place;
+mod reading;
+mod rows;
+mod sizing;
 use frame::{Drag, control};
 
 actions!(kunai_quick, [OpenInApp, Allow, Deny, StopTurn, Back]);
 
 const CONTEXT: &str = "KunaiQuick";
 
-/// The panel is a fixed size, the same place whether there is one session or
-/// thirty: it is filled by sections (what is live, what ran recently, what
-/// can be started) rather than stretched around a single row. 475 is four
-/// sessions and the first three things to start, exactly.
-pub const PANEL_W: f32 = 720.;
-pub const PANEL_H: f32 = 475.;
+/// The panel's width. Its height follows what it holds (sizing.rs): the
+/// list is as tall as its rows up to `MAX_H`, then scrolls, and a session's
+/// view is as tall as its parts.
+pub const PANEL_W: f32 = 640.;
+/// The tallest the panel grows. The window opens this tall, centred, and
+/// shrinks to its content keeping its top edge where it is, so the search
+/// field never moves under your eyes as the list fills or a search narrows it.
+pub const MAX_H: f32 = 600.;
 /// The margin around the panel inside its window. On a Mac the window is the
 /// panel exactly: the system draws the shadow and the blur, and a window any
 /// larger is what showed as a ghost box around it (see frameless.rs).
@@ -50,26 +55,35 @@ pub const PANEL_H: f32 = 475.;
 /// panel's own shadow falls into.
 pub const PAD: f32 = if cfg!(target_os = "macos") { 0. } else { 36. };
 pub const WINDOW_W: f32 = PANEL_W + 2. * PAD;
-pub const WINDOW_H: f32 = PANEL_H + 2. * PAD;
+/// The window at its tallest, which is what it opens at.
+pub const WINDOW_H: f32 = MAX_H + 2. * PAD;
 /// The card's corner, which the Mac's blur is cut to as well.
 pub const RADIUS: f32 = 20.;
 
-/// The search row and the detail's header.
-const HEADER_H: f32 = 62.;
-const FOOTER_H: f32 = 46.;
-const ROW_H: f32 = 46.;
+/// How many recent sessions the list shows before anything is typed.
+const RECENT_SHOWN: usize = 4;
+/// The search row and the session view's header.
+const SEARCH_H: f32 = 54.;
+const HEAD_H: f32 = 52.;
+/// The one line of keys at the foot.
+const FOOTER_H: f32 = 40.;
+/// A session row (two lines) and an action row (one).
+const ROW2_H: f32 = 52.;
+const ROW1_H: f32 = 44.;
 /// A section's name: 10 above, a 14px line, 4 below.
 const SECTION_H: f32 = 28.;
-/// The list's inset on every side; the selection runs inside it.
-const LIST_PAD: f32 = 8.;
-/// A row's own inset, so its square sits 20px in from the card's edge, under
-/// the magnifier.
+/// The list's inset: left and right, above the first row, under the last.
+const LIST_X: f32 = 8.;
+const LIST_TOP: f32 = 6.;
+const LIST_BOTTOM: f32 = 4.;
+/// A row's own inset, so its status slot starts 20px in from the card's
+/// edge, on the same line as the magnifier, the section names and the footer.
 const ROW_X: f32 = 12.;
-/// The header's inset, which the magnifier and the back caret sit at.
-const HEAD_X: f32 = 22.;
-/// The 28px square every row leads with, and the gap after it.
-const SQUARE: f32 = 28.;
-const SQUARE_GAP: f32 = 13.;
+/// The one left edge everything in the panel starts on.
+const EDGE: f32 = LIST_X + ROW_X;
+/// The status slot every row leads with, and the gap after it.
+const SLOT: f32 = 18.;
+const SLOT_GAP: f32 = 12.;
 
 /// A past session the panel offers to pick up again in kunai.
 #[derive(Clone, Debug)]
@@ -79,6 +93,8 @@ pub struct QuickRecent {
     pub project: Option<String>,
     /// When it was last written to (epoch ms), shown as an age.
     pub at_ms: Option<i64>,
+    /// The first words of its last reply, when the app knows them.
+    pub said: Option<String>,
 }
 
 /// What the panel can start, besides sessions.
@@ -92,8 +108,11 @@ pub enum QuickAction {
 }
 
 impl QuickAction {
-    /// In the order the Start section lists them: what is reached for most first.
-    pub const ALL: [QuickAction; 5] = [Self::NewSession, Self::Usage, Self::Settings, Self::Reviews, Self::OpenApp];
+    /// The Actions section, in the order it lists them: what is reached for
+    /// most first.
+    pub const ALL: [QuickAction; 3] = [Self::NewSession, Self::Usage, Self::Settings];
+    /// Reached by searching for them only, so the list stays short.
+    pub const SEARCHED: [QuickAction; 2] = [Self::Reviews, Self::OpenApp];
 }
 
 /// One session as the list shows it.
@@ -203,8 +222,6 @@ pub struct QuickPanel {
     mode_changed: Instant,
     /// A sent reply, to say so for a moment.
     sent_at: Option<Instant>,
-    /// What you asked is shown whole rather than clamped.
-    asked_open: bool,
     /// Whether the one-second beat that moves running clocks is going.
     beating: bool,
     drag: Drag,
@@ -212,6 +229,14 @@ pub struct QuickPanel {
     moved: bool,
     /// Drawn on the system's blur (a Mac), so the card can be thin glass.
     glass: bool,
+    /// The shortcut that opens the panel, as a person reads it, for the
+    /// chip at the end of the search field. None when it is turned off.
+    shortcut: Option<String>,
+    /// The panel has a window of its own to size to its content (not when
+    /// it is drawn inside another window, as the example does).
+    owns_window: bool,
+    /// The window height last asked for, so it is asked again only on a change.
+    sized_to: Option<f32>,
     focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -272,8 +297,8 @@ impl QuickPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::ui::shell::input::bind_keys(cx);
         bind_keys(cx);
-        let query = cx.new(|cx| TextInput::new("Search kunai", cx).placeholder_color(glass::faint()));
-        let reply = cx.new(|cx| TextInput::new("Reply", cx).placeholder_color(glass::faint()));
+        let query = cx.new(|cx| TextInput::new("Search sessions and actions", cx).placeholder_color(glass::ph()).cursor_color(glass::clay()));
+        let reply = cx.new(|cx| TextInput::new("Reply", cx).placeholder_color(glass::ph()).cursor_color(glass::clay()));
         let subs = vec![
             cx.subscribe_in(&query, window, |this, _, ev: &InputEvent, window, cx| this.on_query(ev, window, cx)),
             cx.subscribe_in(&reply, window, |this, _, ev: &InputEvent, window, cx| this.on_reply(ev, window, cx)),
@@ -293,11 +318,13 @@ impl QuickPanel {
             shown: 0,
             mode_changed: Instant::now(),
             sent_at: None,
-            asked_open: false,
             beating: false,
             drag: Drag::Idle,
             moved: false,
             glass: false,
+            shortcut: None,
+            owns_window: false,
+            sized_to: None,
             focus_handle: cx.focus_handle(),
             _subs: subs,
         }
@@ -307,6 +334,16 @@ impl QuickPanel {
     /// be drawn as thin glass rather than near-opaque.
     pub fn set_glass(&mut self, on: bool) {
         self.glass = on;
+    }
+
+    /// The shortcut that opens the panel, as a person reads it ("⌘⇧Space").
+    pub fn set_shortcut(&mut self, shortcut: Option<String>) {
+        self.shortcut = shortcut.filter(|s| !s.trim().is_empty());
+    }
+
+    /// The panel is its window's whole content, so it sizes the window.
+    pub fn set_owns_window(&mut self, on: bool) {
+        self.owns_window = on;
     }
 
     /// Gives the keyboard to the field the current view types into.
@@ -390,25 +427,41 @@ impl QuickPanel {
         self.enter(id.to_string(), window, cx);
     }
 
-    /// Every row the search keeps, in list order: live sessions, then recent
-    /// ones, then actions.
+    /// Every row the search keeps, in list order: what is live now (needs
+    /// you, then working), then what ran recently (sessions at rest and past
+    /// ones, newest first), then actions.
     fn items(&self) -> Vec<Item> {
         let q = self.query_text.trim().to_lowercase();
         let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
-        let live = self
+        let now = self
             .sessions
             .iter()
+            .filter(|s| rank(s.state) < 2)
             .filter(|s| hit(&s.title) || s.project.as_deref().is_some_and(hit))
             .cloned()
             .map(Item::Session);
-        let recent = self
-            .recent
+        // At rest and past sessions share Recent, by when each last moved.
+        let mut recent: Vec<(i64, Item)> = self
+            .sessions
             .iter()
-            .filter(|r| hit(&r.title) || r.project.as_deref().is_some_and(hit))
-            .cloned()
-            .map(Item::Recent);
-        let actions = QuickAction::ALL.into_iter().filter(|a| hit(action_label(*a))).map(Item::Action);
-        live.chain(recent).chain(actions).collect()
+            .filter(|s| rank(s.state) == 2)
+            .filter(|s| hit(&s.title) || s.project.as_deref().is_some_and(hit))
+            .map(|s| (s.last_ms.unwrap_or(0), Item::Session(s.clone())))
+            .chain(
+                self.recent
+                    .iter()
+                    .filter(|r| hit(&r.title) || r.project.as_deref().is_some_and(hit))
+                    .map(|r| (r.at_ms.unwrap_or(0), Item::Recent(r.clone()))),
+            )
+            .collect();
+        recent.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        // A few, so Actions stays in view; a search looks through them all.
+        if q.is_empty() {
+            recent.truncate(RECENT_SHOWN);
+        }
+        let searched = if q.is_empty() { &[][..] } else { &QuickAction::SEARCHED[..] };
+        let actions = QuickAction::ALL.iter().chain(searched).copied().filter(|a| hit(action_label(*a))).map(Item::Action);
+        now.chain(recent.into_iter().map(|(_, i)| i)).chain(actions).collect()
     }
 
     /// Runs the selected row: a session opens here, anything else in kunai.
@@ -434,7 +487,6 @@ impl QuickPanel {
         self.mode_changed = Instant::now();
         self.focus = None;
         self.sent_at = None;
-        self.asked_open = false;
         let to = self.sessions.iter().find(|s| s.id == id).map(|s| s.title.clone()).filter(|t| !t.trim().is_empty());
         let placeholder = to.map(|t| format!("Reply to {t}")).unwrap_or_else(|| "Reply".into());
         self.reply.update(cx, |r, cx| {
@@ -470,32 +522,38 @@ impl QuickPanel {
         cx.notify();
     }
 
-    fn on_reply(&mut self, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends what is in the reply field to the opened session.
+    fn send_reply(&mut self, cx: &mut Context<Self>) {
         let Mode::Detail(id) = self.mode.clone() else { return };
+        let text = self.reply.read(cx).text().trim().to_string();
+        // Until the session's connection has answered there is nothing
+        // to send through; the text stays put rather than being shown
+        // as sent and lost.
+        if text.is_empty() || self.focus.is_none() {
+            return;
+        }
+        self.reply.update(cx, |r, cx| r.set_text("", cx));
+        self.sent_at = Some(Instant::now());
+        cx.emit(QuickEvent::Send { id, text });
+        // Take the "Sent" back down after a moment.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1700)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_reply(&mut self, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Detail(_)) {
+            return;
+        }
         match ev {
             InputEvent::Cancel => self.escape(window, cx),
-            InputEvent::Submit => {
-                let text = self.reply.read(cx).text().trim().to_string();
-                // Until the session's connection has answered there is nothing
-                // to send through; the text stays put rather than being shown
-                // as sent and lost.
-                if !text.is_empty() && self.focus.is_some() {
-                    self.reply.update(cx, |r, cx| r.set_text("", cx));
-                    self.sent_at = Some(Instant::now());
-                    cx.emit(QuickEvent::Send { id, text });
-                    // Take the "Sent" back down after a moment.
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(std::time::Duration::from_millis(1700)).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    })
-                    .detach();
-                    cx.notify();
-                }
-            }
+            InputEvent::Submit => self.send_reply(cx),
             _ => {}
         }
     }
-
 
     fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
         let (Mode::Detail(id), Some(ask)) = (&self.mode, self.focus.as_ref().and_then(|f| f.ask.clone())) else { return };

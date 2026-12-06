@@ -1,15 +1,17 @@
-// The panel's frosted look: the colours it is drawn in and the few small
-// parts every view shares (the brighter pane, the key caps).
+// The panel's frosted look ("B, Frosted" in the design): the colours it is
+// drawn in and the few small parts every view shares (the key chips, the
+// status marks).
 //
-// The panel is warm glass. On a Mac the window behind it is the system's own
-// blur (frameless.rs), so the card is drawn at 72% and what is behind shows
-// through softened. Where there is no blur to draw on (Linux, where an X11
-// desktop has no compositor blur to ask for, or a Mac where the blur could
-// not be set up) the same card is drawn at 94%: a hint of what is behind,
-// never a sharp desktop seen through a sheet of tinted plastic.
+// The panel is warm frosted glass. On a Mac the window behind it is the
+// system's own blur (frameless.rs), and the card lays a warm light tint over
+// it, rgba(246,243,238,0.74): enough that the text reads over any wallpaper,
+// and warm enough that a grey backdrop does not turn the whole panel into
+// mud. Where there is no blur to draw on (Linux, where an X11 desktop has no
+// compositor blur to ask for, or a Mac where the blur could not be set up)
+// the same colour is drawn solid.
 //
-// Everything on the glass is drawn in translucent black and white rather than
-// fixed greys, so a pane or a hairline reads the same over any desktop.
+// Everything on the glass is drawn in translucent warm black and white rather
+// than fixed greys, so a selection or a hairline reads the same over anything.
 
 use gpui::{BoxShadow, IntoElement, Rgba, div, hsla, point, prelude::*, px, rgb, rgba};
 
@@ -18,89 +20,127 @@ pub(super) fn ink() -> Rgba {
     rgb(0x1d1c1a)
 }
 
-/// A row's project and state, the header's back caret.
-pub(super) fn quiet() -> Rgba {
-    rgb(0x7d776d)
+/// A session's second line, the quote of what you asked, the back caret.
+pub(super) fn t2() -> Rgba {
+    rgb(0x4a4741)
 }
 
-/// Section names, placeholders, the magnifier.
-pub(super) fn faint() -> Rgba {
-    rgb(0x8a8478)
+/// Projects, times, section names, the footer's words, the magnifier.
+pub(super) fn t3() -> Rgba {
+    rgb(0x6f6a62)
 }
 
-/// The footer's words and the live line.
-pub(super) fn soft() -> Rgba {
-    rgb(0x5e594f)
+/// Placeholders.
+pub(super) fn ph() -> Rgba {
+    rgb(0x7e786f)
 }
 
-/// The card itself: see the top of this file for the two strengths.
+/// Clay: what needs you, the caret, "Read the rest in kunai".
+pub(super) fn clay() -> Rgba {
+    rgb(0xc96442)
+}
+
+/// Blue: what is working.
+pub(super) fn blue() -> Rgba {
+    rgb(0x2f6fdb)
+}
+
+/// Green: a session at rest, in the session view's header.
+pub(super) fn green() -> Rgba {
+    rgb(0x3d8a52)
+}
+
+/// The card: the tint over the Mac's blur, or the same colour solid.
 pub(super) fn card(glass: bool) -> Rgba {
-    if glass { rgba(0xfbf9f6b8) } else { rgba(0xfbf9f6f0) }
+    if glass { rgba(0xf6f3eebd) } else { rgb(0xf6f3ee) }
 }
 
-/// The card's rim: a dark half-pixel at the edge with a white pixel inside
-/// it, the edge a pane of glass has where it catches the light.
+/// The 0.5px edge round the card.
 pub(super) fn rim() -> Rgba {
-    rgba(0x00000026)
+    rgba(0x00000024)
 }
 
+/// The soft white highlight just inside the edge.
 pub(super) fn highlight() -> Rgba {
-    rgba(0xffffff80)
+    rgba(0xffffff99)
 }
 
-/// The hairline under the header and over the footer.
+/// The hairline under the search and the header, and over the footer.
 pub(super) fn hairline() -> Rgba {
-    rgba(0x00000012)
+    rgba(0x3c32281a)
 }
 
-/// The footer's band, a shade lighter than the card.
-pub(super) fn band() -> Rgba {
-    rgba(0xffffff40)
+/// The chips the keys are written on.
+pub(super) fn chip() -> Rgba {
+    rgba(0xffffff8c)
 }
 
-/// A brighter pane on the glass: the selected row, your message, the reply
-/// field. White, not a grey fill, so it lifts rather than sinks.
-pub(super) fn pane() -> Rgba {
+/// The selected row: a soft white fill.
+pub(super) fn sel() -> Rgba {
+    rgba(0xffffff9e)
+}
+
+/// The selected row's shadow, barely there: enough to seat it on the glass.
+pub(super) fn sel_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow { color: hsla(0., 0., 0., 0.06), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false }]
+}
+
+/// A past session's small dot.
+pub(super) fn dot() -> Rgba {
+    rgba(0x3c322840)
+}
+
+/// The reply field and the ask's card.
+pub(super) fn field() -> Rgba {
     rgba(0xffffffb3)
 }
 
-/// The pane's shadow, barely there: enough to seat it on the glass.
-pub(super) fn pane_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0., 0., 0., 0.06),
-        offset: point(px(0.), px(1.)),
-        blur_radius: px(2.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+/// The field's half-pixel edge, drawn as a shadow so it adds no size.
+pub(super) fn field_edge() -> Vec<BoxShadow> {
+    vec![BoxShadow { color: hsla(30. / 360., 0.2, 0.2, 0.12), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(0.5), inset: false }]
 }
 
-/// The half-pixel line a row's square is drawn inside.
-pub(super) fn square_rim() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0., 0., 0., 0.10),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(0.5),
-        inset: true,
-    }]
+/// The card's one shadow, where the window has room for it (not a Mac,
+/// whose shadow is the system's): 0 22px 48px -14px rgba(30,22,14,.35).
+pub(super) fn card_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow { color: hsla(30. / 360., 0.36, 0.086, 0.35), offset: point(px(0.), px(22.)), blur_radius: px(48.), spread_radius: px(-14.), inset: false }]
 }
 
-/// A key cap: "↵", "⌘↵". The glyphs are set in the mono face, which has the
-/// arrow and the command sign on every system.
+/// A key chip: "↵", "⌘↵", "esc". Set in the mono face, which has the arrow
+/// and the command sign on every system.
 pub(super) fn kbd(label: &str) -> impl IntoElement {
     div()
         .flex_none()
-        .min_w(px(20.))
-        .h(px(20.))
-        .px(px(5.))
+        .h(px(18.))
+        .px(px(6.))
         .rounded(px(5.))
-        .bg(rgba(0x0000000d))
+        .bg(chip())
         .flex()
         .items_center()
         .justify_center()
         .font_family(crate::theme::MONO)
         .text_size(px(11.))
-        .text_color(soft())
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(t2())
         .child(label.to_string())
+}
+
+/// A key and what it does, as the footers write it: the chip, then the words.
+pub(super) fn hint(keys: &str, label: impl Into<gpui::SharedString>) -> gpui::Div {
+    div().flex().items_center().gap(px(6.)).child(kbd(keys)).child(label.into())
+}
+
+/// The needs-you mark: a clay dot of `size` inside a soft ring 3px wide. The
+/// ring is a circle of its own rather than a spread shadow, which GPUI draws
+/// with squarish corners at this size.
+pub(super) fn ask_dot(size: f32) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(px(size + 6.))
+        .rounded_full()
+        .bg(rgba(0xc964422e))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(size)).rounded_full().bg(clay()))
 }
