@@ -42,6 +42,13 @@ mod platform {
     pub fn poll() {}
 }
 
+#[cfg(target_os = "macos")]
+pub use platform::{ask_trust, trusted};
+
+/// Privacy & Security > Accessibility in System Settings: where a Mac lets
+/// kunai see keys pressed in other apps.
+pub const ACCESSIBILITY_PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
 use super::Slot;
 use super::spec::{ModKind, Modifier, Side};
 use machine::{Key, Machine, Mode, Out};
