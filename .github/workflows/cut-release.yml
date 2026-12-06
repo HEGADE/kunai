@@ -1,0 +1,173 @@
+name: cut release
+
+# One button for a stable release. Run it from the Actions tab ("cut release",
+# Run workflow) or with:
+#
+#   gh workflow run cut-release.yml --repo HEGADE/kunai -f bump=minor
+#   gh workflow run cut-release.yml --repo HEGADE/kunai -f version=v1.19.0
+#   gh workflow run cut-release.yml --repo HEGADE/kunai -f dry_run=true
+#
+# It refuses unless the newest nightly built green, brings main up to nightly
+# through a pull request, tags the version, and starts the builds for that tag:
+# the server for every platform (release.yml) and the desktop app (desktop.yml:
+# Windows, Linux, and the Mac signed and notarized). Installed servers and apps
+# then see the new version on their own.
+#
+# The builds are started explicitly rather than by the tag itself, because a
+# tag made by a workflow's own token starts no other workflow (GitHub's rule,
+# which keeps workflows from setting each other off in loops). The tag ruleset
+# allows this workflow to create v* tags; nobody else but the repository admin
+# can, and only people with write access can run it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part of the version goes up (ignored when version is set)"
+        type: choice
+        options: [patch, minor, major]
+        default: minor
+      version:
+        description: "Exact version, e.g. v1.19.0 (optional)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Only say what would happen"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Decide the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          WANT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          latest=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          latest=${latest:-v0.0.0}
+          if [ -n "$WANT" ]; then
+            next="$WANT"
+          else
+            IFS=. read -r major minor patch <<<"${latest#v}"
+            case "$BUMP" in
+              major) next="v$((major + 1)).0.0" ;;
+              minor) next="v${major}.$((minor + 1)).0" ;;
+              *)     next="v${major}.${minor}.$((patch + 1))" ;;
+            esac
+          fi
+          if ! [[ "$next" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$next is not a version like v1.19.0"; exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
+            echo "::error::$next already exists"; exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$latest" "$next" | sort -V | tail -1)" != "$next" ] || [ "$latest" = "$next" ]; then
+            echo "::error::$next is not newer than the latest release, $latest"; exit 1
+          fi
+          echo "latest=$latest" >>"$GITHUB_OUTPUT"
+          echo "next=$next" >>"$GITHUB_OUTPUT"
+          echo "Releasing $next (latest is $latest)"
+
+      - name: Nightly must be green
+        id: nightly
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse origin/nightly)
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          # The server build runs on every nightly push: its run for this
+          # exact commit has to have passed.
+          server=$(gh run list --repo "$REPO" --workflow nightly.yml --branch nightly --commit "$sha" \
+            --json conclusion --jq '.[0].conclusion // "missing"')
+          # The desktop build runs only when desktop/ changed, so its newest
+          # finished run on nightly is the one that matters.
+          desktop=$(gh run list --repo "$REPO" --workflow desktop.yml --branch nightly --status completed --limit 1 \
+            --json conclusion --jq '.[0].conclusion // "missing"')
+          running=$(gh run list --repo "$REPO" --branch nightly --json status --jq '[.[] | select(.status != "completed")] | length')
+          echo "nightly ${sha:0:7}: server build $server, desktop build $desktop, $running still running"
+          if [ "$server" != success ] || [ "$desktop" != success ]; then
+            echo "::error::nightly is not green (server build: $server, desktop build: $desktop); fix that first"; exit 1
+          fi
+          if [ "$running" != 0 ]; then
+            echo "::error::a nightly build is still running; run this again when it has finished"; exit 1
+          fi
+
+      - name: What goes out
+        env:
+          LATEST: ${{ steps.version.outputs.latest }}
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## $NEXT"
+            echo
+            echo "Since $LATEST, from nightly:"
+            echo
+            git log --no-merges --format='- %s' "$LATEST..origin/nightly" | head -80
+          } | tee notes.md >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Bring main up to nightly
+        if: ${{ !inputs.dry_run }}
+        id: merge
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-list --count origin/main..origin/nightly)" = 0 ]; then
+            echo "main already has everything on nightly"
+          else
+            pr=$(gh pr list --repo "$REPO" --base main --head nightly --state open --json number --jq '.[0].number // empty')
+            if [ -z "$pr" ]; then
+              url=$(gh pr create --repo "$REPO" --base main --head nightly --title "Release $NEXT" --body-file notes.md)
+              pr=${url##*/}
+            fi
+            gh pr merge "$pr" --repo "$REPO" --merge --subject "Release $NEXT (#$pr)"
+          fi
+          git fetch origin main
+          echo "sha=$(git rev-parse origin/main)" >>"$GITHUB_OUTPUT"
+
+      - name: Tag
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+          SHA: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          obj=$(gh api "repos/$REPO/git/tags" -f tag="$NEXT" -f message="$NEXT" -f object="$SHA" -f type=commit --jq .sha)
+          gh api "repos/$REPO/git/refs" -f ref="refs/tags/$NEXT" -f sha="$obj" >/dev/null
+          echo "Tagged $NEXT at ${SHA:0:7}"
+
+      - name: Start the builds
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --repo "$REPO" --ref "$NEXT" -f tag="$NEXT"
+          gh workflow run desktop.yml --repo "$REPO" --ref "$NEXT"
+          {
+            echo
+            echo "Tagged and building: https://github.com/$REPO/actions"
+            echo "The release appears at https://github.com/$REPO/releases/tag/$NEXT when the server build finishes;"
+            echo "the desktop builds attach to it as they finish."
+          } >>"$GITHUB_STEP_SUMMARY"
