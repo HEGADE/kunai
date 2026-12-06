@@ -11,3 +11,4 @@ pub mod settings;
 pub mod shell;
 pub mod tip;
 pub mod usage;
+pub mod wincontrols;

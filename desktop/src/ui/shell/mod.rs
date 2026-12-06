@@ -1591,7 +1591,9 @@ impl Shell {
     /// Makes an empty stretch of chrome behave as a title bar: dragging it
     /// moves the window, and a double click zooms it as macOS does.
     pub(super) fn drag_area(&self, el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        el.on_mouse_down(
+        // On Windows the system moves the window itself (and snaps it, and
+        // maximises it on a double click) once it knows this is a title bar.
+        el.when(crate::ui::wincontrols::SHOWN, |d| d.window_control_area(gpui::WindowControlArea::Drag)).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, window, _| {
                 if ev.click_count == 2 {
@@ -1728,6 +1730,7 @@ impl Render for Shell {
             .children(sidebar)
             .child(main)
             .children(dock)
+            .children(crate::ui::wincontrols::render(window, cx))
             .children(overlay)
             .children(add_machine)
             .children(server_setup)
