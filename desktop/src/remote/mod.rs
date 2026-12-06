@@ -3,10 +3,12 @@
 //   ssh.rs          one connection: host key check, sign-in, run a command
 //   known_hosts.rs  the host keys this app has been told to trust
 //   plan.rs         the commands, and reading what they print (pure, tested)
+//   claude.rs       Claude Code, installed with Anthropic's own installer
 //
 // Everything here blocks and runs on a thread of its own; the sheet
 // (ui/addmachine) only sees the events it sends.
 
+pub mod claude;
 pub mod known_hosts;
 pub mod plan;
 pub mod ssh;
@@ -35,10 +37,6 @@ pub fn trust(store: &KnownHosts, t: &Target, key: &str) -> anyhow::Result<()> {
 /// What the install thread reports.
 #[derive(Debug)]
 pub enum Event {
-    /// Claude Code's installer started.
-    ClaudeStarted,
-    /// Claude Code is installed (its version), or it is not and why.
-    ClaudeDone(Result<String, String>),
     /// kunai's installer started.
     KunaiStarted,
     /// A line of output, for the details log.
@@ -59,9 +57,9 @@ pub fn local_binary(platform: &str) -> Option<Vec<u8>> {
     std::fs::read(file).ok()
 }
 
-/// Runs the whole install on its own thread: Claude Code first when asked,
-/// then kunai's installer, every line of output sent as it arrives.
-pub fn install(t: Target, store: KnownHosts, probe: Probe, mut opts: InstallOptions, claude_first: bool, tx: UnboundedSender<Event>) {
+/// Runs kunai's installer on its own thread, every line of output sent as it
+/// arrives. Claude Code is there first: install.sh refuses without it.
+pub fn install(t: Target, store: KnownHosts, probe: Probe, mut opts: InstallOptions, tx: UnboundedSender<Event>) {
     std::thread::spawn(move || {
         let send = |e: Event| {
             let _ = tx.unbounded_send(e);
@@ -88,22 +86,6 @@ pub fn install(t: Target, store: KnownHosts, probe: Probe, mut opts: InstallOpti
             }
             Ok(code)
         };
-        if claude_first {
-            send(Event::ClaudeStarted);
-            let res = stream(&plan::claude_install_command(), None, false);
-            let check = s.run("\"$HOME/.local/bin/claude\" --version 2>/dev/null || claude --version 2>/dev/null", None);
-            let version = check.ok().filter(|o| o.code == Some(0)).map(|o| o.text.trim().to_string()).filter(|v| !v.is_empty());
-            match (res, version) {
-                (_, Some(v)) => send(Event::ClaudeDone(Ok(v))),
-                (Err(e), None) => return send(Event::ClaudeDone(Err(e.to_string()))),
-                (Ok(code), None) => {
-                    return send(Event::ClaudeDone(Err(format!(
-                        "Its installer finished ({}) but no claude command is there afterwards.",
-                        code.map(|c| format!("exit {c}")).unwrap_or_else(|| "no exit status".into())
-                    ))));
-                }
-            }
-        }
         send(Event::KunaiStarted);
         let staged = s.run(&plan::stage_command(), Some(plan::INSTALL_SH.as_bytes()));
         if let Err(e) = staged.as_ref().map_err(|e| e.to_string()).and_then(|o| if o.code == Some(0) { Ok(()) } else { Err(o.text.clone()) }) {
@@ -179,5 +161,50 @@ mod standin {
         let key = std::env::var("KUNAI_SSH_RIG_KEY").unwrap();
         let k = Target { auth: Auth::Key { path: key.into(), passphrase: String::new() }, ..t.clone() };
         assert_eq!(probe(&k, &store).unwrap().os, "Linux");
+    }
+
+    /// "My keys" and Claude Code's installer against a throwaway sshd
+    /// (KUNAI_SSH_MINE_RIG=host:port, KUNAI_SSH_MINE_USER the user it takes,
+    /// KUNAI_SSH_MINE_HOME a home holding the key it accepts as
+    /// .ssh/id_ed25519). With KUNAI_SSH_MINE_CLAUDE=1 it also runs Anthropic's
+    /// real installer there, which downloads Claude Code into the rig's home.
+    #[test]
+    fn my_keys_then_claude_code() {
+        let Ok(v) = std::env::var("KUNAI_SSH_MINE_RIG") else { return };
+        let (host, port) = v.rsplit_once(':').unwrap();
+        let user = std::env::var("KUNAI_SSH_MINE_USER").unwrap();
+        let home = std::env::var("KUNAI_SSH_MINE_HOME").unwrap();
+        let dir = std::env::temp_dir().join(format!("kunai-mine-{}", std::process::id()));
+        let store = KnownHosts::new(dir.join("known_hosts"));
+        // SAFETY: this test runs alone (it needs its rig); nothing else reads
+        // the environment while it changes.
+        unsafe {
+            std::env::remove_var("SSH_AUTH_SOCK");
+            std::env::set_var("HOME", &home);
+        }
+        let t = Target { host: host.into(), port: port.parse().unwrap(), user, auth: Auth::Mine };
+        let Err(ConnectError::UnknownHost { key, .. }) = probe(&t, &store) else { panic!("expected an unknown host") };
+        trust(&store, &t, &key).unwrap();
+        let p = probe(&t, &store).expect("my keys open it");
+        assert!(!p.os.is_empty(), "{p:?}");
+        // No keys at all: not a failure, the sheet asks for a password.
+        let empty = dir.join("empty-home");
+        std::fs::create_dir_all(&empty).unwrap();
+        unsafe { std::env::set_var("HOME", &empty) };
+        let Err(ConnectError::NoKeyWorked(msg)) = probe(&t, &store) else { panic!("expected no key to work") };
+        assert!(msg.contains("None of your keys"), "{msg}");
+        // An agent holding the key (KUNAI_SSH_MINE_AGENT, its socket) opens
+        // it with no key file in the home at all.
+        if let Ok(sock) = std::env::var("KUNAI_SSH_MINE_AGENT") {
+            unsafe { std::env::set_var("SSH_AUTH_SOCK", sock) };
+            probe(&t, &store).expect("the agent's key opens it");
+            unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
+        }
+        unsafe { std::env::set_var("HOME", &home) };
+        if std::env::var("KUNAI_SSH_MINE_CLAUDE").is_ok_and(|v| v == "1") {
+            let v = claude::install(&t, &store, &p.os).expect("Claude Code installs");
+            assert!(v.contains("Claude Code"), "{v}");
+            assert!(probe(&t, &store).unwrap().has_claude());
+        }
     }
 }

@@ -20,9 +20,6 @@ pub const STAGE: &str = "$HOME/.cache/kunai-install";
 /// The platforms a prebuilt kunai is published for (the Makefile's PLATFORMS).
 pub const PLATFORMS: [&str; 4] = ["linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"];
 
-/// The official Claude Code installer.
-pub const CLAUDE_INSTALL_URL: &str = "https://claude.ai/install.sh";
-
 /// Read-only look at the machine. Every line is `key=value`; a key that does
 /// not apply is printed empty or not at all.
 pub const PROBE: &str = r#"PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -261,12 +258,13 @@ pub fn install_command(opts: &InstallOptions) -> String {
     format!("cd \"{STAGE}\" && {}bash ./install.sh </dev/null 2>&1", env_words(&opts.env()))
 }
 
-/// Installs Claude Code with its official installer.
-pub fn claude_install_command() -> String {
-    format!(
-        "{{ if command -v curl >/dev/null 2>&1; then curl -fsSL {u}; else wget -qO- {u}; fi; }} | bash 2>&1",
-        u = CLAUDE_INSTALL_URL
-    )
+/// The last few lines a command printed, for saying why it failed.
+pub fn last_lines(out: &str, n: usize) -> Vec<String> {
+    let mut v: Vec<String> = out.lines().map(|l| strip_ansi(l).trim().to_string()).filter(|l| !l.is_empty()).collect();
+    if v.len() > n {
+        v.drain(..v.len() - n);
+    }
+    v
 }
 
 /// Turns lingering on without sudo (allowed for your own user on many
