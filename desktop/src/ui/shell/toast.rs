@@ -15,6 +15,7 @@
 
 use crate::assets::icon;
 use crate::theme;
+use crate::ui::motion;
 use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px, relative, rgb, svg};
 use std::time::{Duration, Instant};
 
@@ -169,7 +170,18 @@ pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
                 ),
             );
         }
-        col = col.child(card);
+        // It drops in from above (toasts live at the top), and one that
+        // leaves on its own fades out over its last moment rather than
+        // vanishing. An error stays until dismissed, so it only arrives.
+        let key = SharedString::from(format!("toast-in-{id}-{}", toast.generation));
+        if toast.kind == Kind::Error || motion::reduced(cx) {
+            col = col.child(motion::appear(key, card, -motion::travel::RISE, motion::SETTLE));
+        } else {
+            col = col.child(card.with_animation(key, Animation::new(DWELL), |el, delta| {
+                let (into, out) = motion::dwell(delta, DWELL);
+                el.opacity(into.min(out)).relative().top(px(-motion::travel::RISE * (1. - into)))
+            }));
+        }
     }
     Some(col.into_any_element())
 }

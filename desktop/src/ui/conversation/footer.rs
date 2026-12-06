@@ -56,6 +56,7 @@ impl ConversationView {
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text))
+                .active(|s| s.opacity(motion::press::DIM))
                 .child(parts::ic_answer(icon, 13., color))
                 .child(label)
         };

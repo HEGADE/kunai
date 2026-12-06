@@ -90,7 +90,7 @@ fn small_button(id: &'static str, icon: &'static str, enabled: bool, t: &Theme) 
         .flex()
         .items_center()
         .justify_center()
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().sunk)))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().sunk)).active(|s| s.opacity(crate::ui::motion::press::DIM)))
         .child(ic(icon, 14., if enabled { t.text2 } else { t.line_strong }))
 }
 

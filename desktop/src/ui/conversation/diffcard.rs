@@ -23,12 +23,21 @@ pub(super) struct Fold {
 }
 
 /// How open a card is now, 0 to 1, and whether it is still moving.
-fn openness(fold: Option<&Fold>) -> (f32, bool) {
+fn openness(fold: Option<&Fold>, cx: &App) -> (f32, bool) {
+    openness_at(fold, motion::reduced(cx))
+}
+
+/// `openness` with the reduced-motion setting passed in, so it can be tested
+/// without an app.
+fn openness_at(fold: Option<&Fold>, reduced: bool) -> (f32, bool) {
     let Some(f) = fold else { return (0., false) };
     let to = if f.open { 1. } else { 0. };
     let dur = if f.open { motion::SETTLE } else { motion::QUICK };
-    let p = f.at.elapsed().as_secs_f32() / dur.as_secs_f32();
-    if p >= 1. { (to, false) } else { (motion::lerp(f.from, to, motion::ease_out(p)), true) }
+    let t = f.at.elapsed().as_secs_f32() / dur.as_secs_f32();
+    if reduced || t >= 1. {
+        return (to, false);
+    }
+    (motion::lerp(f.from, to, motion::ease_out(t.max(0.))), true)
 }
 
 /// A card's identity across re-renders: the turn it belongs to and its file.
@@ -39,7 +48,7 @@ fn diff_key(turn: u64, path: &str) -> (u64, u64) {
 
 impl ConversationView {
     fn toggle_diff(&mut self, ix: usize, key: (u64, u64), cx: &mut Context<Self>) {
-        let (now, _) = openness(self.diff_open.get(&key));
+        let (now, _) = openness(self.diff_open.get(&key), cx);
         let open = !self.diff_open.get(&key).is_some_and(|f| f.open);
         self.diff_open.insert(key, Fold { open, at: Instant::now(), from: now });
         self.list.remeasure_items(ix..ix + 1);
@@ -69,7 +78,7 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = diff_key(tkey, &d.path);
-        let (open, moving) = openness(self.diff_open.get(&key));
+        let (open, moving) = openness(self.diff_open.get(&key), cx);
         if moving {
             window.request_animation_frame();
         }
@@ -173,16 +182,18 @@ mod tests {
 
     #[test]
     fn a_card_nobody_touched_is_folded() {
-        assert_eq!(openness(None), (0., false));
+        assert_eq!(openness_at(None, false), (0., false));
     }
 
     #[test]
     fn a_toggle_moves_then_settles() {
         let start = Fold { open: true, at: Instant::now(), from: 0. };
-        let (f, moving) = openness(Some(&start));
+        let (f, moving) = openness_at(Some(&start), false);
         assert!(moving && f < 0.5);
         let done = Fold { open: false, at: Instant::now() - Duration::from_secs(1), from: 1. };
-        assert_eq!(openness(Some(&done)), (0., false));
+        assert_eq!(openness_at(Some(&done), false), (0., false));
+        // Reduced motion: the end state at once, no frames asked for.
+        assert_eq!(openness_at(Some(&start), true), (1., false));
     }
 
     #[test]

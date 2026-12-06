@@ -33,7 +33,7 @@ use crate::model::{Block, Conversation, Divider, FileDiff, Id, PermissionAsk, St
 use crate::theme::{self, Theme};
 use crate::ui::motion;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnimationExt as _, AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyBinding, ListAlignment, ListHorizontalSizingBehavior, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Render, SharedString, Window, actions, div, list, prelude::*, px, rgb, uniform_list,
 };
@@ -154,6 +154,9 @@ pub struct ConversationView {
     /// The width of the agents pill's row as last laid out: the room it may
     /// spread into, read a frame late since the pill is built before layout.
     pill_room: Rc<Cell<f32>>,
+    /// Counts the sessions shown here, so switching to another one (or
+    /// opening the first) fades the log in rather than cutting to it.
+    shown: u64,
 }
 
 impl EventEmitter<ConversationEvent> for ConversationView {}
@@ -191,6 +194,7 @@ impl ConversationView {
             born: HashMap::new(),
             agents_spread: false,
             pill_room: Rc::new(Cell::new(704.)),
+            shown: 0,
         };
         this.refresh_markdown();
         this
@@ -228,6 +232,7 @@ impl ConversationView {
         self.conversation = conversation;
         self.received = Instant::now();
         if !same_session {
+            self.shown += 1;
             self.open_steps.clear();
             self.open_step.clear();
             self.full_output.clear();
@@ -520,14 +525,14 @@ impl ConversationView {
             RowKind::End => div().h(px(2.)).into_any_element(),
         };
         // A row that just arrived rises a few pixels into place as it fades in.
+        // The message you sent rises further, from the composer it left.
         let arriving = row_identity(&self.conversation, row.kind)
             .and_then(|id| self.born.get(&id))
-            .map(|at| at.elapsed().as_secs_f32() / motion::SETTLE.as_secs_f32())
-            .filter(|p| *p < 1.)
-            .map(motion::ease_out);
+            .and_then(|at| motion::progress(*at, motion::SETTLE, motion::ease_out, cx));
         if arriving.is_some() {
             window.request_animation_frame();
         }
+        let rise = if matches!(row.kind, RowKind::User(_)) { motion::travel::LIFT } else { motion::travel::RISE };
         // A question card lines up with the composer box beneath it, edge to
         // edge, as the agents pill does. The composer sits inside the shell's
         // own 28px margin AND its own 28px padding, while a row has only the
@@ -548,7 +553,7 @@ impl ConversationView {
                     .max_w(px(760.))
                     .px(px(28.))
                     .when_some(arriving, |d, p| {
-                        d.relative().top(px(motion::travel::RISE * (1. - p))).opacity(p)
+                        d.relative().top(px(rise * (1. - p))).opacity(p)
                     })
                     .child(body),
             )
@@ -595,7 +600,19 @@ impl Render for ConversationView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx))).flex_1().w_full())
+            .child(
+                // Another session, or the first: the log fades in rather
+                // than cutting, so a switch reads as one place giving way
+                // to another. Opacity only, so nothing is remeasured.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx))).flex_1().w_full())
+                    .with_animation(ElementId::NamedInteger("log-in".into(), self.shown), motion::arrive(motion::QUICK), |d, p| d.opacity(p)),
+            )
             .children(agents)
             .when(away, |d| {
                 d.child(

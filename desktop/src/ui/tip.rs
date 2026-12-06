@@ -3,6 +3,7 @@
 // agents pill read as the same kind of thing.
 
 use crate::theme;
+use crate::ui::motion;
 use gpui::{AnyView, App, Context, Div, IntoElement, Render, Rgba, SharedString, Window, div, prelude::*, px};
 
 /// The card itself, for a tooltip view that decides its own words.
@@ -46,7 +47,9 @@ pub struct Tip {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        card(self.title.clone(), theme::calm().text, self.note.clone(), self.mono)
+        // Fades in, after GPUI's own half-second delay: by the time it shows
+        // the pointer has settled, so it should not then pop.
+        motion::appear("tip-in", card(self.title.clone(), theme::calm().text, self.note.clone(), self.mono), 0., motion::QUICK)
     }
 }
 
@@ -83,7 +86,7 @@ impl Render for ListTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let extra = self.rows.len().saturating_sub(LIST_MAX);
-        div()
+        let card = div()
             .font_family(theme::SANS)
             .w(px(340.))
             .px(px(10.))
@@ -128,6 +131,7 @@ impl Render for ListTip {
                             .child(r.name.clone()),
                     )
             }))
-            .when(extra > 0, |d| d.child(div().text_size(px(11.5)).text_color(t.text3).child(format!("and {extra} more"))))
+            .when(extra > 0, |d| d.child(div().text_size(px(11.5)).text_color(t.text3).child(format!("and {extra} more"))));
+        motion::appear("tip-in", card, 0., motion::QUICK)
     }
 }

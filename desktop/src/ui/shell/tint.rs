@@ -23,7 +23,7 @@ pub(crate) enum Tint {
 
 impl Tint {
     /// (fill, glyph colour)
-    fn colors(self) -> (Rgba, Rgba) {
+    pub(super) fn colors(self) -> (Rgba, Rgba) {
         match self {
             Tint::Clay => (theme::calm().accent, rgb(0xffffff)),
             Tint::Blue => (rgb(0xeef3ff), rgb(0x3b6fe0)),

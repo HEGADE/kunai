@@ -204,7 +204,19 @@ pub enum Mark {
 pub fn step(id: &str, mark: Mark, label: impl Into<SharedString>) -> Div {
     let t = theme::calm();
     let m: AnyElement = match mark {
-        Mark::Done => div().size(px(18.)).rounded_full().bg(rgb(OK_BG)).flex().items_center().justify_center().child(ico("check", 11., t.ok)).into_any_element(),
+        // A step finishing: its tick pops in where the spinner was.
+        Mark::Done => div()
+            .size(px(18.))
+            .rounded_full()
+            .bg(rgb(OK_BG))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::ui::motion::pop(
+                SharedString::from(format!("{id}-done")),
+                gpui::svg().path(crate::assets::icon("check")).size(px(11.)).text_color(t.ok),
+            ))
+            .into_any_element(),
         Mark::Now => div().size(px(18.)).flex().items_center().justify_center().child(Spinner::new(SharedString::from(format!("{id}-now")), rgb(0xe6d3c9), t.accent)).into_any_element(),
         Mark::Later => div().size(px(18.)).rounded_full().border(px(1.5)).border_color(t.line).into_any_element(),
         Mark::Unsure => div()

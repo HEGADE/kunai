@@ -146,6 +146,7 @@ fn main() {
     let script = value("--drive");
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        kunai_desktop::ui::motion::init(cx);
         cx.text_system().add_fonts(fonts).expect("fonts");
         let bounds = Bounds::centered(None, size(px(1000.), px(680.)), cx);
         let window = cx
