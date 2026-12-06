@@ -22,7 +22,12 @@ reviews:
     - "!go.sum"
     - "!web/package-lock.json"
     - "!desktop/Cargo.lock"
-    - "!desktop/assets/**"
+    # Art and fonts only: desktop/assets/mac holds the server's launch agent
+    # definition, which is configuration and stays reviewed.
+    - "!desktop/assets/AppIcon.iconset/**"
+    - "!desktop/assets/dmg/**"
+    - "!desktop/assets/fonts/**"
+    - "!desktop/assets/icons/**"
     - "!**/*.png"
     - "!**/*.icns"
     - "!**/*.ttf"
