@@ -46,6 +46,9 @@ global-hotkey = "0.11"
 # background thread per install.
 russh = { version = "0.66", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-dh", "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+# "Point at it": a still of the screen, its windows, and a crop as PNG. Its
+# own crate, free of GPUI, so it builds and tests in seconds on its own.
+kunai-capture = { path = "capture" }
 
 # On a Mac the Metal shaders are compiled when the app starts rather than at
 # build time, so building needs only the Command Line Tools, not the whole of

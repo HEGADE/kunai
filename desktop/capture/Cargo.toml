@@ -1,0 +1,17 @@
+[package]
+name = "kunai-capture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# What is on screen, for "point at it": a still of the display under the
+# pointer, the windows on it with their rectangles, and a crop of any part of
+# it as PNG. Kept free of the UI framework so it builds in seconds on its own
+# (`cargo test --manifest-path desktop/capture/Cargo.toml`) and can be worked on
+# beside the app without sharing its build.
+
+[dependencies]
+anyhow = "1"
+# Already in the app's tree through GPUI; only PNG is needed.
+image = { version = "0.25", default-features = false, features = ["png"] }

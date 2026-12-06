@@ -3232,6 +3232,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kunai-capture"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+]
+
+[[package]]
 name = "kunai-desktop"
 version = "0.1.0"
 dependencies = [
@@ -3243,6 +3251,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "jiff",
+ "kunai-capture",
  "libloading",
  "objc2 0.6.5",
  "pulldown-cmark",
