@@ -34,6 +34,10 @@ pub struct Updater {
     /// Why the last check or install did not finish.
     pub error: Option<String>,
     last_ask: Option<Instant>,
+    /// A check or an install is under way. Kept apart from the phase so an
+    /// update already waiting for a restart stays on screen while it asks
+    /// again.
+    busy: bool,
 }
 
 impl Global for Updater {}
@@ -57,10 +61,12 @@ pub fn start(cx: &mut App) {
     // KUNAI_DESKTOP_UPDATE_PREVIEW=<build> shows the "Update ready" state
     // without a release, for screenshots; nothing is checked or installed.
     if let Some(b) = std::env::var("KUNAI_DESKTOP_UPDATE_PREVIEW").ok().filter(|b| !b.is_empty()) {
-        cx.set_global(Updater { phase: Phase::Ready(b), target, last_checked: Some(SystemTime::now()), error: None, last_ask: Some(Instant::now()) });
+        cx.set_global(Updater { phase: Phase::Ready(b), target, last_checked: Some(SystemTime::now()), error: None, last_ask: Some(Instant::now()), busy: false });
         return;
     }
-    cx.set_global(Updater { phase: Phase::Idle, target, last_checked: None, error: None, last_ask: None });
+    // The window comes to the front as it opens; the first check is the
+    // scheduled one a few seconds later, not that.
+    cx.set_global(Updater { phase: Phase::Idle, target, last_checked: None, error: None, last_ask: Some(Instant::now()), busy: false });
     cx.spawn(async move |cx: &mut AsyncApp| {
         cx.background_executor().timer(FIRST).await;
         loop {
@@ -112,7 +118,7 @@ fn check(manual: bool, cx: &mut App) {
             return;
         }
     };
-    if matches!(u.phase, Phase::Checking | Phase::Installing(_)) {
+    if u.busy {
         return;
     }
     let ready = match &u.phase {
@@ -124,7 +130,10 @@ fn check(manual: bool, cx: &mut App) {
     }
     let before = u.phase.clone();
     set(cx, |u| {
-        u.phase = Phase::Checking;
+        u.busy = true;
+        if ready.is_none() {
+            u.phase = Phase::Checking;
+        }
         u.last_ask = Some(Instant::now());
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -141,6 +150,7 @@ fn check(manual: bool, cx: &mut App) {
             Err(e) => {
                 cx.update(|cx| {
                     set(cx, |u| {
+                        u.busy = false;
                         u.phase = before.clone();
                         u.error = Some(e.to_string());
                     });
@@ -154,6 +164,7 @@ fn check(manual: bool, cx: &mut App) {
             Ok(found) => {
                 cx.update(|cx| {
                     set(cx, |u| {
+                        u.busy = false;
                         u.phase = before.clone();
                         u.error = None;
                         u.last_checked = Some(SystemTime::now());
@@ -172,7 +183,9 @@ fn check(manual: bool, cx: &mut App) {
         let build = latest.build.clone();
         cx.update(|cx| {
             set(cx, |u| {
-                u.phase = Phase::Installing(build.clone());
+                if !matches!(u.phase, Phase::Ready(_)) {
+                    u.phase = Phase::Installing(build.clone());
+                }
                 u.last_checked = Some(SystemTime::now());
                 u.error = None;
             })
@@ -191,7 +204,10 @@ fn check(manual: bool, cx: &mut App) {
         cx.update(|cx| match res {
             Ok(()) => {
                 eprintln!("kunai: installed {build}; restart to finish");
-                set(cx, |u| u.phase = Phase::Ready(build.clone()));
+                set(cx, |u| {
+                    u.busy = false;
+                    u.phase = Phase::Ready(build.clone());
+                });
                 if manual {
                     toast::info(cx, "Update ready", Some(format!("{build} is installed. Restart kunai to finish.")));
                 }
@@ -199,6 +215,7 @@ fn check(manual: bool, cx: &mut App) {
             Err(e) => {
                 eprintln!("kunai: update to {build} failed: {e:#}");
                 set(cx, |u| {
+                    u.busy = false;
                     u.phase = before.clone();
                     u.error = Some(e.to_string());
                 });
