@@ -2433,7 +2433,29 @@ workspace and is not part of the Go build or the release workflow yet.
 - **The composer** is the "C1 Quiet" box (only the text; one Stop/Send button)
   with C4's in-chat pieces: running agents as a card in the conversation and
   queued prompts as dashed bubbles. Editing a queued prompt takes it back out
-  of the queue into the box, so only the edited text is sent.
+  of the queue into the box, so only the edited text is sent. Its bar carries
+  the web composer's controls, designed in Calm (`ui/composer/bar.rs`, menus
+  in `menu.rs`): + and the permission mode on the left, the mode always named
+  by its word (Auto, Edits, Yolo) since it decides whether the next send stops
+  to ask; the account, the model with its effort, and Send on the right. They
+  drive the same calls the web does: `set_permission_mode` on the socket (not
+  set locally, since the server can refuse Yolo on a shared session), `POST
+  /effort`, and `POST /account`. The account button shows only with more than
+  one account or provider, and its menu opens with the web's words ("Switches
+  the account and resumes here...") and asks for every account's quota as it
+  opens, so each row carries a short bar and its percentage, or "Signed out"
+  for a login that cannot take the session, before anybody picks it. While a
+  move runs the button names where it is going ("Grok..."), as the web's pill
+  does, and only the newest pick clears it. The account shown, and whether the
+  session is on a provider, come from the session's own hello
+  (`ChatState.cli`) before the polled list, which runs a cycle late and put
+  the old name back after a switch. Yolo is worn by the box itself (`YOLO_INK`
+  on the border, the caret and the typed text), and its row has the web's
+  longer explanation behind an info mark. Auto-failover's "finding an account
+  with headroom" line sits above the box, as the web's banner does. `--fixture`
+  fills the bar and every menu (`fixture_composer`; `KUNAI_FIXTURE_MODE` and
+  `KUNAI_FIXTURE_MOVING` set the mode and a move under way) so all of it can be
+  screenshot without a server.
 - **A question** (AskUserQuestion, `ui/conversation/question/`) is a white
   card edge to edge with the composer, options as numbered rows (checkboxes
   for multi-select), Other as one more row that opens into a field. The
