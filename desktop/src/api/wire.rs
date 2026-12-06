@@ -84,8 +84,12 @@ pub struct AppEvent {
     #[serde(rename = "loop")]
     pub loop_: Option<LoopStatus>,
 
-    // error
+    // error / failover (why a failover stopped without moving the session)
     pub message: String,
+
+    // hello / failover: "deciding" while auto-failover looks for an account
+    // with headroom, else empty.
+    pub failover_state: String,
 }
 
 impl AppEvent {

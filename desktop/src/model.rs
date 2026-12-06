@@ -83,6 +83,9 @@ pub struct Conversation {
     /// The server this session lives on (its origin), for the requests a view
     /// makes beside the socket: images, checkpoints, reverts.
     pub server: Option<String>,
+    /// Auto-failover's word on this session: under way (true, the line says it
+    /// is looking), or why it stopped without moving it (false).
+    pub failover: Option<(bool, String)>,
 }
 
 /// A loop while it runs: the web's LoopBar.
