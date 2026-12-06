@@ -29,11 +29,16 @@ pub struct Note {
     pub action: Option<(String, String)>,
 }
 
-pub const WIDTH: f32 = 400.;
+pub const WIDTH: f32 = 440.;
 
 impl Note {
+    /// The window's height: the title wraps rather than being cut, since a
+    /// note that asks for something has to be read whole.
     fn height(&self) -> f32 {
-        if self.detail.is_some() || self.action.is_some() { 78. } else { 50. }
+        let per_line = if self.action.is_some() { 36 } else { 52 };
+        let title = self.title.chars().count().div_ceil(per_line).max(1) as f32;
+        let detail = self.detail.as_ref().map(|d| d.chars().count().div_ceil(per_line).max(1) as f32).unwrap_or(0.);
+        26. + 18. * title + 18. * detail + 6.
     }
 }
 
@@ -87,9 +92,6 @@ pub fn render(note: &Note, on_action: impl Fn(&mut Window, &mut App) + 'static) 
                         .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
                         .child(SharedString::from(note.title.clone())),
                 )
                 .children(note.detail.clone().map(|d| div().text_size(px(12.5)).text_color(t.text2).child(d))),
