@@ -182,7 +182,7 @@ impl Shell {
             .items_center()
             .gap(px(6.))
             .pl(px(left_pad))
-            .pr(px(14.))
+            .pr(px(14. + if crate::ui::wincontrols::SHOWN && !self.settings_open() { crate::ui::wincontrols::RESERVE } else { 0. }))
             // Closed, the sidebar's toggle sits first in the bar.
             .when(self.collapsed, |d| d.child(self.toggle_button(cx)))
             .child(left)

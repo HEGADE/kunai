@@ -44,7 +44,7 @@ pub(crate) fn scale_of(pixel_width: f64, point_width: f64) -> f32 {
 }
 
 /// A rectangle in device pixels, as points.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) fn to_points(r: Rect, scale: f32) -> Rect {
     Rect { x: r.x / scale, y: r.y / scale, w: r.w / scale, h: r.h / scale }
 }
@@ -78,7 +78,7 @@ pub(crate) fn physical_scale(px: (u32, u32), mm: (u32, u32)) -> Option<f32> {
 /// X11 pixels into RGBA8. `data` is a Z-pixmap image as the server sends it:
 /// `stride` bytes per row, `bpp` bits per pixel (24 or 32), channels located
 /// by the visual's masks, multi-byte pixels in the server's byte order.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) struct PixelFormat {
     pub bpp: u8,
     pub stride: usize,
@@ -86,7 +86,7 @@ pub(crate) struct PixelFormat {
     pub lsb_first: bool,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) fn x_pixels_to_rgba(data: &[u8], width: usize, height: usize, f: &PixelFormat) -> Option<Vec<u8>> {
     let bytes = match f.bpp {
         32 => 4,

@@ -28,6 +28,19 @@ objc2-core-graphics = "0.3"
 objc2-screen-capture-kit = "0.3"
 block2 = "0.6"
 
+# Windows: GDI for the still, the system's window list and the compositor's
+# window rectangles. Pure Rust bindings, already in the app's tree through
+# GPUI at this version.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 # Linux: X11 over the wire protocol (no C library), with RandR for monitors.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["randr"] }

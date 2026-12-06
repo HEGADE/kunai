@@ -119,6 +119,11 @@ pub fn stats_url(port: u16) -> String {
 /// None when the app was not started from a bundle (a development build),
 /// which is what keeps every part of this out of the way there.
 pub fn bundled_server() -> Option<PathBuf> {
+    // Only the Mac app carries a server. Elsewhere the app connects to one
+    // that runs on its own, so none of the setup in this module applies.
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     let p = exe.parent()?.join("kunai-server");
@@ -146,12 +151,13 @@ pub fn paths() -> Option<Paths> {
     Some(Paths { home, uid: system::uid(), server_bin: bundled_server() })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn test_paths() -> Paths {
     Paths { home: PathBuf::from("/Users/me"), uid: 501, server_bin: Some(PathBuf::from("/Applications/kunai.app/Contents/MacOS/kunai-server")) }
 }
 
-#[cfg(test)]
+// Written in a Mac's paths, which is the only place this runs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

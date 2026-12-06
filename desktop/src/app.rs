@@ -33,9 +33,20 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
 /// not the shell).
 static DRIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The server this run was started against, for Settings to show.
+static SERVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn server() -> Option<&'static str> {
+    SERVER.get().map(String::as_str)
+}
+
 fn parse_args() -> Options {
     let mut opts = Options {
-        server: std::env::var("KUNAI_SERVER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SERVER.into()),
+        server: std::env::var("KUNAI_SERVER")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(crate::config::load().server).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| DEFAULT_SERVER.into()),
         fixture: false,
         collapsed: false,
         session: None,
@@ -104,6 +115,7 @@ pub const TRAFFIC_Y: f32 = 20.;
 
 pub fn run() {
     let opts = parse_args();
+    let _ = SERVER.set(opts.server.clone());
     crate::perf::start();
     let opts_fixture = opts.fixture;
     let server_is_default = opts.server == DEFAULT_SERVER;

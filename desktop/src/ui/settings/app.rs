@@ -138,6 +138,7 @@ impl SettingsView {
             self.render_shortcut(Which::Quick, window, cx),
             self.render_shortcut(Which::Capture, window, cx),
             self.render_voice(window, cx),
+            self.render_server(window, cx),
             self.render_fleet(window, cx),
         ];
         out.extend(render_background(cx));

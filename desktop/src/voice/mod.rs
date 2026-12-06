@@ -62,6 +62,9 @@ impl VoiceError {
             VoiceError::MicDenied | VoiceError::MicSilent if mac => {
                 ("kunai cannot hear the microphone. Allow it in Privacy & Security.".into(), Fix::Privacy)
             }
+            VoiceError::MicDenied if cfg!(windows) => {
+                ("Windows refused the microphone. Allow desktop apps to use it in Privacy & security.".into(), Fix::Privacy)
+            }
             VoiceError::MicDenied => ("The system refused the microphone.".into(), Fix::None),
             VoiceError::MicSilent => ("The microphone sends only silence. Check it is not muted.".into(), Fix::None),
             VoiceError::NoMic(why) => (format!("No microphone to listen with: {why}."), Fix::None),

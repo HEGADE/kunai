@@ -22,6 +22,10 @@ pub struct Config {
     /// The keys held to point at something on screen and send it ("point
     /// at it"), spelled like the quick panel's. Empty turns it off.
     pub capture_shortcut: String,
+    /// The kunai this app reads its machines from, typed in Settings > This
+    /// app. Empty means this computer's own. A --server flag or KUNAI_SERVER
+    /// overrides it for one run.
+    pub server: String,
 }
 
 impl Default for Config {
@@ -32,6 +36,7 @@ impl Default for Config {
             voice_hold_key: crate::voice::default_hold_key().to_string(),
             voice_key_end: String::new(),
             capture_shortcut: default_capture_shortcut().to_string(),
+            server: String::new(),
         }
     }
 }
@@ -50,13 +55,7 @@ pub fn default_capture_shortcut() -> &'static str {
 
 /// Where the file lives: the platform's place for an app's settings.
 pub fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let dir = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/kunai-desktop")
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("kunai-desktop")
-    };
-    Some(dir.join("config.json"))
+    Some(crate::userdirs::config_dir()?.join("config.json"))
 }
 
 /// The saved settings, or the defaults when there are none. A file that does

@@ -33,6 +33,8 @@ impl SettingsView {
         let l = look();
         div()
             .h(px(look::HEADER_H))
+            // Windows' own buttons sit over the panel's top-right corner.
+            .when(crate::ui::wincontrols::SHOWN, |d| d.pr(px(crate::ui::wincontrols::RESERVE - look::PAD + 8.)))
             .flex_none()
             .flex()
             .items_center()

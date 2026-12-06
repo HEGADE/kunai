@@ -29,7 +29,10 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 mod platform;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+#[path = "windows.rs"]
+mod platform;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod platform {
     use super::{Access, Snapshot};
     pub fn access() -> Access {
@@ -143,7 +146,8 @@ pub fn request_access() -> Access {
 /// Global points are the desktop's own: on macOS (0, 0) is the main
 /// display's top-left with y growing downward, the space window frames are
 /// reported in; on X11 they are root-window pixels divided by the scale the
-/// UI framework uses. A point on no display picks the nearest one.
+/// UI framework uses; on Windows, virtual-screen pixels divided by the scale
+/// of the display they are on, which is how the UI framework places windows. A point on no display picks the nearest one.
 /// Blocks for the capture (tens of milliseconds); call it off the UI thread.
 pub fn snapshot_at(point: (f32, f32)) -> Result<Snapshot> {
     if let Some(path) = fake::path() {
