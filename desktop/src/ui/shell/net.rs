@@ -1,7 +1,8 @@
 // The REST calls only the frame makes: renaming, pinning, closing and deleting
-// sessions, sharing, accounts, machines, folders and worktrees. They live here
-// rather than in api/rest.rs so the frame's endpoints stay beside the screens
-// that use them; they are ordinary methods on the shared Client.
+// sessions, sharing, accounts, machines and folders (worktrees are in
+// api/worktrees.rs). They live here rather than in api/rest.rs so the
+// frame's endpoints stay beside the screens that use them; they are
+// ordinary methods on the shared Client.
 //
 // Writes are sent with HTTP status checking off, so a refusal comes back with
 // the server's own sentence ({"error": "..."}) instead of a bare status code:
@@ -14,7 +15,6 @@ use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 /// GET /api/sessions/{id}/share, POST /api/shares: one share link.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -101,52 +101,6 @@ pub struct DirEntry {
     pub branch: String,
 }
 
-/// GET /api/worktrees/branches: where a worktree can be cut from.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct Branches {
-    pub refs: Vec<BranchRef>,
-    pub default: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct BranchRef {
-    pub name: String,
-    pub current: bool,
-}
-
-/// GET /api/worktrees: a checkout kunai made for a session (web lib/worktrees.ts).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Worktree {
-    pub path: String,
-    pub repo: String,
-    pub branch: String,
-    pub base: String,
-    pub setup: WorktreeSetup,
-    pub shared: Vec<String>,
-    pub status: Option<WorktreeStatus>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct WorktreeSetup {
-    pub state: String,
-    pub command: String,
-    pub output: String,
-    pub exit_code: i64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct WorktreeStatus {
-    pub ahead: i64,
-    pub behind: i64,
-    pub dirty: i64,
-    pub files: Option<Vec<String>>,
-}
-
 /// GET /api/sessions/{id}/previews: a port the session's work is serving.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -159,76 +113,6 @@ pub struct Preview {
     pub forwarding: bool,
     /// Dismissed for this session; sent so the card can say how many it holds back.
     pub hidden: bool,
-}
-
-/// POST /api/worktrees/merge's answer.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct MergeResult {
-    pub base: String,
-    pub commits: i64,
-    pub already_merged: bool,
-}
-
-impl Worktree {
-    /// "kunai/fix-login" -> "fix-login".
-    pub fn branch_name(&self) -> &str {
-        self.branch.strip_prefix("kunai/").unwrap_or(&self.branch)
-    }
-
-    pub fn setup_failed(&self) -> bool {
-        matches!(self.setup.state.as_str(), "failed" | "timed_out")
-    }
-
-    /// The one line about where it stands, leading with whatever most needs
-    /// acting on (the web's summarise). Empty when there is nothing to say:
-    /// "no changes yet" is not news.
-    pub fn summary(&self) -> String {
-        if self.setup.state == "running" {
-            return "Preparing\u{2026}".into();
-        }
-        if self.setup_failed() {
-            return "Setup failed".into();
-        }
-        let Some(st) = &self.status else { return String::new() };
-        let mut parts = Vec::new();
-        if st.ahead > 0 {
-            parts.push(format!("{} ahead", st.ahead));
-        }
-        if st.behind > 0 {
-            parts.push(format!("{} behind", st.behind));
-        }
-        if st.dirty > 0 {
-            parts.push(format!("{} uncommitted", st.dirty));
-        }
-        parts.join(" \u{b7} ")
-    }
-
-    /// Whether there is anything to merge or open a pull request for.
-    pub fn can_land(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| s.ahead > 0)
-    }
-
-    /// Nothing would be lost by removing it: no unmerged commits and nothing
-    /// uncommitted.
-    pub fn clean(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| s.ahead == 0 && s.dirty == 0)
-    }
-
-    /// What removing it would throw away, named, because "are you sure" is
-    /// not a question anyone can answer.
-    pub fn loss(&self) -> String {
-        let Some(st) = &self.status else { return String::new() };
-        let plural = |n: i64| if n == 1 { "" } else { "s" };
-        let mut out = String::new();
-        if st.ahead > 0 {
-            out.push_str(&format!(", losing {} unmerged commit{}", st.ahead, plural(st.ahead)));
-        }
-        if st.dirty > 0 {
-            out.push_str(&format!(" and {} uncommitted change{}", st.dirty, plural(st.dirty)));
-        }
-        out
-    }
 }
 
 /// What a provider session's model menu offers: the models it serves in the
@@ -257,47 +141,11 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// The server's own sentence for a refusal, else the status.
-fn refusal(status: u16, body: &str) -> anyhow::Error {
-    let said = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-        .or_else(|| {
-            let t = body.trim();
-            (!t.is_empty() && t.len() < 300 && !t.starts_with('<')).then(|| t.to_string())
-        });
-    anyhow!(said.unwrap_or_else(|| format!("HTTP {status}")))
-}
-
 impl Client {
     /// One request, answered with the body on success and the server's reason
     /// on failure.
     fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<String> {
         self.request_within(method, path, body, 20)
-    }
-
-    fn request_within(&self, method: &str, path: &str, body: Option<Value>, secs: u64) -> Result<String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(secs)))
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let url = format!("{}{}", self.base(), path);
-        let res = match (method, body) {
-            ("GET", _) => agent.get(&url).call(),
-            ("DELETE", _) => agent.delete(&url).call(),
-            ("PATCH", Some(b)) => agent.patch(&url).send_json(b),
-            ("PATCH", None) => agent.patch(&url).send_empty(),
-            (_, Some(b)) => agent.post(&url).send_json(b),
-            (_, None) => agent.post(&url).send_empty(),
-        };
-        let mut res = res.map_err(|e| anyhow!("Could not reach {}: {e}", self.base()))?;
-        let status = res.status().as_u16();
-        let text = res.body_mut().with_config().limit(64 << 20).read_to_string().unwrap_or_default();
-        if !(200..300).contains(&status) {
-            return Err(refusal(status, &text));
-        }
-        Ok(text)
     }
 
     fn fetch<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Result<T> {
@@ -412,56 +260,6 @@ impl Client {
         self.fetch("POST", "/api/funnel", Some(json!({ "port": port })))
     }
 
-    pub fn is_repo(&self, path: &str) -> bool {
-        self.fetch::<Value>("GET", &format!("/api/worktrees/repo?path={}", encode(path)), None)
-            .ok()
-            .and_then(|v| v.get("repo").and_then(|r| r.as_bool()))
-            .unwrap_or(false)
-    }
-
-    pub fn branches(&self, repo: &str) -> Result<Branches> {
-        self.fetch("GET", &format!("/api/worktrees/branches?repo={}", encode(repo)), None)
-    }
-
-    /// POST /api/worktrees: a checkout of its own; returns its path, which the
-    /// new session is then created in.
-    pub fn create_worktree(&self, repo: &str, base: &str, prompt: &str) -> Result<String> {
-        let mut body = json!({ "repo": repo, "prompt": prompt });
-        if !base.is_empty() {
-            body["base"] = json!(base);
-        }
-        let v: Value = self.fetch("POST", "/api/worktrees", Some(body))?;
-        v.get("path").and_then(|p| p.as_str()).map(str::to_string).ok_or_else(|| anyhow!("the server made no worktree"))
-    }
-
-    /// GET /api/worktrees, narrowed to the one a session works in.
-    pub fn worktree_at(&self, cwd: &str) -> Result<Option<Worktree>> {
-        let all: Vec<Worktree> = self.fetch("GET", "/api/worktrees", None)?;
-        Ok(all.into_iter().find(|w| w.path == cwd))
-    }
-
-    /// POST /api/worktrees/merge: the branch into the base it was cut from.
-    pub fn merge_worktree(&self, path: &str) -> Result<MergeResult> {
-        let text = self.request_within("POST", "/api/worktrees/merge", Some(json!({ "path": path })), 120)?;
-        Ok(serde_json::from_str(&text)?)
-    }
-
-    /// POST /api/worktrees/pr: the server pushes the branch and opens a pull
-    /// request with the machine's own gh; returns its URL. Pushing and gh can
-    /// take a while, hence the longer wait.
-    pub fn pull_request_worktree(&self, path: &str) -> Result<String> {
-        let text = self.request_within("POST", "/api/worktrees/pr", Some(json!({ "path": path })), 180)?;
-        let v: Value = serde_json::from_str(&text)?;
-        Ok(v.get("url").and_then(|u| u.as_str()).unwrap_or_default().to_string())
-    }
-
-    /// DELETE /api/worktrees: removes the checkout and its branch. `force`
-    /// throws away unmerged commits and uncommitted changes.
-    pub fn delete_worktree(&self, path: &str, force: bool) -> Result<()> {
-        let q = if force { "&force=1" } else { "" };
-        self.request("DELETE", &format!("/api/worktrees?path={}{q}", encode(path)), None).map(|_| ())
-    }
-
     /// GET /api/sessions/{id}/previews: what the session is serving.
     pub fn previews(&self, id: &str) -> Result<Vec<Preview>> {
         Ok(self.fetch::<Option<Vec<Preview>>>("GET", &format!("/api/sessions/{id}/previews"), None)?.unwrap_or_default())
@@ -487,13 +285,6 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refusals_say_what_the_server_said() {
-        assert_eq!(refusal(409, r#"{"error":"session is running; close it first"}"#).to_string(), "session is running; close it first");
-        assert_eq!(refusal(500, "").to_string(), "HTTP 500");
-        assert_eq!(refusal(400, "bad tier\n").to_string(), "bad tier");
-    }
 
     /// A one-request server on a free loopback port: answers `reply` as JSON
     /// and hands back the request it read (request line, headers, body).
@@ -527,17 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_is_asked_for_by_worktree_path() {
-        let (base, h) = serve_once(200, r#"{"url":"https://github.com/o/r/pull/7"}"#);
-        let url = Client::new(&base).pull_request_worktree("/tmp/agent-rest/wt/fix one").unwrap();
-        assert_eq!(url, "https://github.com/o/r/pull/7");
-        let req = h.join().unwrap();
-        assert!(req.starts_with("POST /api/worktrees/pr HTTP/1.1\r\n"), "{req}");
-        let body = &req[req.find("\r\n\r\n").unwrap() + 4..];
-        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "path": "/tmp/agent-rest/wt/fix one" }));
-    }
-
-    #[test]
     fn a_provider_model_switch_names_the_session_and_the_model() {
         let (base, h) = serve_once(200, r#"{"id":"s1","cli":"Codex","state":"starting"}"#);
         let meta = Client::new(&base).set_provider_model("s1", "gpt-5.4-mini").unwrap();
@@ -566,27 +346,6 @@ mod tests {
         assert_eq!(provider_model_choices("gpt-5.5", &served), ["gpt-5.5", "gpt-5.4-mini"]);
         // A list that came back without the current model still offers it.
         assert_eq!(provider_model_choices("gpt-6", &[]), ["gpt-6"]);
-    }
-
-    #[test]
-    fn a_refused_pull_request_says_why() {
-        let (base, h) = serve_once(412, r#"{"error":"gh is not installed on this machine"}"#);
-        let err = Client::new(&base).pull_request_worktree("/x").unwrap_err();
-        assert_eq!(err.to_string(), "gh is not installed on this machine");
-        h.join().unwrap();
-    }
-
-    #[test]
-    fn worktree_lines() {
-        let mut w = Worktree { branch: "kunai/fix-login".into(), ..Default::default() };
-        assert_eq!(w.branch_name(), "fix-login");
-        assert_eq!(w.summary(), "");
-        w.status = Some(WorktreeStatus { ahead: 1, dirty: 2, ..Default::default() });
-        assert_eq!(w.summary(), "1 ahead \u{b7} 2 uncommitted");
-        assert_eq!(w.loss(), ", losing 1 unmerged commit and 2 uncommitted changes");
-        assert!(w.can_land() && !w.clean());
-        w.setup.state = "failed".into();
-        assert_eq!(w.summary(), "Setup failed");
     }
 
     #[test]

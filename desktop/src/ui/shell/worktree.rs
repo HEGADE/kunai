@@ -5,8 +5,8 @@
 // checkout and offers the ways out: merge back, a pull request, and cleaning
 // up afterwards. It renders nothing at all for an ordinary session.
 
-use super::net::Worktree;
 use super::overlay::button;
+use crate::api::worktrees::{Worktree, explain};
 use super::sidebar::ico;
 use super::{Shell, toast};
 use crate::theme;
@@ -35,11 +35,25 @@ impl Shell {
             self.wt = WtCard { cwd: cwd.clone(), ..Default::default() };
         }
         let q = cwd.clone();
-        self.call_for(&self.open_id(), cx, move |c| c.worktree_at(&q), move |this, res, _| {
+        self.call_for(&self.open_id(), cx, move |c| c.worktree_at(&q), move |this, res, cx| {
             // A machine that cannot answer simply shows nothing: this is
             // context, not an operation anyone asked for.
-            if this.wt.cwd == cwd {
-                this.wt.info = res.ok().flatten();
+            if this.wt.cwd != cwd {
+                return;
+            }
+            this.wt.info = res.ok().flatten();
+            // While its setup runs there is something to watch, so it is read
+            // again shortly; otherwise it only changes when the agent commits.
+            if this.wt.info.as_ref().is_some_and(|w| w.setup_running()) {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.wt.cwd == cwd {
+                            this.probe_worktree(true, cx);
+                        }
+                    });
+                })
+                .detach();
             }
         });
     }
@@ -68,12 +82,9 @@ impl Shell {
                 }
                 Ok(done) => toast::success(cx, done, None),
                 Err(e) => {
-                    let title = match kind {
-                        "merge" => "Could not merge",
-                        "pr" => "Could not open a pull request",
-                        _ => "Could not remove the worktree",
-                    };
-                    toast::error(cx, title, Some(format!("{e:#}")));
+                    // The refusal becomes what to do, in the folder to do it in.
+                    let (title, detail) = explain(kind, &format!("{e:#}"), this.wt.info.as_ref());
+                    toast::error(cx, title, Some(detail));
                 }
             }
             this.probe_worktree(true, cx);
@@ -129,7 +140,11 @@ impl Shell {
                         toast::success(cx, "Worktree removed", Some("The session ended; its conversation stays in Recent.".into()));
                         this.kick();
                     }
-                    Err(e) => toast::error(cx, "Could not remove the worktree", Some(format!("{e:#}"))),
+                    Err(e) => {
+                        let (title, detail) = explain("remove", &format!("{e:#}"), this.wt.info.as_ref());
+                        toast::error(cx, title, Some(detail));
+                        this.kick();
+                    }
                 }
             },
         );
@@ -232,6 +247,13 @@ impl Shell {
                     list = list.child(div().text_color(t.text3).child(format!("and {} more", files.len() - 12)));
                 }
                 body = body.child(list);
+            }
+            // A merge lands commits; what the agent never committed stays here,
+            // which is worth saying before the button rather than after.
+            if let Some(left) = wt.left_behind() {
+                body = body.child(
+                    div().flex().items_start().gap(px(6.)).text_color(t.ask).child(ico("warning-circle", 14., t.ask)).child(div().min_w_0().child(left)),
+                );
             }
 
             let busy = self.wt.busy;

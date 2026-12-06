@@ -54,8 +54,8 @@ impl Shell {
             pills = pills.child(self.pill("pill-account", "user-circle", account, Pick::Account, open, cx));
         }
         if repo {
-            let label = if self.home.worktree { "New worktree" } else { "This checkout" };
-            pills = pills.child(self.pill("pill-worktree", "git-branch", label.into(), Pick::Worktree, open, cx));
+            let label = self.wt_pill_label(cx);
+            pills = pills.child(self.pill("pill-worktree", "git-branch", label, Pick::Worktree, open, cx));
             if self.home.worktree {
                 let base = if self.home.wt_base.is_empty() {
                     self.home.branches.as_ref().map(|(_, b)| b.default.clone()).filter(|b| !b.is_empty()).unwrap_or_else(|| "default branch".into())
@@ -77,7 +77,15 @@ impl Shell {
             .px(px(28.))
             .pb(px(60.))
             .child(div().font_family(theme::SERIF).text_size(px(34.)).mb(px(22.)).child("What should kunai work on?"))
-            .child(div().w_full().max_w(px(680.)).child(self.home_composer.clone()).child(pills).child(self.starts(cx)))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(680.))
+                    .child(self.home_composer.clone())
+                    .child(pills)
+                    .children(repo.then(|| self.render_wt_setup_note()).flatten())
+                    .child(self.starts(cx)),
+            )
             .into_any_element()
     }
 
@@ -104,10 +112,13 @@ impl Shell {
             // Capped, so one long host name cannot push the row onto two lines.
             .child(div().max_w(px(170.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(t.text).child(value))
             .child(ico("caret-down", 14., t.text3))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 let p = ev.position();
                 let at = point(p.x - px(40.), p.y + px(20.));
                 this.open_pick(which, at, cx);
+                if which == Pick::Worktree {
+                    this.focus_wt_name(window, cx);
+                }
             }))
     }
 
@@ -173,26 +184,7 @@ impl Shell {
                 }
                 p
             }
-            Pick::Worktree => {
-                let current = self.home.branches.as_ref().and_then(|(_, b)| b.refs.iter().find(|r| r.current).map(|r| r.name.clone()));
-                panel(300.)
-                    .child(heading("Where should this work happen"))
-                    .child(item("wt-checkout", "This checkout", current, !self.home.worktree, false).on_click(cx.listener(
-                        move |this, _: &ClickEvent, w, cx| {
-                            pick(this, w, cx);
-                            this.home.worktree = false;
-                            cx.notify();
-                        },
-                    )))
-                    .child(item("wt-new", "New worktree", Some("its own branch, in parallel".into()), self.home.worktree, false).on_click(
-                        cx.listener(move |this, _: &ClickEvent, w, cx| {
-                            pick(this, w, cx);
-                            this.home.worktree = true;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(note("A worktree is its own checkout of this repository, so another agent can work there without touching the main one. git's own worktree feature."))
-            }
+            Pick::Worktree => self.render_wt_pick(cx),
             Pick::Branch => {
                 let mut p = panel(300.).child(heading("Cut the worktree from"));
                 match &self.home.branches {
