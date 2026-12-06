@@ -99,6 +99,7 @@ fn cover(window: &Window) {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct CGPoint {
         x: f64,
         y: f64,
@@ -108,6 +109,7 @@ fn cover(window: &Window) {
     }
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct CGSize {
         width: f64,
         height: f64,
@@ -117,6 +119,7 @@ fn cover(window: &Window) {
     }
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct CGRect {
         origin: CGPoint,
         size: CGSize,
