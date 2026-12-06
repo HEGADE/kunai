@@ -167,6 +167,16 @@ impl ConversationView {
                         this.revert = None;
                         this.reverted.insert(seq, done.safety_ref);
                         this.revert_done = Some((seq, Instant::now()));
+                        // "Reverted" says so for a moment; nothing else
+                        // repaints an idle window to take it away.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(2450)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.remeasure_kind(|k| matches!(k, RowKind::Footer(_)));
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     }
                     Err(e) => {
                         if let Some(r) = this.revert.as_mut() {

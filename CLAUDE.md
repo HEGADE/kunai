@@ -2477,6 +2477,21 @@ workspace and is not part of the Go build or the release workflow yet.
   reader scrolled up. Markdown is parsed once per text (`pulldown-cmark`) into
   styled runs; the text field is GPUI's `EntityInputHandler` (IME-capable)
   extended to multi-line.
+- **An idle window draws nothing.** In GPUI one `cx.notify()` on the shell
+  repaints the whole window, so anything that notifies on a timer is a
+  standing cost. The shell's one-second tick notifies only while a clock is on
+  screen (`clock_showing`: a running turn or agent anywhere, or an overlay) and
+  otherwise every `SLOW_BEAT` (30s) for the minute-grained notes ("3m ago").
+  A list poll that brings back what it had is not merged and not drawn
+  (`on_lists`, hence `PartialEq` on the wire lists), and `toast::expire` looks
+  before it takes the global mutably, since taking it notifies its observers.
+  The consequence for new code: **a transient state shown by elapsed time (a
+  "Copied" or "Reverted" flash) must schedule its own repaint** with a timer,
+  as `copied` and `revert_done` do; nothing else will take it away. Animations
+  already ask for their own frames. Measured on a
+  150-turn session: idle frames 1.5/s to 0.13/s, idle CPU 89 to 25 ms/s.
+  `KUNAI_DESKTOP_PERF=1` prints per-second render, build and parse counts and
+  private memory (`src/perf.rs`), which is how to check any of this.
 - **Headless development:** `scripts/shot.sh out.png [wait] [args]` runs the
   app on an Xvfb display sized to the window with Vulkan on the NVIDIA GPU and
   screenshots it. There is no input simulator on the Linux box, so the app

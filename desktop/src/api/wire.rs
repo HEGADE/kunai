@@ -281,7 +281,7 @@ impl Command {
 }
 
 /// GET /api/sessions: a live session.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Meta {
     /// Which machine of the fleet it is on ("" for the one the app was started
@@ -314,7 +314,7 @@ pub struct Meta {
 }
 
 /// GET /api/history: a past session (a transcript on disk).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct HistoryEntry {
     /// Which machine of the fleet it is on ("" for the one the app was started
@@ -337,7 +337,7 @@ pub struct HistoryEntry {
 }
 
 /// GET /api/stats, the few fields the shell shows.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Stats {
     pub hostname: String,
@@ -349,7 +349,7 @@ pub struct Stats {
     pub provider_kinds: std::collections::HashMap<String, String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct UsageWindow {
     pub percent: f64,
@@ -360,7 +360,7 @@ pub struct UsageWindow {
 }
 
 /// GET /api/usage: the account's quota windows, or why there are none.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub session: Option<UsageWindow>,

@@ -92,6 +92,10 @@ impl Shell {
     /// One machine's lists landed.
     pub(super) fn on_lists(&mut self, key: &str, batch: Vec<ListUpdate>, cx: &mut Context<Self>) {
         let target = key == self.target;
+        // Most rounds bring back exactly what the last one did. Only a change
+        // is worth merging and repainting the window for: doing both on
+        // every two-second poll redrew an idle app for nothing.
+        let mut changed = !self.lists.contains_key(key);
         for u in batch {
             if let ListUpdate::Sessions(s) = &u {
                 self.notice_changes(key, s, cx);
@@ -100,17 +104,31 @@ impl Shell {
             match u {
                 ListUpdate::Sessions(mut s) => {
                     s.iter_mut().for_each(|m| m.machine = key.to_string());
+                    changed |= entry.live != s || entry.offline.is_some();
                     entry.live = s;
                     entry.offline = None;
                 }
                 ListUpdate::History(mut h) => {
                     h.iter_mut().for_each(|e| e.machine = key.to_string());
+                    changed |= entry.history != h;
                     entry.history = h;
                 }
-                ListUpdate::Stats(s) => entry.stats = Some(s),
-                ListUpdate::Usage(u) => entry.usage = Some(u),
-                ListUpdate::Offline(why) => entry.offline = Some(why),
+                ListUpdate::Stats(s) => {
+                    changed |= entry.stats.as_ref() != Some(&s);
+                    entry.stats = Some(s);
+                }
+                ListUpdate::Usage(u) => {
+                    changed |= entry.usage.as_ref() != Some(&u);
+                    entry.usage = Some(u);
+                }
+                ListUpdate::Offline(why) => {
+                    changed |= entry.offline.as_ref() != Some(&why);
+                    entry.offline = Some(why);
+                }
             }
+        }
+        if !changed {
+            return;
         }
         self.merge_lists();
         if target {
