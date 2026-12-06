@@ -4,11 +4,9 @@
 // to (machines.rs), where kunai's background part runs from (with Undo once
 // it has moved into the app), and About.
 
-use super::look::look;
 use super::rows;
 use super::SettingsView;
-use crate::theme;
-use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, Window, div, prelude::*};
 
 #[derive(Default)]
 pub struct State {
@@ -92,7 +90,6 @@ impl SettingsView {
     }
 
     fn render_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let l = look();
         let current = crate::config::load().quick_shortcut;
         let on = !current.is_empty();
         let focus = self.app.focus.get_or_insert_with(|| cx.focus_handle()).clone();
@@ -107,22 +104,7 @@ impl SettingsView {
         } else {
             "Off".to_string()
         };
-        // A key is set in mono, as keys are; spelled out in full ("Ctrl+Shift+
-        // Space", where a Mac has symbols) mono would push Change out of the
-        // column, so a long one is set in the UI face instead.
-        let long = shown.chars().count() > 10;
-        let keycap = div()
-            .flex_none()
-            .px(px(if long { 5. } else { 6. }))
-            .py(px(2.))
-            .rounded(px(5.))
-            .border(px(0.5))
-            .border_color(if recording { l.accent } else { l.control_border })
-            .bg(if recording { l.group } else { l.tab_bg })
-            .font_family(if long { theme::SANS } else { theme::MONO })
-            .text_size(px(11.5))
-            .text_color(if recording { l.accent } else { l.text })
-            .child(SharedString::from(shown));
+        let keycap = rows::keycap(shown, recording);
         let action = if recording {
             rows::link("shortcut-cancel", "Cancel", cx.listener(|this, _, _, cx| {
                 this.app.recording = false;
@@ -153,7 +135,7 @@ impl SettingsView {
                 }
             }))
             .child(rows::label("Shortcut"))
-            .child(rows::col().child(keycap).child(div().ml_auto().child(action)));
+            .child(rows::col().child(keycap).child(action));
         let default = crate::config::default_shortcut();
         let switch_row = rows::row(false).child(rows::label("Open from anywhere")).child(rows::switch_col(rows::switch(
             "shortcut-on",
@@ -186,7 +168,7 @@ fn render_background(cx: &gpui::App) -> Option<AnyElement> {
             "This app",
             None,
             if kept.is_some() {
-                "The part of kunai that runs your sessions. The Terminal install was kept when it moved in, so Undo can put it back."
+                "The part of kunai that runs your sessions. The Terminal install was kept when it moved into the app, so Move back can put it back."
             } else {
                 "The part of kunai that runs your sessions. It updates whenever the app does."
             },
@@ -204,14 +186,15 @@ fn render_background(cx: &gpui::App) -> Option<AnyElement> {
             "It is off in System Settings > General > Login Items, so nothing runs your sessions.",
         ),
     };
-    let [d, v] = rows::status(dot, word);
-    let first = rows::row(true).child(rows::label("Runs from")).child(rows::col().child(d).child(v).children(action.map(|a| div().ml_auto().child(a))));
+    let first = rows::row(true).child(rows::label("Runs from")).child(rows::col().child(rows::status(dot, word)).children(action));
     let mut group = rows::group().child(first);
+    // The way back is a row of its own, named for what it brings back, with a
+    // short button: the sentence that explains it is the note's.
     if matches!(runs, RunsFrom::App { kept: Some(_) }) {
         group = group.child(
             rows::row(false)
-                .child(rows::label("Undo"))
-                .child(rows::link("bg-move-back", "Move back to the Terminal install", |_, _, cx| ss::confirm_back(cx))),
+                .child(rows::label("Terminal install"))
+                .child(rows::col().child(rows::quiet("Kept")).child(rows::secondary("bg-move-back", "Move back", |_, _, cx| ss::confirm_back(cx)))),
         );
     }
     Some(rows::section("Background service", None, div().flex().flex_col().child(group).child(rows::note(note, None))).into_any_element())

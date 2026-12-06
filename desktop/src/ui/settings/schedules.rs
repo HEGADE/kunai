@@ -292,7 +292,7 @@ impl SettingsView {
             let toggled = job.clone();
             let edit = job.clone();
             let col = rows::col()
-                .when(failed, |d| d.children(rows::status(Dot::Bad, "Failed")))
+                .when(failed, |d| d.child(rows::status(Dot::Bad, "Failed")))
                 .when(!failed, |d| d.child(rows::value(when)))
                 .child(div().ml_auto().child(rows::switch(
                     SharedString::from(format!("job-toggle-{i}")),

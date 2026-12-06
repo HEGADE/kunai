@@ -4,16 +4,14 @@
 // The key is pasted once and checked against Deepgram before it is kept (a
 // key Deepgram refuses is refused here, while it is still on screen). It is
 // kept on this computer only (src/voice/key.rs) and never shown again: the
-// row names it by its last four characters. Test asks Deepgram again;
-// Remove forgets it everywhere it could be.
+// row names it by its last four characters, with its actions in a menu: Test
+// asks Deepgram again; Remove forgets it everywhere it could be.
 
-use super::look::look;
 use super::rows;
 use super::SettingsView;
-use crate::theme;
 use crate::ui::shell::input::{InputEvent, TextInput};
 use crate::voice::{self, VoiceError, key};
-use gpui::{AnyElement, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Window, div, prelude::*};
 
 #[derive(Default)]
 pub struct State {
@@ -29,6 +27,9 @@ pub struct State {
     recording: bool,
     focus: Option<FocusHandle>,
 }
+
+/// The saved key's menu (Test, Remove), keyed like a row menu.
+const KEY_MENU: &str = "voice-key-menu";
 
 impl SettingsView {
     /// The mic's "Add a voice key in Settings": this tab, with the paste
@@ -173,31 +174,40 @@ impl SettingsView {
     }
 
     pub(super) fn render_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let l = look();
         let end = key::end();
         let busy = self.voice.busy;
         let adding = self.voice.input.is_some();
 
-        // The key: which one, by its last four, and what can be done with it.
-        let value: Vec<AnyElement> = match (&end, busy) {
-            (_, Some(b)) => vec![rows::spinner("voice-busy").into_any_element(), rows::value(b).into_any_element()],
-            (Some(e), None) => vec![rows::mono(key::masked(e)).into_any_element()],
-            (None, None) => vec![rows::quiet("Not set").into_any_element()],
+        // The key: which one, by its last four, and ONE thing beside it. A
+        // saved key's Test and Remove share a menu, since a value
+        // with two links after it was what made the row unreadable.
+        let value: AnyElement = match (&end, busy) {
+            (_, Some(b)) => rows::busy("voice-busy", b).into_any_element(),
+            (Some(e), None) => rows::mono(key::masked(e)).into_any_element(),
+            (None, None) => rows::quiet("Not set").into_any_element(),
         };
-        let actions = if busy.is_some() || adding {
-            div()
+        let menu_open = self.menu.as_deref() == Some(KEY_MENU);
+        let action: Option<AnyElement> = if busy.is_some() || adding {
+            None
         } else if end.is_some() {
-            div()
-                .flex()
-                .gap(px(12.))
-                .child(rows::link("voice-test", "Test", cx.listener(|this, _, _, cx| this.test_voice_key(cx))))
-                .child(rows::danger_link("voice-remove", "Remove", cx.listener(|this, _, _, cx| this.remove_voice_key(cx))))
+            Some(rows::more("voice-key-more", menu_open, cx.listener(|this, _, _, cx| this.toggle_menu(KEY_MENU, cx))).into_any_element())
         } else {
-            div().child(rows::link("voice-add", "Paste key", cx.listener(|this, _, window, cx| this.start_voice_key(window, cx))))
+            Some(rows::link("voice-add", "Paste key", cx.listener(|this, _, window, cx| this.start_voice_key(window, cx))).into_any_element())
         };
+        let entries = vec![
+            rows::Item::new("test", "Test the key"),
+            rows::Item::new("remove", "Remove the key").danger().sep(),
+        ];
+        let menu = self.row_menu(KEY_MENU, entries, cx, |this, v, cx| match v.as_str() {
+            "test" => this.test_voice_key(cx),
+            "remove" => this.remove_voice_key(cx),
+            _ => {}
+        });
         let key_row = rows::row(true)
+            .relative()
             .child(rows::label("Deepgram key"))
-            .child(rows::col().gap(px(6.)).children(value).child(div().ml_auto().child(actions)));
+            .child(rows::col().child(value).children(action))
+            .children(menu);
         let mut group = rows::group().child(key_row);
         if let Some(input) = self.voice.input.clone() {
             let can = busy.is_none() && !input.read(cx).text().trim().is_empty();
@@ -228,14 +238,12 @@ impl SettingsView {
                 )
             }
         };
-        let _ = l;
         rows::section("Voice", None, div().flex().flex_col().child(group).child(note)).into_any_element()
     }
 
     /// The keys held to talk, recorded by pressing them, like the quick
     /// panel's shortcut.
     fn render_hold_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let l = look();
         let current = voice::hold_key();
         let focus = self.voice.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.voice.recording {
@@ -249,19 +257,7 @@ impl SettingsView {
         } else {
             crate::hotkey::display(&current)
         };
-        let long = shown.chars().count() > 10;
-        let keycap = div()
-            .flex_none()
-            .px(px(if long { 5. } else { 6. }))
-            .py(px(2.))
-            .rounded(px(5.))
-            .border(px(0.5))
-            .border_color(if recording { l.accent } else { l.control_border })
-            .bg(if recording { l.group } else { l.tab_bg })
-            .font_family(if long { theme::SANS } else { theme::MONO })
-            .text_size(px(11.5))
-            .text_color(if recording { l.accent } else { l.text })
-            .child(SharedString::from(shown));
+        let keycap = rows::keycap(shown, recording);
         let action = if recording {
             rows::link("voice-key-cancel", "Cancel", cx.listener(|this, _, _, cx| {
                 this.voice.recording = false;
@@ -292,6 +288,6 @@ impl SettingsView {
                 }
             }))
             .child(rows::label("Hold to talk"))
-            .child(rows::col().child(keycap).child(div().ml_auto().child(action)))
+            .child(rows::col().child(keycap).child(action))
     }
 }

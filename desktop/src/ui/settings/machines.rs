@@ -8,7 +8,7 @@
 // dropped it, and a machine was left unable to offer the update that would
 // have fixed it. Settings is where you go to act on a machine.
 
-use super::look::look;
+use super::look::{self, look};
 use super::rows::{self, Dot, Item};
 use super::{Machine, SettingsView, Tab, fail};
 use crate::api::settings::{Api, MachineInfo, MachineStats, latest_version, req, update_available};
@@ -293,7 +293,7 @@ impl SettingsView {
         let list: Vec<(MachineInfo, bool, String)> = self.machines.iter().map(|m| (m.info.clone(), m.online, Self::machine_sub(m))).collect();
         for (i, (info, online, sub)) in list.into_iter().enumerate() {
             let key = format!("machine-{i}");
-            let mut col = rows::col().children(if !online {
+            let mut col = rows::col().child(if !online {
                 rows::status(Dot::Off, "Offline")
             } else if info.is_self {
                 rows::status(Dot::On, "This one")
@@ -301,7 +301,7 @@ impl SettingsView {
                 rows::status(Dot::On, "Online")
             });
             if let Some(link) = self.update_link(i, &info.id, cx) {
-                col = col.child(div().ml_auto().child(link));
+                col = col.child(link);
             }
             let mut entries = vec![Item::new("open", "Open its settings")];
             if !info.is_self {
@@ -352,23 +352,22 @@ impl SettingsView {
         } else if self.mach.adding_open {
             rows::note("For a machine discovery cannot see. The label is optional.", None)
         } else {
-            let find = if self.mach.discovering {
-                rows::idle_link("find-machines", "Scanning\u{2026}").into_any_element()
-            } else {
-                rows::link("find-machines", "Find", cx.listener(|this, _, _, cx| this.discover(cx))).into_any_element()
-            };
-            let actions = div()
-                .flex()
-                .gap(px(14.))
-                .child(find)
-                .child(rows::link("add-by-address", "By address", cx.listener(|this, _, window, cx| this.start_add_by_address(window, cx))));
-            rows::note("Tailnet machines appear on their own.", Some(actions.into_any_element()))
+            let by_address = rows::link("add-by-address", "Add by address", cx.listener(|this, _, window, cx| this.start_add_by_address(window, cx)));
+            rows::note("Tailnet machines appear on their own.", Some(by_address.text_size(px(look::LABEL)).into_any_element()))
+        };
+        // The section's own actions sit in its header: looking again, and
+        // adding one. The note under the group keeps one.
+        let find = if self.mach.discovering {
+            rows::idle_link("find-machines", "Scanning\u{2026}")
+        } else {
+            rows::link("find-machines", "Find", cx.listener(|this, _, _, cx| this.discover(cx)))
         };
         let add = rows::add_action("add-a-machine", "Add", cx.listener(|this, _, window, cx| {
             this.close_flows(cx);
             this.open_add_machine(window, cx)
         }));
-        rows::section("Machines", Some(add), div().flex().flex_col().child(group).child(note)).into_any_element()
+        let actions = div().flex().items_center().gap(px(16.)).child(find.text_size(px(look::LABEL))).child(add);
+        rows::section("Machines", Some(actions.into_any_element()), div().flex().flex_col().child(group).child(note)).into_any_element()
     }
 
     /// About: the kunai this app was started against, and checking for a
@@ -383,7 +382,7 @@ impl SettingsView {
             None if stats.is_some() => rows::link("check-version", "Check", cx.listener(|this, _, _, cx| this.check_version(cx))).into_any_element(),
             None => rows::idle_link("check-version", "Check").into_any_element(),
         };
-        let group = rows::group().child(rows::row(true).child(rows::label("Version")).child(rows::col().child(rows::mono(version)).child(div().ml_auto().child(link))));
+        let group = rows::group().child(rows::row(true).child(rows::label("Version")).child(rows::col().child(rows::mono(version)).child(link)));
         let mut body = div().flex().flex_col().child(group);
         if let Some(e) = &self.mach.version_error {
             body = body.child(rows::bad_note(e.clone()));
