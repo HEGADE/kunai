@@ -79,6 +79,9 @@ cpal = "0.18"
 # the tree through GPUI.
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
+# Only to ask whether an X11 compositor is running (ui/capture/notice.rs): a
+# see-through window shows black without one. Already in the tree via GPUI.
+x11rb = "0.13"
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at

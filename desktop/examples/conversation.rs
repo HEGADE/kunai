@@ -30,6 +30,8 @@
 //                  space-separated keystrokes ("shift-enter", "ctrl-a"), and
 //                  "t:word" types each character of the word, and
 //                  "click:X,Y" clicks at that window position
+//   --toast KINDS  after 2.5s raise sample toasts, comma-separated, in order:
+//                  error, success, info (the shell's toasts, drawn as it does)
 
 use gpui::{
     App, Bounds, Context, Entity, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
@@ -65,6 +67,7 @@ impl Render for Root {
                     div().flex_none().px(px(28.)).pt(px(6.)).pb(px(18.)).child(div().w_full().max_w(px(760.)).mx_auto().child(self.composer.clone())),
                 ),
             )
+            .children(kunai_desktop::ui::shell::toast::render(_cx, 62.))
     }
 }
 
@@ -361,6 +364,7 @@ fn main() {
     }
     let stream = has("--stream");
     let echo = has("--echo");
+    let toasts = value("--toast");
     if stream {
         conv.turns.push(Turn {
             user: Some(UserMessage { text: "Now explain the replay path.".into(), attachments: vec![] }),
@@ -550,6 +554,29 @@ fn main() {
             }
         })
         .detach();
+        // Raised late, so a screenshot taken a few seconds in catches a
+        // toast that dismisses itself while it is still on screen.
+        if let Some(kinds) = toasts.clone() {
+            cx.spawn(async move |cx| {
+                use kunai_desktop::ui::shell::toast;
+                cx.background_executor().timer(Duration::from_millis(2500)).await;
+                cx.update(|cx| {
+                    for k in kinds.split(',') {
+                        match k.trim() {
+                            "error" => toast::error(
+                                cx,
+                                "Could not move to work",
+                                Some("The account is signed out. Sign in again from Settings, then try the move once more.".into()),
+                            ),
+                            "success" => toast::success(cx, "Now on Shobit", Some("The new account re-reads the conversation once.".into())),
+                            _ => toast::info(cx, "Copied", None),
+                        }
+                    }
+                });
+                window.update(cx, |_, _, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
         cx.activate(true);
     });
 }

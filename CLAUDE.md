@@ -2659,6 +2659,13 @@ workspace and is not part of the Go build or the release workflow yet.
   models and prices live in `internal/server/glm.go`. A provider's 401/403 ends
   the turn at once (`internal/session/authfail.go`), because the CLI retries a
   401 ten times and a bad key otherwise read as minutes of "Thinking".
+- **One alert** (`ui/alert.rs`): the in-window toasts and the note that
+  floats over other apps after "Point at it" draw the same card, sized
+  before it is drawn (`alert::layout`), because the note's window must be
+  exactly as big as its card: a window larger than the card showed as a black
+  box wherever nothing composites. Where something does (a Mac, Wayland, an
+  X11 compositor owning `_NET_WM_CM_S<n>`) the window is see-through with room
+  for the shadow; elsewhere the window IS the card, square and unshadowed.
 - **The installer image** (`scripts/mac-dmg.sh`, called by `mac-bundle.sh`)
   is a drag-to-Applications window, and Finder is never driven to make it:
   `scripts/dmg-layout.py` writes the volume's `.DS_Store` and the background's
