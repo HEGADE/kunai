@@ -15,7 +15,7 @@
 
 use crate::ui::alert::{self, Alert, Surface};
 use crate::ui::motion;
-use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px, relative, rgb};
+use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
