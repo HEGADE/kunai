@@ -84,7 +84,9 @@ jobs:
             $g.Dispose(); $bmp.Dispose()
           }
           function Launch($exe, $name, $argv) {
-            $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru `
+            # -NoNewWindow: the examples are console programs, and a console
+            # window of their own would open in front of the one photographed.
+            $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru -NoNewWindow `
               -RedirectStandardOutput "shots\$name.out.log" -RedirectStandardError "shots\$name.err.log"
             Start-Sleep -Seconds 10
             if ($p.HasExited) {
