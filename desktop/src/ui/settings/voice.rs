@@ -11,7 +11,8 @@ use super::rows;
 use super::SettingsView;
 use crate::ui::shell::input::{InputEvent, TextInput};
 use crate::voice::{self, VoiceError, key};
-use gpui::{AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Window, div, prelude::*};
+use super::keyrec::{self, Pressed};
+use gpui::{AnyElement, Context, Entity, FocusHandle, KeyDownEvent, ModifiersChangedEvent, Window, div, prelude::*};
 
 #[derive(Default)]
 pub struct State {
@@ -26,6 +27,8 @@ pub struct State {
     /// Waiting for the hold keys to be pressed.
     recording: bool,
     focus: Option<FocusHandle>,
+    /// A modifier pressed alone while recording.
+    rec: crate::hotkey::spec::Recorder,
 }
 
 /// The saved key's menu (Test, Remove), keyed like a row menu.
@@ -163,13 +166,28 @@ impl SettingsView {
     }
 
     fn take_hold_key(&mut self, keys: String, cx: &mut Context<Self>) {
+        // A modifier alone is watched for; anything else is answered in the box.
+        if let Err(e) = crate::hotkey::set_voice(&keys) {
+            self.voice.said = Some((false, format!("{} is not available: {e}", crate::hotkey::display(&keys))));
+            return self.voice_recording(false, cx);
+        }
         let mut config = crate::config::load();
         config.voice_hold_key = keys;
         if let Err(e) = crate::config::save(&config) {
             self.voice.said = Some((false, format!("Could not save the keys: {e}")));
         }
         voice::hold_key_changed();
-        self.voice.recording = false;
+        self.voice_recording(false, cx);
+    }
+
+    fn voice_recording(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.close_flows(cx);
+            self.voice.said = None;
+        }
+        self.voice.recording = on;
+        self.voice.rec.reset();
+        keyrec::listening(on);
         cx.notify();
     }
 
@@ -220,11 +238,13 @@ impl SettingsView {
         }
         group = group.child(self.render_hold_key(window, cx));
 
-        let note = match &self.voice.said {
-            Some((false, s)) => rows::bad_note(s.clone()),
-            Some((true, s)) => rows::note(s.clone(), None),
-            None if self.voice.recording => rows::note("Hold Ctrl, Alt or Cmd and press a key. Escape cancels.", None),
-            None => {
+        let problem = if self.voice.recording { None } else { keyrec::watch_problem(&voice::hold_key()) };
+        let note = match (&self.voice.said, problem) {
+            (Some((false, s)), _) => rows::bad_note(s.clone()),
+            (Some((true, s)), _) => rows::note(s.clone(), None),
+            (None, _) if self.voice.recording => rows::note(keyrec::hint(true), None),
+            (None, Some(n)) => n,
+            (None, None) => {
                 let place = match self.voice.stored {
                     Some(key::Stored::File) => "in a file only you can read",
                     _ if cfg!(target_os = "macos") => "in the Keychain",
@@ -260,17 +280,9 @@ impl SettingsView {
         };
         let keycap = rows::keycap(shown, recording);
         let action = if recording {
-            rows::link("voice-key-cancel", "Cancel", cx.listener(|this, _, _, cx| {
-                this.voice.recording = false;
-                cx.notify();
-            }))
+            rows::link("voice-key-cancel", "Cancel", cx.listener(|this, _, _, cx| this.voice_recording(false, cx)))
         } else {
-            rows::link("voice-key-change", "Change", cx.listener(|this, _, _, cx| {
-                this.close_flows(cx);
-                this.voice.recording = true;
-                this.voice.said = None;
-                cx.notify();
-            }))
+            rows::link("voice-key-change", "Change", cx.listener(|this, _, _, cx| this.voice_recording(true, cx)))
         };
         rows::row(false)
             .id("voice-key-row")
@@ -281,10 +293,23 @@ impl SettingsView {
                 }
                 cx.stop_propagation();
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                    this.voice.recording = false;
-                    return cx.notify();
+                    return this.voice_recording(false, cx);
                 }
-                if let Some(s) = super::app::shortcut_from(ev) {
+                match keyrec::from_key(ev) {
+                    Pressed::Wait => {}
+                    Pressed::Take(s) => this.take_hold_key(s, cx),
+                    Pressed::Refuse(why) => {
+                        this.voice.rec.key();
+                        this.voice.said = Some((false, why));
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                if !this.voice.recording {
+                    return;
+                }
+                if let Some(s) = keyrec::from_modifiers(&mut this.voice.rec, ev) {
                     this.take_hold_key(s, cx);
                 }
             }))

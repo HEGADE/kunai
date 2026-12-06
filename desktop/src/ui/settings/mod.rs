@@ -36,6 +36,7 @@ mod app;
 mod channels;
 pub mod clock;
 mod controls;
+mod keyrec;
 mod look;
 mod machines;
 mod network;

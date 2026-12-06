@@ -75,6 +75,9 @@ cpal = "0.18"
 # app runs there as a client only (no bundled server), so this is all it adds.
 [target.'cfg(target_os = "windows")'.dependencies]
 cpal = "0.18"
+# A shortcut that is a modifier alone (src/hotkey/modwatch/windows.rs): a
+# low-level keyboard hook. Already in the tree at this version.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # Voice input on Linux: the sound server's simple recording API, loaded when
 # the mic is first held rather than linked, so building needs no audio
@@ -83,8 +86,10 @@ cpal = "0.18"
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
 # Only to ask whether an X11 compositor is running (ui/capture/notice.rs): a
-# see-through window shows black without one. Already in the tree via GPUI.
-x11rb = "0.13"
+# see-through window shows black without one; and XInput 2 raw key events for
+# a shortcut that is a modifier alone (src/hotkey/modwatch/linux.rs). Already
+# in the tree via GPUI, with these features.
+x11rb = { version = "0.13", features = ["xinput"] }
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at

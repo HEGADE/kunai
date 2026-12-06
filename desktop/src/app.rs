@@ -229,6 +229,14 @@ pub fn run() {
                 let _ = main.update(cx, |root, _, cx| root.shell.update(cx, |shell, cx| shell.capture_cancel(cx)));
             }
         });
+        // Hold to talk, when it is a modifier alone: watched for like the
+        // shortcuts above, and handed to the box that has the keyboard.
+        crate::hotkey::on(crate::hotkey::Slot::Voice, move |pressed, cx| {
+            let _ = main.update(cx, |root, window, cx| root.shell.update(cx, |shell, cx| shell.voice_hold(pressed, window, cx)));
+        });
+        if let Err(e) = crate::hotkey::set_voice(&crate::voice::hold_key()) {
+            eprintln!("kunai: the hold-to-talk key is not available: {e}");
+        }
         let capture = crate::config::load().capture_shortcut;
         if let Err(e) = crate::hotkey::set_slot(crate::hotkey::Slot::Capture, &capture) {
             eprintln!("kunai: the point-at-it shortcut {capture} is not available: {e}");
