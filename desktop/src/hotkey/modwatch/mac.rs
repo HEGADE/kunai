@@ -21,12 +21,18 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 use std::ptr::NonNull;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     /// Whether this app may watch input in other apps (Accessibility).
     fn AXIsProcessTrusted() -> u8;
+    /// The same question, and with the prompt option set, the system's own
+    /// prompt, which also puts kunai in the pane's list to be switched on.
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
+    /// A CFStringRef, toll-free bridged to NSString.
+    static kAXTrustedCheckOptionPrompt: *const AnyObject;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -38,8 +44,6 @@ unsafe extern "C" {
 
 /// kCGEventSourceStateHIDSystemState: the keyboard itself.
 const HID_STATE: i32 = 1;
-
-const PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 // NSEventType and NSEventMask values.
 const KEY_DOWN: usize = 10;
@@ -97,9 +101,30 @@ fn handle(event: NonNull<AnyObject>) {
     }
 }
 
-fn trusted() -> bool {
+/// Whether this app has the Accessibility permission. Safe off the main
+/// thread.
+pub fn trusted() -> bool {
     // SAFETY: a plain query with no arguments.
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// Asks for the Accessibility permission the way macOS wants it asked: its
+/// prompt the first time, and kunai listed in Privacy & Security >
+/// Accessibility either way, so the person only has to flip the switch.
+/// Returns whether it is already granted.
+pub fn ask_trust() -> bool {
+    objc2::rc::autoreleasepool(|_| {
+        let (Some(dict), Some(number)) = (AnyClass::get(c"NSDictionary"), AnyClass::get(c"NSNumber")) else { return trusted() };
+        // SAFETY: documented class methods; `yes` and the key outlive the
+        // dictionary's creation, which retains both.
+        let yes: Option<Retained<AnyObject>> = unsafe { msg_send![number, numberWithBool: true] };
+        let Some(yes) = yes else { return trusted() };
+        let opts: Option<Retained<AnyObject>> = unsafe { msg_send![dict, dictionaryWithObject: &*yes, forKey: kAXTrustedCheckOptionPrompt] };
+        let Some(opts) = opts else { return trusted() };
+        // SAFETY: an NSDictionary is toll-free bridged to the CFDictionaryRef
+        // the call takes, and it lives until the call returns.
+        unsafe { AXIsProcessTrustedWithOptions(Retained::as_ptr(&opts).cast()) != 0 }
+    })
 }
 
 fn add_global() {
@@ -149,7 +174,7 @@ pub fn poll() {
 pub fn problem() -> Option<super::Problem> {
     (!trusted()).then(|| super::Problem {
         text: "A key alone needs the Accessibility permission to be seen in other apps. Allow kunai in Privacy & Security > Accessibility; it works as soon as you do.".into(),
-        open: Some(PANE),
+        open: Some(super::ACCESSIBILITY_PANE),
     })
 }
 

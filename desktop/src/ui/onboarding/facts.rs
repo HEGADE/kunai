@@ -3,8 +3,9 @@
 // which accounts it drives, and whether the microphone and the screen are
 // already allowed. Read once, off the UI thread, when the deck opens.
 //
-// Also the two permission requests the deck makes, and the restart a Screen
-// Recording grant needs on a Mac.
+// Also the permission requests the deck makes (microphone, and on a Mac
+// Screen Recording and Accessibility), and the restart a Screen Recording
+// grant needs.
 
 use crate::api::settings::{AccountInfo, Api, MachineStats, req};
 
@@ -51,6 +52,9 @@ pub struct Facts {
     pub mic: Grant,
     /// None where there is no such permission (Linux, Windows).
     pub screen: Option<Grant>,
+    /// Accessibility, which lets a key alone (Right Option) be seen from
+    /// any app. None where there is no such permission.
+    pub access: Option<Grant>,
 }
 
 impl Facts {
@@ -63,6 +67,7 @@ impl Facts {
             claude: vec![Check::ok("claude 2.1.325"), Check::ok("signed in \u{b7} work, personal")],
             mic: g,
             screen: Some(g),
+            access: Some(g),
         }
     }
 }
@@ -105,7 +110,7 @@ pub fn read(server: &str) -> Facts {
     } else {
         claude.push(Check::missing("cannot tell until kunai's server answers"));
     }
-    Facts { read: true, server: server_lines, claude, mic: mic_status(), screen: screen_status() }
+    Facts { read: true, server: server_lines, claude, mic: mic_status(), screen: screen_status(), access: access_status() }
 }
 
 /// The tick for a server that starts when this person logs in.
@@ -163,6 +168,32 @@ pub fn request_screen() -> Grant {
     match kunai_capture::request_access() {
         kunai_capture::Access::Granted => Grant::Granted,
         _ => Grant::Asking,
+    }
+}
+
+/// Accessibility, where it exists (a Mac). Never Denied: macOS only says
+/// whether it is on.
+pub fn access_status() -> Option<Grant> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(if crate::hotkey::modwatch::trusted() { Grant::Granted } else { Grant::NotYet })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Asks for Accessibility: the system's prompt the first time, and kunai
+/// listed in the pane either way. Blocking.
+pub fn request_access() -> Grant {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::hotkey::modwatch::ask_trust() { Grant::Granted } else { Grant::Asking }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Grant::NotYet
     }
 }
 
