@@ -288,8 +288,9 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		_ = os.MkdirAll(dir, 0o700)
 	}
 	s.providers.save(p)
-	// A provider that relies on the managed sidecar needs it running.
-	if p.BaseURL == "" {
+	// A provider that relies on the managed sidecar needs it running. One the
+	// native proxies serve (a Codex or Grok login on disk) does not.
+	if s.providerNeedsSidecar(p) {
 		go s.ensureCLIProxy()
 	}
 	writeJSON(w, http.StatusOK, viewOf(p))
