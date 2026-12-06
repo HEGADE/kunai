@@ -485,7 +485,6 @@ impl Render for Composer {
         // Send dims while the mic is held: what is said is never sent by itself.
         let listening = self.voice.listening();
         let send_enabled = (stop || (has_text && !uploading)) && !listening;
-        let has_model = !self.model_label.is_empty();
 
         let field = self.field_element(
             if self.choices.placeholder.is_empty() { "Reply to kunai\u{2026}" } else { self.choices.placeholder },
@@ -494,10 +493,7 @@ impl Render for Composer {
             cx,
         );
 
-        let model = self.model_pill(cx);
         let yolo = self.choices.mode == YOLO;
-        let settings = self.mode_pill(cx);
-        let account = self.account_pill(cx);
 
         let action = send::button(stop, send_enabled, listening, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -534,7 +530,6 @@ impl Render for Composer {
         }
         let attach = self.server.is_some();
         let chips = (!self.staged.is_empty()).then(|| self.render_chips(cx));
-        let context = (self.session.is_some() && self.context.1 > 0).then(|| self.render_context(cx));
         let loop_bar = self.loop_run.clone().map(|l| self.render_loop_bar(&l, cx));
         let failover = self.failover.clone().and_then(|(deciding, text)| self.render_failover(deciding, text, cx));
 
@@ -568,32 +563,7 @@ impl Render for Composer {
                     })
                     .children(chips)
                     .child(self.field_area(cx).pt(px(18.)).px(px(20.)).pb(px(6.)).min_h(px(66.)).text_size(px(FIELD_SIZE)).line_height(px(FIELD_LINE)).child(field))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .pt(px(6.))
-                            .px(px(10.))
-                            .pb(px(10.))
-                            .when(attach, |d| {
-                                d.child(icon_button("attach", "plus", 18.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
-                            })
-                            .child(settings)
-                            .children(self.render_voice_hint())
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .children(context)
-                                    .children(account)
-                                    .when(has_model, |d| d.child(model))
-                                    .child(self.render_mic(cx))
-                                    .child(action),
-                            ),
-                    ),
+                    .child(self.render_bar(action, cx)),
             )
             .into_any_element()
     }
