@@ -1,20 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
-  <rect width="120" height="120" rx="26" fill="#0b0b0c"/>
-  <rect x="0.5" y="0.5" width="119" height="119" rx="25.5" fill="none" stroke="#232427"/>
-  <g transform="translate(12 12)">
-    <circle cx="48" cy="48" r="34.5" fill="none" stroke="#b8302f" stroke-width="4.6" stroke-linecap="round" stroke-dasharray="177 39" transform="rotate(120 48 48)"/>
-    <g transform="rotate(32 48 48)">
-      <circle cx="48" cy="17.2" r="8.7" fill="none" stroke="#e4e5e7" stroke-width="4.5"/>
-      <rect x="46.1" y="23.2" width="3.9" height="6" fill="#c7c8cc"/>
-      <rect x="43.1" y="27.3" width="9.9" height="16.5" rx="1.6" fill="#cbccd0"/>
-      <g fill="#b8302f">
-        <rect x="43.1" y="30" width="9.9" height="2.5"/>
-        <rect x="43.1" y="34.8" width="9.9" height="2.5"/>
-        <rect x="43.1" y="39.6" width="9.9" height="2.5"/>
-      </g>
-      <path d="M36.3 43.8 L59.7 43.8 L55.8 48 L40.2 48 Z" fill="#bdbec2"/>
-      <path d="M48 46.5 L37.5 52.5 L48 89.2 Z" fill="#edeef0"/>
-      <path d="M48 46.5 L58.5 52.5 L48 89.2 Z" fill="#a9aab0"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="60 60 904 904">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf8f2"/>
+      <stop offset="1" stop-color="#efe7da"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d9583a"/>
+      <stop offset="1" stop-color="#c0402a"/>
+    </linearGradient>
+    <clipPath id="sky"><rect x="100" y="100" width="824" height="470"/></clipPath>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#3a2a1a" flood-opacity=".22"/>
+    </filter>
+  </defs>
+  <!-- kunai, the Horizon mark. Source: desktop/assets/app-icon.svg, cropped to the tile -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)" filter="url(#shadow)"/>
+  <!-- the sun, setting: only the half above the horizon shows -->
+  <circle cx="512" cy="570" r="210" fill="url(#sun)" clip-path="url(#sky)"/>
+  <!-- the horizon line -->
+  <rect x="176" y="567" width="696" height="6" rx="3" fill="#c0402a"/>
+  <!-- the kunai, lying flat on the horizon, point to the right -->
+  <g transform="translate(0 0)">
+    <circle cx="262" cy="570" r="30" fill="none" stroke="#1b1a19" stroke-width="15"/>
+    <rect x="290" y="562" width="22" height="16" rx="3" fill="#1b1a19"/>
+    <rect x="308" y="551" width="120" height="38" rx="7" fill="#1b1a19"/>
+    <g fill="#efe7da">
+      <rect x="330" y="551" width="7" height="38"/>
+      <rect x="356" y="551" width="7" height="38"/>
+      <rect x="382" y="551" width="7" height="38"/>
     </g>
+    <path d="M424 540 L446 540 L446 600 L424 600 Z" fill="#1b1a19"/>
+    <path d="M446 570 L500 528 L840 570 Z" fill="#2c2a28"/>
+    <path d="M446 570 L500 612 L840 570 Z" fill="#141312"/>
   </g>
 </svg>
