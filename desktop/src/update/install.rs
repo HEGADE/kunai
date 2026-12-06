@@ -285,4 +285,73 @@ mod tests {
         assert_eq!(find_payload(&d, "kunai-desktop.exe"), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    /// Run only by a_running_program_is_replaced, as the program that runs.
+    #[test]
+    #[ignore]
+    fn sleeper() {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+    }
+
+    /// The claim the whole swap rests on, on the real system: a program that
+    /// is running can be moved aside (Windows) or renamed over (Linux, Mac).
+    #[test]
+    fn a_running_program_is_replaced() {
+        let d = tmp("running");
+        // This test program itself, copied, running nothing but the sleeper
+        // below: a real program that is still running, on every system.
+        let (os, name) = if cfg!(windows) { ("windows", "kunai-desktop.exe") } else { ("linux", "kunai-desktop") };
+        let src = std::env::current_exe().unwrap();
+        let args: &[&str] = &["--ignored", "--exact", "update::install::tests::sleeper"];
+        let exe = d.join(name);
+        std::fs::copy(&src, &exe).unwrap();
+        let mut child = Command::new(&exe).args(args).stdout(std::process::Stdio::null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(child.try_wait().unwrap().is_none(), "the copy is running");
+        let new = d.join("download");
+        std::fs::write(&new, b"new build").unwrap();
+        let p = plan(&exe, os).unwrap();
+        stage(&new, &p).unwrap();
+        apply(&p).expect("a running program can be replaced");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new build");
+        let _ = child.kill();
+        let _ = child.wait();
+        // Once it has stopped, the next start clears what it left.
+        cleanup(&p);
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!left.iter().any(|n| n.ends_with(".old") || n.ends_with(".new")), "{left:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The archive is unpacked with the system's own tool, which on Windows
+    /// is the tar.exe that reads zip.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_release_archive_unpacks_to_its_program() {
+        let d = tmp("unpack");
+        let (os, archive) = if cfg!(windows) { ("windows", "kunai-desktop-windows-x64.zip") } else { ("linux", "kunai-desktop-linux-x64.tar.gz") };
+        let name = payload_name(os);
+        // Laid out the way CI packs it: Windows at the top, Linux in a folder.
+        let pkg = d.join("pkg");
+        let inner = if cfg!(windows) { pkg.clone() } else { pkg.join("kunai-desktop") };
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join(name), b"program").unwrap();
+        let mut c = if cfg!(windows) {
+            let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+            let mut c = Command::new(root.join(r"System32\tar.exe"));
+            c.arg("-a").arg("-c").arg("-f").arg(d.join(archive)).arg("-C").arg(&pkg).arg(name);
+            c
+        } else {
+            let mut c = Command::new("tar");
+            c.arg("-czf").arg(d.join(archive)).arg("-C").arg(&pkg).arg("kunai-desktop");
+            c
+        };
+        assert!(c.status().unwrap().success());
+        let out = d.join("out");
+        unpack(&d.join(archive), &out, os).unwrap();
+        let found = find_payload(&out, name).expect("the program is found");
+        assert_eq!(std::fs::read(found).unwrap(), b"program");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
+

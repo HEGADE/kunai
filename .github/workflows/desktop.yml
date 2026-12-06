@@ -272,7 +272,7 @@ jobs:
         working-directory: .
         run: |
           if [ "$READY" != "true" ]; then
-            echo "::notice title=Mac build skipped::The mac-release environment has no MAC_CERT_P12 or APPLE_API_KEY_P8 yet, so the Mac app is not built. Windows and Linux are unaffected."
+            echo "::notice title=Mac build skipped::No MAC_CERT_P12 and APPLE_API_KEY_P8 reach this run (the mac-release environment holds them and admits only the nightly branch and v* tags), so the Mac app is not built. Windows and Linux are unaffected."
           fi
 
       - uses: actions/checkout@v7
