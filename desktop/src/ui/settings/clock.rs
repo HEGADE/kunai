@@ -2,12 +2,11 @@
 // wall time for what a person reads and types, and "in 3h 12m" for when a job
 // fires next.
 //
-// The crate has no calendar library, and one is not worth a dependency for
-// four functions. The civil-date arithmetic is Howard Hinnant's well-known
-// days-from-civil algorithm. The local UTC offset is asked of the system's own
-// `date` (present on Linux and macOS alike) once per run; that is the offset
-// now, so a time typed across a daylight-saving change is read an hour off,
-// which is the accepted cost.
+// The civil-date arithmetic is Howard Hinnant's well-known days-from-civil
+// algorithm. The local UTC offset is read from the system's time zone once
+// per run (it used to be asked of a `date` command, which Windows does not
+// have); that is the offset now, so a time typed across a daylight-saving
+// change is read an hour off, which is the accepted cost.
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,14 +18,7 @@ pub fn now_secs() -> i64 {
 /// Seconds east of UTC, e.g. +19800 for India.
 pub fn local_offset() -> i64 {
     static OFF: OnceLock<i64> = OnceLock::new();
-    *OFF.get_or_init(|| {
-        std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .and_then(|o| parse_offset(String::from_utf8_lossy(&o.stdout).trim()))
-            .unwrap_or(0)
-    })
+    *OFF.get_or_init(|| jiff::Zoned::now().offset().seconds() as i64)
 }
 
 /// "+0530" / "-08:00" / "Z" -> seconds east of UTC.

@@ -136,7 +136,7 @@ pub fn file_name(src: &str) -> String {
 }
 
 pub fn downloads_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let home = crate::userdirs::home().unwrap_or_else(std::env::temp_dir);
     home.join("Downloads")
 }
 

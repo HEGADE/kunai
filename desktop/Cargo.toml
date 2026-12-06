@@ -68,6 +68,11 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0
 # only while the mic is held.
 cpal = "0.18"
 
+# Windows: the microphone through WASAPI, the same code as the Mac's. The
+# app runs there as a client only (no bundled server), so this is all it adds.
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
+
 # Voice input on Linux: the sound server's simple recording API, loaded when
 # the mic is first held rather than linked, so building needs no audio
 # development package (cpal's ALSA backend would). libloading is already in

@@ -6,7 +6,8 @@
 // `Capture::stop` waits for the device to be closed, so the system's
 // "microphone in use" indicator goes out when the hold ends.
 //
-// On a Mac the device is the system's audio input through cpal. On Linux it
+// On a Mac and on Windows the device is the system's audio input through
+// cpal (CoreAudio and WASAPI, neither needing anything installed). On Linux it
 // is the sound server's simple recording API, loaded at run time so the app
 // builds without an audio development package. A fake source stands in for
 // tests and screenshots.
@@ -74,7 +75,7 @@ pub fn system() -> Box<dyn Source> {
 
 struct System;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Source for System {
     fn run(self: Box<Self>, stop: Arc<AtomicBool>, ready: SyncSender<Result<Receiver<Chunk>, VoiceError>>) {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -154,7 +155,7 @@ impl Source for System {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 impl Source for System {
     fn run(self: Box<Self>, _stop: Arc<AtomicBool>, ready: SyncSender<Result<Receiver<Chunk>, VoiceError>>) {
         let _ = ready.send(Err(VoiceError::NoMic("voice input is not available on this system yet".into())));

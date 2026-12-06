@@ -702,8 +702,8 @@ async fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) ->
 
 /// `~/x` to the home folder's x, for a typed key path.
 fn expand_home(p: &str) -> String {
-    match (p.strip_prefix("~/"), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
+    match (p.strip_prefix("~/"), crate::userdirs::home_string()) {
+        (Some(rest), Some(home)) => format!("{home}/{rest}"),
         _ => p.to_string(),
     }
 }
@@ -1541,7 +1541,7 @@ mod tests {
 
     #[test]
     fn home_is_expanded_in_a_typed_key_path() {
-        let home = std::env::var("HOME").unwrap();
+        let home = crate::userdirs::home_string().unwrap();
         assert_eq!(expand_home("~/.ssh/id"), format!("{home}/.ssh/id"));
         assert_eq!(expand_home("/k"), "/k");
     }

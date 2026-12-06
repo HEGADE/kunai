@@ -68,6 +68,10 @@ fn system_says_reduce() -> bool {
     };
     if cfg!(target_os = "macos") {
         out("/usr/bin/defaults", &["read", "com.apple.universalaccess", "reduceMotion"]).is_some_and(|v| v == "1")
+    } else if cfg!(windows) {
+        // Nothing to ask without a console window flashing up; the
+        // environment variable above is the switch there.
+        false
     } else {
         out("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]).is_some_and(|v| v == "false")
     }
