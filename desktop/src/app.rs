@@ -293,10 +293,18 @@ fn welcome_at_start(opts: &Options) -> Option<onboarding::Options> {
 }
 
 /// Settings > This app > Show welcome again: the deck, in front of the shell.
+///
+/// Deferred: the button lives in the main window, so this runs while that
+/// window is handling the click, and updating a window from inside its own
+/// update fails. It failed silently, so the button did nothing at all.
 pub fn show_welcome(cx: &mut App) {
-    let Some(w) = MAIN_WINDOW.with(|m| m.get()).and_then(|w| w.downcast::<Main>()) else { return };
-    let server = server().unwrap_or(DEFAULT_SERVER).to_string();
-    let _ = w.update(cx, |root, window, cx| root.show_deck(onboarding::Options::new(&server), window, cx));
+    cx.defer(|cx| {
+        let Some(w) = MAIN_WINDOW.with(|m| m.get()).and_then(|w| w.downcast::<Main>()) else { return };
+        let server = server().unwrap_or(DEFAULT_SERVER).to_string();
+        if let Err(e) = w.update(cx, |root, window, cx| root.show_deck(onboarding::Options::new(&server), window, cx)) {
+            eprintln!("kunai: could not show the welcome cards: {e:#}");
+        }
+    });
 }
 
 thread_local! {
