@@ -1,29 +1,47 @@
-// The card by the pointer: who the picture is going to, that the mic is
-// listening (a recording dot, a clay waveform from the real level, a timer),
-// the words as they arrive (settled ones in ink, the still-changing tail
-// quieter, as the composer shows them), and how to finish.
+// What the overlay says while the key is held, at the bottom centre of the
+// display, out of the way of whatever is being pointed at:
 //
-// Where it goes is a pure rule (`place`): beside the pointer, kept on the
-// screen, and never over the middle of what is selected, which is the thing
-// the person is pointing at.
+//   the subtitle  the words as they arrive (settled ones in ink, the
+//                 still-changing tail quieter, as the composer shows them),
+//                 at most two lines, the oldest words dropping off the front
+//   the pill      a recording dot (a check once a click holds the
+//                 selection), the clay waveform from the real level, the
+//                 timer, and who the picture is going to
+//
+// How to finish (the key, Escape) rides in the hint chip by the selection's
+// name tag (mod.rs), so the pill stays this clean.
+//
+// Where both go is a pure rule (`layout`), and so is which words fit
+// (`newest_that_fit`, handed a measure), so each is a unit test.
 
+use crate::assets::icon;
 use crate::theme;
 use crate::ui::composer::voice::{CLAY, INTERIM};
-use gpui::{AnyElement, BoxShadow, FontWeight, SharedString, div, point, prelude::*, px, rgb, rgba};
+use crate::ui::motion;
+use gpui::{
+    AnyElement, BoxShadow, Font, FontWeight, SharedString, TextRun, Window, div, point, prelude::*, px, rgb, rgba,
+    svg,
+};
 use kunai_capture::Rect;
 
-pub const WIDTH: f32 = 320.;
-/// Room left between the card and the screen's edge.
-const MARGIN: f32 = 14.;
-/// How far from the pointer the card sits, so the pointer never hides it.
-const OFFSET: f32 = 22.;
 /// The waveform's bars, newest on the right.
 pub const BARS: usize = 14;
-/// The most of what was said the card shows: the end, which is what is
-/// being said now.
-const KEEP_CHARS: usize = 150;
+/// The pill's bottom edge, above the bottom of the display.
+const PILL_FROM_BOTTOM: f32 = 36.;
+/// The subtitle's bottom edge, above the pill's.
+const SUB_ABOVE_PILL: f32 = 56.;
+/// The subtitle's widest, and the least room kept either side of it.
+const SUB_MAX_W: f32 = 560.;
+const SIDE: f32 = 24.;
+/// The subtitle's padding either side: the words wrap inside it.
+const SUB_PAD_X: f32 = 14.;
+const SUB_SIZE: f32 = 19.;
+const SUB_LINE: f32 = 26.6;
+const SUB_LINES: usize = 2;
+/// The widest the destination may run before it ellipsizes.
+const TO_MAX_W: f32 = 180.;
 
-/// What the card shows, from whoever drives the hold.
+/// What the overlay shows, from whoever drives the hold.
 #[derive(Clone, Debug, Default)]
 pub struct CardView {
     /// "To Ring buffer stops copying", or where a new session will start.
@@ -43,205 +61,198 @@ pub struct CardView {
     pub locked: bool,
 }
 
-/// The card's height for `view`, measured off screenshots: placement needs
-/// it before the card is drawn. Generous rather than tight, since an
-/// estimate that comes up short is a card over the thing being pointed at.
-pub fn height(view: &CardView) -> f32 {
-    let lines = if !view.has_key || view.error.is_some() {
-        2
-    } else {
-        // About 36 characters to a line at the card's size.
-        let words = view.finals.chars().count() + view.interim.chars().count() + 1;
-        words.min(KEEP_CHARS + 1).div_ceil(34).clamp(1, 5)
-    };
-    // Two lines, always: what releasing does, then what a click does. One
-    // sentence of both fitted a Mac's short key names and wrapped at a random
-    // word with "Alt+Shift+Space", leaving "to send" alone on a line.
-    let foot = 2;
-    83. + 21. * lines as f32 + 24. * foot as f32
+/// Where the two pieces go on `screen`, in the overlay's coordinates
+/// (the overlay covers the screen exactly).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    /// The horizontal centre both are hung from.
+    pub centre_x: f32,
+    /// The pill's bottom edge.
+    pub pill_bottom: f32,
+    /// The subtitle's bottom edge; it grows upwards from here.
+    pub sub_bottom: f32,
+    /// The subtitle's widest, border included.
+    pub sub_max_w: f32,
 }
 
-/// Where the card's top-left goes: below and right of the pointer if that
-/// fits, else the other corners around it, else beside the selection's
-/// centre, each pulled onto the screen. The
-/// first that leaves the selection's centre uncovered wins; if every one
-/// covers it, the one whose nearest edge is farthest from the centre.
-pub fn place(pointer: (f32, f32), card: (f32, f32), selection: Rect, screen: Rect) -> (f32, f32) {
-    let (px_, py_) = pointer;
-    let (w, h) = card;
-    let centre = (selection.x + selection.w / 2., selection.y + selection.h / 2.);
-    let clamp = |x: f32, y: f32| {
-        let x = x.min(screen.x + screen.w - w - MARGIN).max(screen.x + MARGIN);
-        let y = y.min(screen.y + screen.h - h - MARGIN).max(screen.y + MARGIN);
-        (x, y)
-    };
-    let candidates = [
-        clamp(px_ + OFFSET, py_ + OFFSET),
-        clamp(px_ - OFFSET - w, py_ + OFFSET),
-        clamp(px_ + OFFSET, py_ - OFFSET - h),
-        clamp(px_ - OFFSET - w, py_ - OFFSET - h),
-        // Pinned in a corner of the screen, every corner can still cover a
-        // centre that is near the pointer: then step aside of the centre
-        // itself, keeping the pointer's other coordinate.
-        clamp(centre.0 - OFFSET - w, py_ + OFFSET),
-        clamp(centre.0 + OFFSET, py_ + OFFSET),
-        clamp(px_ + OFFSET, centre.1 - OFFSET - h),
-        clamp(px_ + OFFSET, centre.1 + OFFSET),
-    ];
-    let covers = |(x, y): (f32, f32)| Rect { x, y, w, h }.contains(centre.0, centre.1);
-    if let Some(c) = candidates.iter().copied().find(|c| !covers(*c)) {
-        return c;
+pub fn layout(screen: Rect) -> Layout {
+    let pill_bottom = screen.y + screen.h - PILL_FROM_BOTTOM;
+    Layout {
+        centre_x: screen.x + screen.w / 2.,
+        pill_bottom,
+        sub_bottom: pill_bottom - SUB_ABOVE_PILL,
+        sub_max_w: SUB_MAX_W.min(screen.w - 2. * SIDE).max(0.),
     }
-    // Every corner covers it (a tiny selection under a huge card, say): the
-    // one that leaves the centre nearest an edge, so most of it shows.
-    let room = |(x, y): (f32, f32)| {
-        let d = [centre.0 - x, x + w - centre.0, centre.1 - y, y + h - centre.1];
-        -d.into_iter().fold(f32::INFINITY, f32::min)
+}
+
+/// How many words to drop from the front so what is left fits: the fewest
+/// for which `fits` holds of the remainder (with a leading ellipsis once any
+/// are dropped). The newest word always stays, even alone and too long.
+pub fn newest_that_fit(words: &[&str], fits: impl Fn(&str) -> bool) -> usize {
+    let text = |from: usize| {
+        let rest = words[from..].join(" ");
+        if from == 0 { rest } else { format!("\u{2026}{rest}") }
     };
-    candidates.into_iter().max_by(|a, b| room(*a).total_cmp(&room(*b))).unwrap_or(candidates[0])
-}
-
-/// The end of what was said, so a long sentence shows its newest words.
-fn tail(finals: &str, interim: &str) -> (String, String) {
-    let total = finals.chars().count() + interim.chars().count();
-    if total <= KEEP_CHARS {
-        return (finals.to_string(), interim.to_string());
+    if words.len() <= 1 || fits(&text(0)) {
+        return 0;
     }
-    let drop = total - KEEP_CHARS;
-    let n = finals.chars().count();
-    if drop >= n {
-        let i: String = interim.chars().skip(drop - n).collect();
-        return (String::new(), format!("\u{2026}{}", i.trim_start()));
+    // Fewer words never take more lines, so the answer is a boundary.
+    let (mut lo, mut hi) = (1, words.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if fits(&text(mid)) { hi = mid } else { lo = mid + 1 }
     }
-    let f: String = finals.chars().skip(drop).collect();
-    (format!("\u{2026}{}", f.trim_start()), interim.to_string())
+    lo
 }
 
-fn keycap(text: &str) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(5.))
-        .bg(rgb(0xf0ece5))
-        .font_family(theme::MONO)
-        .text_size(px(11.5))
-        .text_color(theme::calm().text2)
-        .child(SharedString::from(text.to_string()))
+/// The soft shadow the composer floats on, as the design spells it.
+fn soft_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow { color: rgba(0x29251e1a).into(), offset: point(px(0.), px(4.)), blur_radius: px(14.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: rgba(0x29251e0f).into(), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
+    ]
 }
 
-/// The card itself, `view` at the top-left `at`.
-pub fn render(view: &CardView, at: (f32, f32)) -> AnyElement {
+fn medium() -> Font {
+    Font { weight: FontWeight::MEDIUM, ..gpui::font(theme::SANS) }
+}
+
+fn run(len: usize, color: gpui::Rgba) -> TextRun {
+    TextRun { len, font: medium(), color: color.into(), background_color: None, underline: None, strikethrough: None }
+}
+
+/// The words as they will be drawn: settled, then the tail, the oldest
+/// dropped until two lines at `width` hold them. Returns the text and where
+/// the quieter tail starts.
+fn fitted(finals: &str, interim: &str, width: f32, window: &Window) -> (String, usize) {
+    let words: Vec<&str> = finals.split_whitespace().chain(interim.split_whitespace()).collect();
+    let settled = finals.split_whitespace().count();
+    let fits = |s: &str| {
+        let runs = [run(s.len(), theme::calm().text)];
+        match window.text_system().shape_text(SharedString::from(s.to_string()), px(SUB_SIZE), &runs, Some(px(width)), None) {
+            Ok(lines) => lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>() <= SUB_LINES,
+            Err(_) => s.chars().count() <= 80,
+        }
+    };
+    let drop = newest_that_fit(&words, fits);
+    let mut text = if drop > 0 { "\u{2026}".to_string() } else { String::new() };
+    let mut split = None;
+    for (i, w) in words.iter().enumerate().skip(drop) {
+        if i > drop {
+            text.push(' ');
+        }
+        if i == settled {
+            split = Some(text.len());
+        }
+        text.push_str(w);
+    }
+    let split = split.unwrap_or(text.len());
+    (text, split)
+}
+
+/// The subtitle, or None while there is nothing to say yet.
+fn subtitle(view: &CardView, width: f32, window: &Window) -> Option<AnyElement> {
     let t = theme::calm();
-    let listening = view.has_key && view.error.is_none();
-    let dot = div()
-        .size(px(14.))
-        .rounded_full()
-        .bg(rgba(if listening { 0xe5484d33 } else { 0x77736b26 }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(px(8.)).rounded_full().bg(if listening { rgb(0xe5484d) } else { t.text3 }));
-    let mut bars = div().flex().items_center().gap(px(3.)).h(px(18.));
-    for l in view.levels {
-        // Loud speech fills the bar; a pause still shows as a dot.
-        let h = 3. + 13. * l.clamp(0., 1.).powf(1.4);
-        bars = bars.child(div().w(px(3.)).h(px(h.round())).rounded(px(2.)).bg(rgb(CLAY)));
-    }
-    let what: AnyElement = if listening {
-        bars.into_any_element()
-    } else {
-        div().text_size(px(12.)).text_color(t.text3).child("Picture only").into_any_element()
+    let note = |text: String, color: gpui::Rgba| {
+        div().text_size(px(15.)).line_height(px(21.)).font_weight(FontWeight::MEDIUM).text_color(color).child(SharedString::from(text))
     };
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .child(dot)
-        .child(div().flex_1().min_w_0().child(what))
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .text_size(px(12.))
-                .text_color(t.text3)
-                .child(SharedString::from(format!("{}:{:02}", view.secs / 60, view.secs % 60))),
-        );
-    let words: AnyElement = if let Some(e) = &view.error {
-        div().text_size(px(13.)).line_height(px(19.)).text_color(t.del).child(SharedString::from(e.clone())).into_any_element()
+    let inner: AnyElement = if let Some(e) = &view.error {
+        note(e.clone(), t.del).into_any_element()
     } else if !view.has_key {
-        div()
-            .text_size(px(13.))
-            .line_height(px(19.))
-            .text_color(t.text2)
-            .child("Talking needs a voice key in Settings. Letting go still sends the picture.")
-            .into_any_element()
+        note("Picture only. Talking needs a voice key in Settings.".into(), t.text3).into_any_element()
     } else if view.finals.trim().is_empty() && view.interim.trim().is_empty() {
-        div().text_size(px(15.)).line_height(px(21.)).text_color(rgb(INTERIM)).child("Say what you want\u{2026}").into_any_element()
+        return None;
     } else {
-        let (f, i) = tail(view.finals.trim(), view.interim.trim());
-        let gap = if !f.is_empty() && !i.is_empty() { " " } else { "" };
-        // One flowing paragraph: the settled words, then the tail, quieter.
-        let text = format!("{f}{gap}{i}");
-        let split = f.len() + gap.len();
-        let runs = vec![
-            gpui::TextRun { len: split, font: gpui::font(theme::SANS), color: t.text.into(), background_color: None, underline: None, strikethrough: None },
-            gpui::TextRun { len: text.len() - split, font: gpui::font(theme::SANS), color: rgb(INTERIM).into(), background_color: None, underline: None, strikethrough: None },
-        ];
-        let runs: Vec<_> = runs.into_iter().filter(|r| r.len > 0).collect();
+        let (text, split) = fitted(view.finals.trim(), view.interim.trim(), width - 2. * SUB_PAD_X - 2., window);
+        let runs: Vec<_> = [run(split, t.text), run(text.len() - split, rgb(INTERIM))].into_iter().filter(|r| r.len > 0).collect();
         div()
-            .text_size(px(15.))
-            .line_height(px(21.))
+            .text_size(px(SUB_SIZE))
+            .line_height(px(SUB_LINE))
             .child(gpui::StyledText::new(SharedString::from(text)).with_runs(runs))
             .into_any_element()
     };
-    let to = div()
-        .text_size(px(12.))
-        .text_color(t.text3)
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .child(SharedString::from(view.to.clone()));
-    let release = div()
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .whitespace_nowrap()
-        .child("Release")
-        .child(keycap(&view.key))
-        .child("to send");
-    let click = if view.locked { "Captured: move freely, the selection stays" } else { "Click to keep this selection" };
-    let foot = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .text_size(px(12.))
-        .text_color(t.text3)
-        .child(release)
-        .child(div().whitespace_nowrap().child(click));
-    div()
-        .absolute()
-        .left(px(at.0))
-        .top(px(at.1))
-        .w(px(WIDTH))
-        .px(px(14.))
-        .pt(px(12.))
-        .pb(px(12.))
-        .rounded(px(14.))
-        .bg(rgb(0xfdfbf7))
+    let boxed = div()
+        .max_w(px(width))
+        .px(px(SUB_PAD_X))
+        .py(px(7.))
+        .rounded(px(12.))
+        .bg(t.box_bg)
         .border_1()
-        .border_color(rgba(0x1f1e1c14))
-        .shadow(vec![
-            BoxShadow { color: rgba(0x0000002e).into(), offset: point(px(0.), px(10.)), blur_radius: px(30.), spread_radius: px(0.), inset: false },
-            BoxShadow { color: rgba(0x0000001f).into(), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
-        ])
-        .flex()
-        .flex_col()
-        .gap(px(9.))
+        .border_color(t.line)
+        .shadow(soft_shadow())
+        .text_center()
         .font_family(theme::SANS)
-        .child(head)
-        .child(words)
-        .child(div().flex().flex_col().gap(px(4.)).child(to).child(foot))
-        .font_weight(FontWeight::NORMAL)
+        .child(inner);
+    // Fades in once, when the first words arrive; after that only the text
+    // changes, so nothing moves per word.
+    Some(motion::appear("capture-subtitle", boxed, 0., motion::QUICK).into_any_element())
+}
+
+fn pill(view: &CardView) -> gpui::Div {
+    let t = theme::calm();
+    let listening = view.has_key && view.error.is_none();
+    let ink = if listening { t.del } else { t.text3 };
+    let ring = if listening { rgba(0xb3452f24) } else { rgba(0x77736b1f) };
+    // A click holds the selection: the dot becomes a check, the one quiet
+    // change that says "kept" without another word in the pill.
+    let mark = if view.locked {
+        svg().path(icon("check")).size(px(11.)).text_color(ink).into_any_element()
+    } else {
+        div().size(px(8.)).rounded_full().bg(ink).into_any_element()
+    };
+    let dot = div().flex_none().size(px(16.)).rounded_full().bg(ring).flex().items_center().justify_center().child(mark);
+    let mut row = div().flex().items_center().gap(px(12.)).child(dot);
+    if listening {
+        let mut bars = div().flex_none().flex().items_center().gap(px(2.)).h(px(16.));
+        for l in view.levels {
+            // Loud speech fills the bar; a pause still shows as a dot.
+            let h = 3. + 10. * l.clamp(0., 1.).powf(1.4);
+            bars = bars.child(div().w(px(3.)).h(px(h.round())).rounded(px(2.)).bg(rgb(CLAY)));
+        }
+        row = row.child(bars);
+    }
+    row.child(
+        div()
+            .flex_none()
+            .font_family(theme::MONO)
+            .text_size(px(12.))
+            .text_color(t.text3)
+            .child(SharedString::from(format!("{}:{:02}", view.secs / 60, view.secs % 60))),
+    )
+    .child(div().flex_none().w(px(1.)).h(px(16.)).bg(t.line))
+    .child(
+        div()
+            .max_w(px(TO_MAX_W))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.text2)
+            .child(SharedString::from(view.to.clone())),
+    )
+    .h(px(36.))
+    .px(px(16.))
+    .rounded_full()
+    .bg(t.canvas)
+    .border_1()
+    .border_color(t.line)
+    .shadow(soft_shadow())
+    .font_family(theme::SANS)
+}
+
+/// Both pieces over `screen`, each in a full-width band so it centres.
+pub fn render(view: &CardView, screen: Rect, window: &Window) -> AnyElement {
+    let at = layout(screen);
+    let band = |bottom: f32| {
+        div().absolute().left(px(screen.x)).w(px(screen.w)).bottom(px(screen.y + screen.h - bottom)).flex().justify_center()
+    };
+    let mut root = div().absolute().size_full();
+    if let Some(sub) = subtitle(view, at.sub_max_w, window) {
+        root = root.child(band(at.sub_bottom).child(sub));
+    }
+    // Rises a little and fades in as the hold starts.
+    root.child(band(at.pill_bottom).child(motion::appear("capture-pill", pill(view), motion::travel::SLIDE, motion::SETTLE)))
         .into_any_element()
 }
 
@@ -249,57 +260,58 @@ pub fn render(view: &CardView, at: (f32, f32)) -> AnyElement {
 mod tests {
     use super::*;
 
-    const SCREEN: Rect = Rect { x: 0., y: 0., w: 1280., h: 800. };
-    const CARD: (f32, f32) = (300., 150.);
-
-    fn covers(at: (f32, f32), sel: Rect) -> bool {
-        Rect { x: at.0, y: at.1, w: CARD.0, h: CARD.1 }.contains(sel.x + sel.w / 2., sel.y + sel.h / 2.)
-    }
-
-    fn on_screen(at: (f32, f32)) -> bool {
-        at.0 >= 0. && at.1 >= 0. && at.0 + CARD.0 <= SCREEN.w && at.1 + CARD.1 <= SCREEN.h
-    }
-
     #[test]
-    fn the_card_sits_below_right_of_the_pointer_when_it_can() {
-        let sel = Rect { x: 0., y: 0., w: 400., h: 300. };
-        assert_eq!(place((500., 300.), CARD, sel, SCREEN), (522., 322.));
+    fn the_pill_and_subtitle_hang_from_the_bottom_centre() {
+        let l = layout(Rect { x: 0., y: 0., w: 1280., h: 820. });
+        assert_eq!(l, Layout { centre_x: 640., pill_bottom: 784., sub_bottom: 728., sub_max_w: 560. });
+        // A narrow display: the subtitle keeps room either side rather than
+        // touching the edges.
+        let l = layout(Rect { x: 0., y: 0., w: 400., h: 600. });
+        assert_eq!(l, Layout { centre_x: 200., pill_bottom: 564., sub_bottom: 508., sub_max_w: 352. });
     }
 
-    #[test]
-    fn the_card_never_covers_the_middle_of_the_selection() {
-        // The pointer right at the middle of a window: below-right is clear.
-        let sel = Rect { x: 100., y: 100., w: 600., h: 400. };
-        let at = place((400., 300.), CARD, sel, SCREEN);
-        assert!(!covers(at, sel) && on_screen(at));
-        // Just above and left of the centre: below-right would cover it.
-        let at = place((390., 290.), CARD, sel, SCREEN);
-        assert!(!covers(at, sel), "{at:?}");
-        assert!(on_screen(at));
-    }
-
-    #[test]
-    fn the_card_stays_on_screen_at_every_edge() {
-        let sel = Rect { x: 900., y: 600., w: 380., h: 200. };
-        for p in [(1275., 795.), (2., 2.), (1275., 2.), (2., 795.), (640., 400.)] {
-            let at = place(p, CARD, sel, SCREEN);
-            assert!(on_screen(at), "{p:?} -> {at:?}");
-            assert!(!covers(at, sel), "{p:?} -> {at:?}");
+    /// Stands in for two lines at the subtitle's size: about 50 characters
+    /// to a line, breaking between words.
+    fn two_lines(s: &str) -> bool {
+        let mut lines = 1;
+        let mut col = 0;
+        for w in s.split(' ') {
+            let n = w.chars().count();
+            if col > 0 && col + 1 + n > 50 {
+                lines += 1;
+                col = n;
+            } else {
+                col += if col > 0 { 1 + n } else { n };
+            }
         }
+        lines <= 2
     }
 
     #[test]
-    fn the_whole_screen_selected_still_leaves_its_middle_clear() {
-        let at = place((640., 400.), CARD, SCREEN, SCREEN);
-        assert!(!covers(at, SCREEN));
+    fn a_short_sentence_is_shown_whole() {
+        let words: Vec<&str> = "why does this panic".split(' ').collect();
+        assert_eq!(newest_that_fit(&words, two_lines), 0);
     }
 
     #[test]
-    fn a_long_sentence_shows_its_end() {
-        let finals = "word ".repeat(60);
-        let (f, i) = tail(finals.trim(), "and now this");
-        assert!(f.starts_with('\u{2026}'));
-        assert_eq!(i, "and now this");
-        assert!(f.chars().count() + i.chars().count() <= KEEP_CHARS + 1);
+    fn a_long_sentence_drops_its_oldest_words_and_keeps_the_newest() {
+        let said = "so the gate opens the funnel first and then it listens but when the tailnet is not up yet the dial is refused and the whole thing panics instead of retrying which is what I want it to do here";
+        let words: Vec<&str> = said.split(' ').collect();
+        let drop = newest_that_fit(&words, two_lines);
+        assert!(drop > 0);
+        let shown = format!("\u{2026}{}", words[drop..].join(" "));
+        assert!(two_lines(&shown), "{shown}");
+        assert!(shown.ends_with("want it to do here"));
+        // One word more would not have fitted: nothing is dropped needlessly.
+        assert!(!two_lines(&format!("\u{2026}{}", words[drop - 1..].join(" "))));
+    }
+
+    #[test]
+    fn one_word_too_long_to_fit_still_shows() {
+        // A measure no amount of dropping can satisfy: the newest stays.
+        let short = |s: &str| s.chars().count() <= 100;
+        let long = "x".repeat(200);
+        assert_eq!(newest_that_fit(&[long.as_str()], short), 0);
+        assert_eq!(newest_that_fit(&["a", "b", long.as_str()], short), 2);
     }
 }

@@ -12,7 +12,8 @@
 //   --words "..."     what was said; the last word stays unsettled
 //   --secs N          the timer
 //   --no-key          no voice key saved: the picture goes alone
-//   --to "..."        the card's destination line
+//   --to "..."        the pill's destination line
+//   --error "..."     listening failed with this sentence
 //   --notice sent|access|long|wrap   the note shown after, in its own window
 //                  over the overlay, as the app shows it (it stays a minute)
 //   --drive SCRIPT    click, scroll and drag through the window (src/drive.rs)
@@ -41,6 +42,7 @@ fn main() {
     let words = value("--words").unwrap_or_default();
     let secs: u64 = value("--secs").and_then(|v| v.parse().ok()).unwrap_or(4);
     let no_key = flag("--no-key");
+    let error = value("--error");
     let to = value("--to").unwrap_or_else(|| "To Share gate drops the first dial".into());
     let note = value("--notice");
     let script = value("--drive");
@@ -64,7 +66,7 @@ fn main() {
         interim,
         levels,
         secs,
-        error: None,
+        error,
         locked: false,
     };
 
