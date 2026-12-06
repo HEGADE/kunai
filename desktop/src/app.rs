@@ -17,6 +17,9 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --session ID      open this live session at start
   --sidebar closed  start with the sidebar closed
   --fixture         show the reference screen without a server
+  --self-update     check this app's channel for a newer build of the app,
+                    install it if there is one, and exit
+  --version         print the app's version and channel, and exit
   --server-check    say what the app would do about kunai's server on this
                     computer (take over an earlier install, start its own),
                     and exit; changes nothing
@@ -79,6 +82,11 @@ fn parse_args() -> Options {
                     Some(p) => print!("{}", crate::local::system::report(&p)),
                     None => eprintln!("kunai: no home folder"),
                 }
+                std::process::exit(0)
+            }
+            "--self-update" => std::process::exit(crate::update::cli()),
+            "--version" => {
+                println!("kunai desktop {} ({})", crate::update::VERSION, crate::update::CHANNEL);
                 std::process::exit(0)
             }
             "--cwd" => opts.cwd = Some(value("--cwd")),
@@ -216,6 +224,11 @@ pub fn run() {
         let preview = std::env::var_os("KUNAI_DESKTOP_SERVER_SHEET").is_some();
         if preview || (!opts_fixture && server_is_default) {
             crate::ui::serversetup::check_on_launch(cx);
+        }
+        // The app's own updates (src/update/): not over the fixture, which
+        // is a picture of the app rather than the app.
+        if !opts_fixture {
+            crate::update::start(cx);
         }
         if let Some(script) = DRIVE.get() {
             crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);

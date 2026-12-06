@@ -26,6 +26,9 @@ pub struct Config {
     /// app. Empty means this computer's own. A --server flag or KUNAI_SERVER
     /// overrides it for one run.
     pub server: String,
+    /// Whether the app downloads and installs its own updates (src/update/).
+    /// Check now in Settings still works with it off.
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -37,6 +40,7 @@ impl Default for Config {
             voice_key_end: String::new(),
             capture_shortcut: default_capture_shortcut().to_string(),
             server: String::new(),
+            auto_update: true,
         }
     }
 }
@@ -92,6 +96,7 @@ mod tests {
     fn a_missing_field_takes_its_default() {
         let c: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(c.quick_shortcut, default_shortcut());
+        assert!(c.auto_update, "updates are on unless turned off");
         let c: Config = serde_json::from_str(r#"{"quick_shortcut":"alt+space"}"#).unwrap();
         assert_eq!(c.quick_shortcut, "alt+space");
     }
