@@ -29,7 +29,9 @@ impl Target {
     /// This running copy, or why it must not replace itself.
     pub fn current() -> std::result::Result<Target, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        // Not on Windows, where it would turn the path into a \\?\ one that
+        // the relaunch cannot start.
+        let exe = if cfg!(windows) { exe } else { std::fs::canonicalize(&exe).unwrap_or(exe) };
         let os = std::env::consts::OS;
         let facts = Facts {
             exe: &exe,
