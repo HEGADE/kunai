@@ -796,47 +796,33 @@ impl Shell {
         self.stats_on(machine).clis.first().cloned().unwrap_or_default()
     }
 
-    /// The first Claude account, as opposed to a provider: where a Claude
-    /// model picked from a provider session's menu moves it.
-    fn claude_account(&self, machine: &str) -> String {
-        let stats = self.stats_on(machine);
-        stats.clis.iter().find(|c| !stats.provider_models.contains_key(*c)).cloned().unwrap_or_default()
-    }
-
-    /// The model menu, one group per provider the machine has configured, the
-    /// session's own (`on`) first. Claude lists its families; a provider lists
-    /// the models it serves, asked once per provider.
+    /// The model menu: the models of the account the session (or the
+    /// new-session box) is on, and nobody else's. A Claude account lists the
+    /// Claude families; a provider lists the models it serves, asked once.
+    /// Moving to another account or provider is the account menu's job, so
+    /// the model menu never lists a model that would move the session.
     fn model_groups(&mut self, on: &str, machine: &str, cx: &mut Context<Self>) -> Vec<ModelGroup> {
-        let stats = self.stats_on(machine).clone();
-        let on_provider = stats.provider_models.contains_key(on);
-        let mut groups = vec![ModelGroup {
-            brand: Brand::Claude,
-            title: "Claude".into(),
-            account: self.claude_account(machine),
-            models: self.model_choices(),
-            current: !on_provider,
-        }];
-        // In the server's own order (accounts then providers), then any the
-        // list leaves out, so the menu does not reshuffle between polls.
-        let mut providers: Vec<String> = stats.clis.iter().filter(|c| stats.provider_models.contains_key(*c)).cloned().collect();
-        let mut rest: Vec<String> = stats.provider_models.keys().filter(|k| !providers.contains(k)).cloned().collect();
-        rest.sort();
-        providers.extend(rest);
-        for p in providers {
-            let current = stats.provider_models.get(&p).cloned().unwrap_or_default();
-            let served = self.provider_served.get(&p).cloned();
-            if served.is_none() {
-                self.fetch_provider_models(&p, cx);
-            }
-            let models = net::provider_model_choices(&current, &served.unwrap_or_default()).into_iter().map(|m| (m.clone(), m)).collect();
-            groups.push(ModelGroup { brand: self.brand_on(machine, &p), title: p.clone(), account: p.clone(), models, current: p == on });
+        let Some(current) = self.stats_on(machine).provider_models.get(on).cloned() else {
+            return vec![ModelGroup {
+                brand: Brand::Claude,
+                title: "Claude".into(),
+                account: on.to_string(),
+                models: self.model_choices(),
+                current: true,
+            }];
+        };
+        let served = self.provider_served.get(on).cloned();
+        if served.is_none() {
+            self.fetch_provider_models(on, cx);
         }
-        groups.sort_by_key(|g| !g.current);
-        groups
+        let models = net::provider_model_choices(&current, &served.unwrap_or_default()).into_iter().map(|m| (m.clone(), m)).collect();
+        vec![ModelGroup { brand: self.brand_on(machine, on), title: on.to_string(), account: on.to_string(), models, current: true }]
     }
 
     /// A model from another provider's group: move the session there and run
-    /// that model, in ONE request. As a move followed by a model change, the
+    /// that model, in ONE request. The model menu no longer offers other
+    /// accounts' models (moving is the account menu's job), so nothing emits
+    /// this today; it stays for a menu that groups several again. As a move followed by a model change, the
     /// second step raced the first respawn: a set_model sent on the old socket
     /// was answered by the new process's hello, which named the default tier,
     /// so the button read Opus over a session running Haiku.
