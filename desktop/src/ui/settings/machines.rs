@@ -152,15 +152,16 @@ impl SettingsView {
 
     /// "Add a machine": install kunai on another computer over SSH. The sheet
     /// floats over the app; once it has added the machine, the list here is
-    /// read again, and "Add a Claude account" lands on that machine's
-    /// Accounts section.
+    /// read again.
     fn open_add_machine(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let (a, b) = (cx.weak_entity(), cx.weak_entity());
         let hooks = crate::ui::addmachine::Hooks {
             added: std::rc::Rc::new(move |_, cx| {
                 let _ = a.update(cx, |this, cx| this.load_machines(false, cx));
             }),
-            add_account: std::rc::Rc::new(move |m, cx| {
+            // From Settings there is no new-session screen to aim, so the
+            // sheet closes on that machine, picked.
+            start_session: std::rc::Rc::new(move |m, _, cx| {
                 let id = m.id.clone();
                 let _ = b.update(cx, |this, cx| this.open_accounts_for(&id, cx));
             }),

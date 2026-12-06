@@ -48,7 +48,7 @@ impl Shell {
 
     /// A new session in this folder, on this machine: the new-session screen,
     /// aimed there, ready to type into.
-    fn new_session_in(&mut self, machine: String, path: Option<String>, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn new_session_in(&mut self, machine: String, path: Option<String>, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.set_target(machine, cx);
         if let Some(p) = path {
             self.home.project = Some(p);

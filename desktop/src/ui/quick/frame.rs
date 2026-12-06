@@ -1,10 +1,11 @@
-// The panel's frame: the glass card everything sits on, its footer, and
-// moving it about.
+// The panel's frame: the frosted card everything sits on, its footer, its
+// height, and moving it about.
 //
-// The panel is a fixed size, filled by its sections rather than sized to
-// them: a panel that hugged one session was a thin strip, and one stretched
-// around it was an empty box. The footer names, at its far end, what Enter
-// and its companions will do to the selected row or the opened session.
+// The card is sized to what it holds (sizing.rs), and when it has a window
+// of its own it sizes that window to match, keeping the top edge where it is
+// (frameless::resize). The footer is one line of keys: what Enter and its
+// companions do to the selected row, or, in a session, the way back and the
+// way into kunai.
 //
 // It moves by its header and by any part of it that is not a control: a
 // press there arms a drag, and the first movement with the button still down
@@ -12,6 +13,7 @@
 // window's top bar does. Controls (rows, buttons, the text fields) stop their
 // press from reaching the card, so a click on them is still a click.
 
+use super::sizing::LIST_CHROME;
 use super::*;
 use gpui::MouseMoveEvent;
 
@@ -66,59 +68,63 @@ impl QuickPanel {
         }
     }
 
-    /// What the keys will do to the selected row. The first is what Enter
-    /// does. An opened session names its own actions under its reply field.
+    /// What the keys will do to the selected row, the first being what
+    /// Enter does. Kept truthful: a past session is resumed in kunai, so
+    /// Enter says so rather than "Open".
     fn footer_actions(&self) -> Vec<(String, String)> {
         let enter = "\u{21b5}".to_string();
         let in_app = format!("{}\u{21b5}", primary());
-        match &self.mode {
-            Mode::Detail(_) => Vec::new(),
-            Mode::List => match self.items().get(self.sel) {
-                Some(Item::Session(_)) => vec![("Open".into(), enter), ("Open in kunai".into(), in_app)],
-                Some(Item::Recent(_)) => vec![("Resume in kunai".into(), enter)],
-                Some(Item::Action(a)) => vec![(action_label(*a).into(), enter)],
-                None => Vec::new(),
-            },
+        match self.items().get(self.sel) {
+            Some(Item::Session(_)) => vec![(enter, "Open".into()), (in_app, "Open in kunai".into())],
+            Some(Item::Recent(_)) => vec![(enter, "Resume in kunai".into())],
+            Some(Item::Action(a)) => vec![(enter, action_label(*a).into())],
+            None => Vec::new(),
         }
     }
 
-    /// The list's footer: a hairline over a lighter band, the keys at the far
-    /// end. An opened session has none.
-    fn render_footer(&self) -> Option<AnyElement> {
-        if self.mode != Mode::List {
-            return None;
-        }
-        let actions = self.footer_actions().into_iter().enumerate().map(|(i, (label, keys))| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .child(
-                    div()
-                        .when(i == 0, |d| d.font_weight(FontWeight::MEDIUM).text_color(glass::ink()))
-                        .child(label),
-                )
-                .child(glass::kbd(&keys))
-        });
-        div()
-            .flex_none()
-            .h(px(FOOTER_H))
+    /// The list's footer: a hairline, then the keys for the selected row on
+    /// the left and Escape on the right.
+    fn render_list_footer(&self) -> AnyElement {
+        let esc = if self.query_text.is_empty() { "Close" } else { "Clear" };
+        footer_line()
             .border_t_1()
             .border_color(glass::hairline())
-            .bg(glass::band())
-            // The card clips square, so the band rounds its own corners.
-            .rounded_b(px(RADIUS - 0.5))
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(16.))
-            .text_size(px(13.))
-            .text_color(glass::soft())
-            .children(actions)
+            .children(self.footer_actions().into_iter().map(|(keys, label)| glass::hint(&keys, label)))
+            .child(div().flex_1())
+            .child(glass::hint("esc", esc))
             .into_any_element()
-            .into()
     }
+
+    /// The panel's height for what it shows, and what it shows.
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, f32) {
+        match self.mode.clone() {
+            Mode::List => {
+                let items = self.items();
+                let h = LIST_CHROME + self.list_h(&items);
+                let el = div()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_list_view(cx))
+                    .child(self.render_list_footer())
+                    .into_any_element();
+                (el, h)
+            }
+            Mode::Detail(id) => self.render_detail(&id, window, cx),
+        }
+    }
+}
+
+/// The footer's one 40px line, its text on the panel's left edge.
+pub(super) fn footer_line() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(px(FOOTER_H))
+        .px(px(EDGE))
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .text_size(px(12.))
+        .text_color(glass::t3())
 }
 
 impl Render for QuickPanel {
@@ -129,18 +135,20 @@ impl Render for QuickPanel {
         if window.focused(cx).is_none() {
             self.focus_field(window, cx);
         }
-        let content = match self.mode.clone() {
-            Mode::List => self.render_list_view(cx),
-            Mode::Detail(id) => self.render_detail(&id, cx),
-        };
+        let (content, panel_h) = self.render_content(window, cx);
+        // A window of its own follows the card's height, top edge fixed.
+        let win_h = panel_h + 2. * PAD;
+        if self.owns_window && self.sized_to != Some(win_h) {
+            self.sized_to = Some(win_h);
+            frameless::resize(window, WINDOW_W, win_h, cx);
+        }
         // Changing mode slides the new content in a few pixels as it fades.
         let p = motion::progress(self.mode_changed, motion::SETTLE, motion::ease_out, cx);
         if p.is_some() {
             window.request_animation_frame();
         }
         let content = div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .flex()
             .flex_col()
             .when_some(p, |d, p| d.relative().top(px(motion::travel::RISE * (1. - p))).opacity(p))
@@ -154,7 +162,6 @@ impl Render for QuickPanel {
             .flex()
             .flex_col()
             .child(content)
-            .children(self.render_footer())
             .with_animation(ElementId::NamedInteger("quick-in".into(), self.shown), motion::arrive(motion::SETTLE), |d, p| {
                 d.opacity(p).relative().top(px(-motion::travel::DROP * (1. - p)))
             });
@@ -207,25 +214,20 @@ impl Render for QuickPanel {
                 }
             }))
             .relative()
-            .size_full()
+            .w(px(PANEL_W))
+            .h(px(panel_h))
             .bg(glass::card(self.glass))
             .rounded(px(RADIUS))
             .border(px(0.5))
             .border_color(glass::rim())
             // Where the window has room around the card (not a Mac, whose
             // window is the card and whose shadow is the system's), the card
-            // casts its own: a tight one that seats it and a deep soft one
-            // that lifts it off whatever is behind.
-            .when(PAD > 0., |d| {
-                d.shadow(vec![
-                    BoxShadow { color: hsla(30. / 360., 0.6, 0.10, 0.10), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false },
-                    BoxShadow { color: hsla(30. / 360., 0.6, 0.08, 0.30), offset: point(px(0.), px(16.)), blur_radius: px(36.), spread_radius: px(-10.), inset: false },
-                ])
-            })
+            // casts its one shadow.
+            .when(PAD > 0., |d| d.shadow(glass::card_shadow()))
             .overflow_hidden()
             .font_family(theme::SANS)
             .text_color(glass::ink())
-            // The white pixel inside the rim, under everything on the glass.
+            // The soft highlight inside the edge, under everything on the glass.
             .child(
                 div()
                     .absolute()
@@ -234,7 +236,7 @@ impl Render for QuickPanel {
                     .right_0()
                     .bottom_0()
                     .rounded(px(RADIUS - 0.5))
-                    .border_1()
+                    .border(px(0.5))
                     .border_color(glass::highlight()),
             )
             .child(inner);

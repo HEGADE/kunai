@@ -1,5 +1,6 @@
-// Settings > App > Voice: the Deepgram key the mic in the box uses, and the
-// keys held to talk.
+// Settings > Voice, its Talk and Speech to text groups: the keys held to
+// talk, and the Deepgram key the mic in the box uses (voicetab.rs lays the
+// tab out).
 //
 // The key is pasted once and checked against Deepgram before it is kept (a
 // key Deepgram refuses is refused here, while it is still on screen). It is
@@ -11,7 +12,8 @@ use super::rows;
 use super::SettingsView;
 use crate::ui::shell::input::{InputEvent, TextInput};
 use crate::voice::{self, VoiceError, key};
-use gpui::{AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Window, div, prelude::*};
+use super::keyrec::{self, Pressed};
+use gpui::{AnyElement, Context, Entity, FocusHandle, KeyDownEvent, ModifiersChangedEvent, Window, div, prelude::*};
 
 #[derive(Default)]
 pub struct State {
@@ -25,7 +27,11 @@ pub struct State {
     stored: Option<key::Stored>,
     /// Waiting for the hold keys to be pressed.
     recording: bool,
+    /// Why the last hold keys could not be taken (said under Talk).
+    hold_error: Option<String>,
     focus: Option<FocusHandle>,
+    /// A modifier pressed alone while recording.
+    rec: crate::hotkey::spec::Recorder,
 }
 
 /// The saved key's menu (Test, Remove), keyed like a row menu.
@@ -35,7 +41,7 @@ impl SettingsView {
     /// The mic's "Add a voice key in Settings": this tab, with the paste
     /// field open and the keyboard in it.
     pub fn open_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.go(super::Tab::App, cx);
+        self.go(super::Tab::Voice, cx);
         if key::end().is_none() {
             self.start_voice_key(window, cx);
         }
@@ -163,17 +169,47 @@ impl SettingsView {
     }
 
     fn take_hold_key(&mut self, keys: String, cx: &mut Context<Self>) {
+        // A modifier alone is watched for; anything else is answered in the box.
+        if let Err(e) = crate::hotkey::set_voice(&keys) {
+            self.voice.hold_error = Some(format!("{} is not available: {e}", crate::hotkey::display(&keys)));
+            return self.voice_recording(false, cx);
+        }
         let mut config = crate::config::load();
         config.voice_hold_key = keys;
         if let Err(e) = crate::config::save(&config) {
-            self.voice.said = Some((false, format!("Could not save the keys: {e}")));
+            self.voice.hold_error = Some(format!("Could not save the keys: {e}"));
         }
         voice::hold_key_changed();
-        self.voice.recording = false;
+        self.voice_recording(false, cx);
+    }
+
+    fn voice_recording(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.close_flows(cx);
+            self.voice.hold_error = None;
+        }
+        self.voice.recording = on;
+        self.voice.rec.reset();
+        keyrec::listening(on);
         cx.notify();
     }
 
-    pub(super) fn render_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Talk: the keys held to talk, and how it works (or why it does not).
+    pub(super) fn render_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let group = rows::group().child(self.render_hold_key(window, cx));
+        let note = if let Some(e) = &self.voice.hold_error {
+            rows::bad_note(e.clone())
+        } else if self.voice.recording {
+            rows::note(keyrec::hint(true), None)
+        } else {
+            keyrec::watch_problem(&voice::hold_key())
+                .unwrap_or_else(|| rows::note("Hold it, say it, let go. The words type into the reply box.", None))
+        };
+        rows::section("Talk", None, div().flex().flex_col().child(group).child(note)).into_any_element()
+    }
+
+    /// Speech to text: the Deepgram key, and where the audio goes.
+    pub(super) fn render_speech(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let end = key::end();
         let busy = self.voice.busy;
         let adding = self.voice.input.is_some();
@@ -206,7 +242,7 @@ impl SettingsView {
         let key_row = rows::row(true)
             .relative()
             .child(rows::label("Deepgram key"))
-            .child(rows::col().child(value).children(action))
+            .child(super::voicetab::value_col().child(value).children(action))
             .children(menu);
         let mut group = rows::group().child(key_row);
         if let Some(input) = self.voice.input.clone() {
@@ -218,12 +254,10 @@ impl SettingsView {
                     .child(rows::cancel("voice-cancel", cx.listener(|this, _, _, cx| this.cancel_voice_key(cx)))),
             );
         }
-        group = group.child(self.render_hold_key(window, cx));
 
         let note = match &self.voice.said {
             Some((false, s)) => rows::bad_note(s.clone()),
             Some((true, s)) => rows::note(s.clone(), None),
-            None if self.voice.recording => rows::note("Hold Ctrl, Alt or Cmd and press a key. Escape cancels.", None),
             None => {
                 let place = match self.voice.stored {
                     Some(key::Stored::File) => "in a file only you can read",
@@ -233,13 +267,13 @@ impl SettingsView {
                 };
                 rows::note(
                     format!(
-                        "Hold the mic to talk; the words type into the box. Audio goes to Deepgram only while you hold it, and nothing is recorded. The key stays on this computer, {place}."
+                        "Audio goes to Deepgram only while you hold the key, and nothing is recorded. The key stays on this computer, {place}."
                     ),
                     None,
                 )
             }
         };
-        rows::section("Voice", None, div().flex().flex_col().child(group).child(note)).into_any_element()
+        rows::section("Speech to text", None, div().flex().flex_col().child(group).child(note)).into_any_element()
     }
 
     /// The keys held to talk, recorded by pressing them, like the quick
@@ -260,19 +294,11 @@ impl SettingsView {
         };
         let keycap = rows::keycap(shown, recording);
         let action = if recording {
-            rows::link("voice-key-cancel", "Cancel", cx.listener(|this, _, _, cx| {
-                this.voice.recording = false;
-                cx.notify();
-            }))
+            rows::link("voice-key-cancel", "Cancel", cx.listener(|this, _, _, cx| this.voice_recording(false, cx)))
         } else {
-            rows::link("voice-key-change", "Change", cx.listener(|this, _, _, cx| {
-                this.close_flows(cx);
-                this.voice.recording = true;
-                this.voice.said = None;
-                cx.notify();
-            }))
+            rows::link("voice-key-change", "Change", cx.listener(|this, _, _, cx| this.voice_recording(true, cx)))
         };
-        rows::row(false)
+        rows::row(true)
             .id("voice-key-row")
             .track_focus(&focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -281,14 +307,27 @@ impl SettingsView {
                 }
                 cx.stop_propagation();
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                    this.voice.recording = false;
-                    return cx.notify();
+                    return this.voice_recording(false, cx);
                 }
-                if let Some(s) = super::app::shortcut_from(ev) {
+                match keyrec::from_key(ev) {
+                    Pressed::Wait => {}
+                    Pressed::Take(s) => this.take_hold_key(s, cx),
+                    Pressed::Refuse(why) => {
+                        this.voice.rec.key();
+                        this.voice.hold_error = Some(why);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                if !this.voice.recording {
+                    return;
+                }
+                if let Some(s) = keyrec::from_modifiers(&mut this.voice.rec, ev) {
                     this.take_hold_key(s, cx);
                 }
             }))
             .child(rows::label("Hold to talk"))
-            .child(rows::col().child(keycap).child(action))
+            .child(super::voicetab::value_col().child(keycap).child(action))
     }
 }

@@ -2647,9 +2647,26 @@ workspace and is not part of the Go build or the release workflow yet.
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not
   parse is ignored, never fatal.
 - **Add a machine** (`ui/addmachine/`, `src/remote/`): installs kunai on
-  another computer over SSH with a key or a password (pure-Rust `russh`),
-  host key trusted on first use and kept in the app's own known_hosts, the
-  installer carried inside the app. Credentials are used for the install only.
+  another computer over SSH (pure-Rust `russh`), host key trusted on first
+  use and kept in the app's own known_hosts, the installer carried inside
+  the app. Credentials are used for the install only. One field takes
+  `user@host[:port]` (`model::parse_address`, IPv6 in brackets); "My keys",
+  the default, tries the ssh agent and then `~/.ssh/id_{ed25519,ecdsa,rsa}`
+  like `ssh` does, and only when every one is refused does the sheet ask
+  for a password or a key file, in place. The work is one checklist
+  (`model::rows`, pure and tested). **Claude Code is asked about BEFORE
+  kunai**, though the picture once drew it after: `install.sh` refuses to
+  run without it, so Skip stops the run and says why. Install runs
+  Anthropic's own `curl -fsSL https://claude.ai/install.sh | bash` on that
+  machine (`remote/claude.rs`, macOS and Linux only) and proves it by
+  asking `~/.local/bin/claude --version`, since a non-login SSH shell rarely
+  has `~/.local/bin` on PATH. Once kunai answers, the sheet reads THAT
+  machine's `/api/accounts` and, when none is signed in, runs its account
+  sign-in (`/api/accounts/login/*`) with the link opened in this computer's
+  browser; then it registers the machine with the hub. Hide keeps it
+  working out of sight; it comes back when it needs an answer or is done.
+  `examples/addmachine.rs --state NAME` draws every state with no SSH
+  target; `--live` drives the real sheet (point it at a throwaway sshd).
 - **Worktrees** (`api/worktrees.rs`, `ui/shell/wtstart.rs`, `worktree.rs`):
   the new-session "This checkout" pill is where a worktree is chosen, and
   picking New worktree keeps its panel open for the optional name (the

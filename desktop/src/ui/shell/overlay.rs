@@ -619,8 +619,8 @@ impl Shell {
         self.refresh_machines(cx);
     }
 
-    /// "Add a machine", from the machine picker. Once it is added, signing an
-    /// account in on it is Settings > Accounts with that machine picked.
+    /// "Add a machine", from the machine picker. Once it is added, a session
+    /// can start there straight from the sheet.
     pub(super) fn open_add_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.fixture_rows.is_some() {
             return toast::info(cx, "Not connected to a server", None);
@@ -629,12 +629,10 @@ impl Shell {
         let hooks = crate::ui::addmachine::Hooks {
             // The shell re-reads the fleet whenever the sheet changes.
             added: std::rc::Rc::new(|_, _| {}),
-            add_account: std::rc::Rc::new(move |m, cx| {
+            // "Start a session on it": the new-session screen, aimed there.
+            start_session: std::rc::Rc::new(move |m, window, cx| {
                 let id = m.id.clone();
-                let _ = weak.update(cx, |this, cx| {
-                    let v = this.open_settings(cx);
-                    v.update(cx, |v, cx| v.open_accounts_for(&id, cx));
-                });
+                let _ = weak.update(cx, |this, cx| this.new_session_in(id, None, window, cx));
             }),
         };
         crate::ui::addmachine::open(&self.home_server, hooks, window, cx);

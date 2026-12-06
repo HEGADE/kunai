@@ -3,10 +3,14 @@
 // than by spelling it, and switched off and on), the machines this app talks
 // to (machines.rs), where kunai's background part runs from (with Undo once
 // it has moved into the app), and About.
+//
+// The shortcut rows are drawn here for both of the app's shortcuts; Point at
+// it's is shown on the Voice tab (voicetab.rs), with the rest of voice.
 
 use super::rows;
 use super::SettingsView;
-use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, Window, div, prelude::*};
+use super::keyrec::{self, Pressed};
+use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, ModifiersChangedEvent, Window, div, prelude::*};
 
 /// Which of the app's own shortcuts a row is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,38 +60,8 @@ pub struct State {
     capture_focus: Option<FocusHandle>,
     /// Why the last shortcut could not be taken, and for which.
     error: Option<(Which, String)>,
-}
-
-/// A pressed key as the system hotkey service spells it ("ctrl+alt+k"), or
-/// None when it is not a usable shortcut: it needs Ctrl, Alt or Cmd, since a
-/// bare key or Shift+key would steal ordinary typing everywhere.
-pub(super) fn shortcut_from(ev: &KeyDownEvent) -> Option<String> {
-    let ks = &ev.keystroke;
-    let m = &ks.modifiers;
-    if !(m.control || m.alt || m.platform) {
-        return None;
-    }
-    let key = ks.key.to_lowercase();
-    if key.is_empty() || matches!(key.as_str(), "control" | "alt" | "shift" | "platform" | "cmd" | "super" | "fn") {
-        return None;
-    }
-    let mut parts = Vec::new();
-    if m.platform {
-        parts.push(if cfg!(target_os = "macos") { "cmd" } else { "super" });
-    }
-    if m.control {
-        parts.push("ctrl");
-    }
-    if m.alt {
-        parts.push("alt");
-    }
-    if m.shift {
-        parts.push("shift");
-    }
-    let mut s = parts.join("+");
-    s.push('+');
-    s.push_str(&key);
-    Some(s)
+    /// A modifier pressed alone while recording.
+    rec: crate::hotkey::spec::Recorder,
 }
 
 impl SettingsView {
@@ -129,15 +103,29 @@ impl SettingsView {
                     Some((which, format!("{} is not available: {e}. Another app may already use it.", crate::hotkey::display(&shortcut))));
             }
         }
+        self.stop_recording(cx);
+    }
+
+    /// Starts listening for a new shortcut for `which`.
+    fn start_recording(&mut self, which: Which, cx: &mut Context<Self>) {
+        self.close_flows(cx);
+        self.app.recording = Some(which);
+        self.app.error = None;
+        self.app.rec.reset();
+        keyrec::listening(true);
+        cx.notify();
+    }
+
+    fn stop_recording(&mut self, cx: &mut Context<Self>) {
         self.app.recording = None;
+        self.app.rec.reset();
+        keyrec::listening(false);
         cx.notify();
     }
 
     pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![
             self.render_shortcut(Which::Quick, window, cx),
-            self.render_shortcut(Which::Capture, window, cx),
-            self.render_voice(window, cx),
             self.render_server(window, cx),
             self.render_fleet(window, cx),
         ];
@@ -149,7 +137,7 @@ impl SettingsView {
 
     /// One of the app's own shortcuts: what it is (set by pressing it rather
     /// than by spelling it), and a switch to turn it off and on.
-    fn render_shortcut(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_shortcut(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let current = which.saved();
         let on = !current.is_empty();
         let slot = match which {
@@ -171,17 +159,9 @@ impl SettingsView {
         let keycap = rows::keycap(shown, recording);
         let id = |s: &'static str| gpui::SharedString::from(which.key(s));
         let action = if recording {
-            rows::link(id("shortcut-cancel"), "Cancel", cx.listener(|this, _, _, cx| {
-                this.app.recording = None;
-                cx.notify();
-            }))
+            rows::link(id("shortcut-cancel"), "Cancel", cx.listener(|this, _, _, cx| this.stop_recording(cx)))
         } else {
-            rows::link(id("shortcut-change"), "Change", cx.listener(move |this, _, _, cx| {
-                this.close_flows(cx);
-                this.app.recording = Some(which);
-                this.app.error = None;
-                cx.notify();
-            }))
+            rows::link(id("shortcut-change"), "Change", cx.listener(move |this, _, _, cx| this.start_recording(which, cx)))
         };
         let shortcut_row = rows::row(true)
             .id(id("shortcut-row"))
@@ -192,15 +172,31 @@ impl SettingsView {
                 }
                 cx.stop_propagation();
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                    this.app.recording = None;
-                    return cx.notify();
+                    return this.stop_recording(cx);
                 }
-                if let Some(s) = shortcut_from(ev) {
+                match keyrec::from_key(ev) {
+                    Pressed::Wait => {}
+                    Pressed::Take(s) => this.take_shortcut(which, s, cx),
+                    // Said in the row, and still listening for another.
+                    Pressed::Refuse(why) => {
+                        this.app.rec.key();
+                        this.app.error = Some((which, why));
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_modifiers_changed(cx.listener(move |this, ev: &ModifiersChangedEvent, _, cx| {
+                if this.app.recording != Some(which) {
+                    return;
+                }
+                if let Some(s) = keyrec::from_modifiers(&mut this.app.rec, ev) {
                     this.take_shortcut(which, s, cx);
                 }
             }))
             .child(rows::label("Shortcut"))
-            .child(rows::col().child(keycap).child(action));
+            // On the Voice tab every value starts on one x (voicetab.rs);
+            // the App tab's rows keep the panel's right-aligned cluster.
+            .child(if which == Which::Capture { super::voicetab::value_col() } else { rows::col() }.child(keycap).child(action));
         let default = which.default();
         let switch_label = match which {
             Which::Quick => "Open from anywhere",
@@ -218,16 +214,16 @@ impl SettingsView {
             Which::Quick => ("Quick panel", "Opens the quick panel over anything, full-screen apps too."),
             Which::Capture => (
                 "Point at it",
-                "Hold it and point at anything on screen, say what you want, and let go: the picture and your words go to the session open in kunai.",
+                "Hold it and point at anything on screen. The picture and your words go to the session.",
             ),
         };
         let note = match error {
             Some(e) => rows::bad_note(e),
-            None if recording && which == Which::Capture => {
-                rows::note("Hold Ctrl, Alt or Cmd and press a key. It is held while you point. Escape cancels.", None)
-            }
-            None if recording => rows::note("Hold Ctrl, Alt or Cmd and press a key. Escape cancels.", None),
-            None => rows::note(about, None),
+            None if recording => rows::note(keyrec::hint(which == Which::Capture), None),
+            None => match keyrec::watch_problem(&current) {
+                Some(n) => n,
+                None => rows::note(about, None),
+            },
         };
         rows::section(title, None, div().flex().flex_col().child(rows::group().child(shortcut_row).child(switch_row)).child(note))
             .into_any_element()
@@ -277,29 +273,4 @@ fn render_background(cx: &gpui::App) -> Option<AnyElement> {
         );
     }
     Some(rows::section("Background service", None, div().flex().flex_col().child(group).child(rows::note(note, None))).into_any_element())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{Keystroke, Modifiers};
-
-    fn ev(key: &str, m: Modifiers) -> KeyDownEvent {
-        KeyDownEvent {
-            keystroke: Keystroke { modifiers: m, key: key.into(), key_char: None },
-            is_held: false,
-            prefer_character_input: false,
-        }
-    }
-
-    #[test]
-    fn a_shortcut_needs_a_real_modifier_and_a_key() {
-        let ctrl_alt = Modifiers { control: true, alt: true, ..Default::default() };
-        assert_eq!(shortcut_from(&ev("k", ctrl_alt)).as_deref(), Some("ctrl+alt+k"));
-        let shift = Modifiers { shift: true, ..Default::default() };
-        assert_eq!(shortcut_from(&ev("k", shift)), None, "Shift alone would steal typing");
-        assert_eq!(shortcut_from(&ev("control", Modifiers { control: true, ..Default::default() })), None);
-        let ctrl_shift = Modifiers { control: true, shift: true, ..Default::default() };
-        assert_eq!(shortcut_from(&ev("space", ctrl_shift)).as_deref(), Some("ctrl+shift+space"));
-    }
 }

@@ -233,6 +233,18 @@ impl Composer {
         cx.notify();
     }
 
+    /// Hold to talk as a modifier alone (Right Option), which the key watcher
+    /// reports rather than the text field (hotkey::Slot::Voice). Only the box
+    /// that has the keyboard starts listening, as with any other hold key.
+    pub fn voice_hold_key(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !down {
+            return self.voice_release(By::Key, cx);
+        }
+        if window.is_window_active() && gpui::Focusable::focus_handle(self, cx).contains_focused(window, cx) {
+            self.voice_press(By::Key, window, cx);
+        }
+    }
+
     /// The hold key's press and release, and Escape, on the text field.
     pub(super) fn voice_keys(&self, d: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         d.on_action(cx.listener(Self::voice_discard))

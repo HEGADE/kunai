@@ -3,9 +3,17 @@
 // asks the operating system for the key instead: a registered hotkey on macOS
 // (no Accessibility permission needed) and a key grab on Linux (X11).
 //
+// A shortcut may also be a single key (F13), which registers the same way,
+// or a modifier on its own (Right Option), which no hot-key service can
+// register: those are watched for instead (modwatch), and fire through the
+// same handlers. spec.rs says which is which.
+//
 // macOS requires the registration to happen on the main thread, where the
 // app's event loop runs; `install` is called from the app's startup, which is
 // that thread. Presses arrive on a channel the app polls.
+
+pub mod modwatch;
+pub mod spec;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -26,6 +34,19 @@ pub enum Slot {
     /// Escape while pointing. Registered only while the overlay is up, since
     /// a global Escape would otherwise take the key from every other app.
     CaptureCancel,
+    /// Hold to talk. A combination or single key is answered inside the app
+    /// (ui/composer/voice.rs); only a modifier alone comes through here.
+    Voice,
+}
+
+impl Slot {
+    /// How a modifier alone counts for this slot: a tap or a hold.
+    fn mode(self) -> modwatch::machine::Mode {
+        match self {
+            Slot::Quick => modwatch::machine::Mode::Tap,
+            Slot::Capture | Slot::CaptureCancel | Slot::Voice => modwatch::machine::Mode::Hold,
+        }
+    }
 }
 
 /// Called with true on a press and false on the release.
@@ -57,6 +78,16 @@ pub fn start(cx: &mut App) -> Result<(), String> {
         let rx = GlobalHotKeyEvent::receiver();
         loop {
             cx.background_executor().timer(Duration::from_millis(40)).await;
+            // Modifiers alone, watched rather than registered.
+            for (slot, pressed) in modwatch::drain() {
+                if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
+                    eprintln!("kunai: modifier shortcut {slot:?} {}", if pressed { "pressed" } else { "released" });
+                }
+                let handler = STATE.with(|s| s.borrow().as_ref().and_then(|s| s.handlers.get(&slot).cloned()));
+                if let Some(h) = handler {
+                    cx.update(|cx| h(pressed, cx));
+                }
+            }
             while let Ok(ev) = rx.try_recv() {
                 if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
                     eprintln!("kunai: hotkey event {:?} {:?}", ev.id(), ev.state());
@@ -141,9 +172,19 @@ pub fn set_slot(slot: Slot, shortcut: &str) -> Result<(), String> {
 /// registered, the slot keeps what it had.
 pub fn set_keys(slot: Slot, shortcuts: &[&str]) -> Result<(), String> {
     let mut new = Vec::new();
+    let mut alone = None;
     for s in shortcuts {
-        new.push(s.parse::<HotKey>().map_err(|e| format!("{e}"))?);
+        match spec::parse(s) {
+            spec::Spec::Off => {}
+            spec::Spec::Modifier(m) => alone = Some((m, slot.mode())),
+            spec::Spec::Keys(k) => new.push(k.parse::<HotKey>().map_err(|e| format!("{e}"))?),
+        }
     }
+    // The watcher first: if it cannot run here, the slot keeps what it had.
+    if alone.is_some() && STATE.with(|s| s.borrow().is_none()) {
+        return Err("the shortcut service is not running".to_string());
+    }
+    modwatch::set(slot, alone)?;
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(s) = s.as_mut() else { return Err("the shortcut service is not running".to_string()) };
@@ -169,10 +210,30 @@ pub fn set_keys(slot: Slot, shortcuts: &[&str]) -> Result<(), String> {
     })
 }
 
+/// Hold to talk as a modifier alone, watched like the global shortcuts (a
+/// combination or single key is answered inside the app instead, so it is
+/// never registered with the system).
+pub fn set_voice(shortcut: &str) -> Result<(), String> {
+    let alone = match spec::parse(shortcut) {
+        spec::Spec::Modifier(m) => Some((m, Slot::Voice.mode())),
+        _ => None,
+    };
+    modwatch::set(Slot::Voice, alone)
+}
+
+/// Whether a saved shortcut is a modifier alone.
+pub fn is_modifier_alone(shortcut: &str) -> bool {
+    matches!(spec::parse(shortcut), spec::Spec::Modifier(_))
+}
+
 /// The same shortcut in GPUI's spelling ("cmd-shift-space"), for windows of
 /// our own: while the quick panel has focus it holds the keyboard, so the
-/// system never sees the press and the panel has to answer it itself.
+/// system never sees the press and the panel has to answer it itself. None
+/// for a modifier alone, which is no keystroke at all.
 pub fn as_keystroke(shortcut: &str) -> Option<String> {
+    if is_modifier_alone(shortcut) {
+        return None;
+    }
     let parts: Vec<String> = shortcut
         .split('+')
         .map(|p| match p.trim().to_lowercase().as_str() {
@@ -190,6 +251,9 @@ pub fn as_keystroke(shortcut: &str) -> Option<String> {
 /// Mac, "Ctrl+Shift+Space" elsewhere.
 pub fn display(shortcut: &str) -> String {
     let mac = cfg!(target_os = "macos");
+    if let spec::Spec::Modifier(m) = spec::parse(shortcut) {
+        return m.display(mac);
+    }
     let parts: Vec<String> = shortcut
         .split('+')
         .map(|p| {
@@ -204,11 +268,9 @@ pub fn display(shortcut: &str) -> String {
                 ("alt" | "option", false) => "Alt".into(),
                 ("shift", false) => "Shift".into(),
                 ("space", _) => "Space".into(),
-                (k, _) => {
-                    let k = k.strip_prefix("key").unwrap_or(k);
-                    let mut c = k.chars();
-                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-                }
+                ("scrolllock", _) => "Scroll Lock".into(),
+                ("printscreen", _) => "Print Screen".into(),
+                (k, _) => spec::display_key(k),
             }
         })
         .collect();
@@ -240,6 +302,16 @@ mod tests {
         } else {
             assert_eq!(display("ctrl+shift+space"), "Ctrl+Shift+Space");
             assert_eq!(display("ctrl+alt+k"), "Ctrl+Alt+K");
+            assert_eq!(display("rightalt"), "Right Alt");
         }
+        assert_eq!(display("f13"), "F13");
+        assert_eq!(display("scrolllock"), "Scroll Lock");
+    }
+
+    #[test]
+    fn a_modifier_alone_is_no_keystroke() {
+        assert_eq!(as_keystroke("rightalt"), None);
+        assert_eq!(as_keystroke("f13").as_deref(), Some("f13"));
+        assert!(is_modifier_alone("leftctrl") && !is_modifier_alone("ctrl+k") && !is_modifier_alone(""));
     }
 }

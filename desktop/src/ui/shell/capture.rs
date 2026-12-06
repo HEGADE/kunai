@@ -66,6 +66,14 @@ fn cancel_keys(shortcut: &str) -> Vec<String> {
 }
 
 impl Shell {
+    /// Hold to talk as a modifier alone, from the key watcher: handed to
+    /// whichever box has the keyboard (each checks for itself).
+    pub fn voice_hold(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for c in [self.composer.clone(), self.home_composer.clone()] {
+            c.update(cx, |c, cx| c.voice_hold_key(down, window, cx));
+        }
+    }
+
     /// The shortcut went down: take the still, open the overlay, listen.
     pub fn capture_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.capture.is_some() {

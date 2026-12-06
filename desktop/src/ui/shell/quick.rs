@@ -44,11 +44,15 @@ fn reply_text(blocks: &[Block]) -> String {
             out.push_str(s.trim());
         }
     }
-    // Keep the end, which is what was said last; a whole essay is the app's job.
-    const KEEP: usize = 900;
-    if out.chars().count() > KEEP {
-        let tail: String = out.chars().rev().take(KEEP).collect::<Vec<_>>().into_iter().rev().collect();
-        out = format!("\u{2026}{}", tail.trim_start());
+    // Keep the BEGINNING: the panel reads a reply from its start and fades
+    // it out where the room ends, so only what could ever be shown is kept.
+    // It used to keep the end, which opened the reply mid-word ("...ttings
+    // tab."). Cut at a word, never through one.
+    const KEEP: usize = 1800;
+    if let Some((cut, _)) = out.char_indices().nth(KEEP) {
+        let head = &out[..cut];
+        let end = head.rfind(char::is_whitespace).unwrap_or(cut);
+        out = format!("{}\u{2026}", head[..end].trim_end());
     }
     out
 }
@@ -177,6 +181,9 @@ impl Shell {
                     .detach();
                     let mut panel = QuickPanel::new(window, cx);
                     panel.set_glass(glass);
+                    panel.set_owns_window(true);
+                    let shortcut = crate::config::load().quick_shortcut;
+                    panel.set_shortcut((!shortcut.trim().is_empty()).then(|| crate::hotkey::display(&shortcut)));
                     panel
                 })
             },
@@ -412,6 +419,9 @@ impl Shell {
                 },
                 project: crate::api::chat::project_name(if h.repo.is_empty() { &h.cwd } else { &h.repo }),
                 at_ms: crate::api::sidebar::parse_time_ms(&h.mtime),
+                // A past session has no connection to ask, and the list it
+                // comes from carries no words of it.
+                said: None,
             })
             .collect();
         panel.update(cx, |p, cx| {
@@ -421,5 +431,21 @@ impl Shell {
                 p.set_focus(focus, cx);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_is_kept_from_its_beginning_and_cut_at_a_word() {
+        let long = "word ".repeat(1000);
+        let text = reply_text(&[Block::Text(long)]);
+        assert!(text.starts_with("word word"), "{}", &text[..20]);
+        assert!(text.ends_with("word\u{2026}"), "{}", &text[text.len() - 20..]);
+        assert!(text.chars().count() <= 1801);
+        let short = reply_text(&[Block::Text("All merged.".into()), Block::Text("CI is building.".into())]);
+        assert_eq!(short, "All merged.\n\nCI is building.");
     }
 }

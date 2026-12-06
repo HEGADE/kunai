@@ -6,7 +6,7 @@
 //
 //   --server URL      the kunai server (default http://127.0.0.1:8443)
 //   --section NAME    open this tab (accounts, network, channels,
-//                     automation, github, app)
+//                     automation, github, voice, app)
 //   --drive SCRIPT    after 3s, click and type through the window's own input
 //                     dispatch (see src/drive.rs)
 
@@ -73,6 +73,11 @@ fn main() {
             .expect("open the window");
         if let Some(script) = drive {
             kunai_desktop::drive::drive(window.into(), script, Duration::from_secs(3), cx);
+        }
+        // The shortcut service, so Change on a shortcut takes the new keys
+        // here as it does in the app (nothing is bound to them).
+        if let Err(e) = kunai_desktop::hotkey::start(cx) {
+            eprintln!("settings example: no shortcut service: {e}");
         }
         cx.activate(true);
     });

@@ -1,10 +1,10 @@
 // The frame the Settings panel is drawn in, top to bottom:
 //
 // - The header: "Settings" and the X, on the panel's two edges.
-// - The tabs: six round icon buttons spread across the full width. The one
+// - The tabs: seven round icon buttons spread across the full width. The one
 //   up grows into a white pill with its name; switching tabs glides one pill
 //   shut and the other open on a spring, so the row never jumps.
-// - The machine card (every tab but App): which machine the switches below
+// - The machine card (every tab but Voice and App): which machine the switches below
 //   change, and Switch to pick another or to manage the fleet.
 // - The body: the tab's sections, scrolling when taller than the window.
 
@@ -187,8 +187,10 @@ impl SettingsView {
 
     /// The open tab's sections.
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.tab == Tab::App {
-            return self.render_app(window, cx);
+        match self.tab {
+            Tab::App => return self.render_app(window, cx),
+            Tab::Voice => return self.render_voice_tab(window, cx),
+            _ => {}
         }
         let mut out = vec![self.render_machine_card(cx)];
         let Some(m) = self.sel() else { return out };
@@ -203,7 +205,7 @@ impl SettingsView {
             Tab::Channels => self.render_channels(window, cx),
             Tab::Automation => self.render_automation(window, cx),
             Tab::GitHub => self.render_reviews(window, cx),
-            Tab::App => Vec::new(),
+            Tab::Voice | Tab::App => Vec::new(),
         });
         out
     }

@@ -9,8 +9,9 @@
 // accounts, `dismiss` answers Escape (a menu, then a flow, before the panel
 // itself), and the view emits `SettingsEvent::Close` when its X is pressed.
 //
-// Six tabs across the top; under them, for every tab but App, the machine
-// card says which machine the switches change, and Switch picks another.
+// Seven tabs across the top; under them, for every tab but Voice and App
+// (this computer's app, not a machine), the machine card says which machine
+// the switches change, and Switch picks another.
 //
 // Files:
 //   mod.rs        state, plumbing, which tab is up and what it loads
@@ -25,6 +26,8 @@
 //   schedules.rs  scheduled prompts; schedules/form.rs the form
 //   unattended.rs keep awake, lid, the thermal guard
 //   reviews.rs    the GitHub App reviews post as, and what they run on
+//   voicetab.rs   Voice: talking, pointing, the speech key, permissions;
+//                 voice.rs the talk and key groups, permissions.rs the Mac's
 //   app.rs        This app: the quick panel's shortcut, the machines, About
 //   machines.rs   the fleet: reading it, updating, adding, removing
 //   widgets.rs    pieces the Add a machine sheet shares; clock.rs dates
@@ -36,11 +39,13 @@ mod app;
 mod channels;
 pub mod clock;
 mod controls;
+mod keyrec;
 mod look;
 mod machines;
 mod network;
 mod server;
 mod panel;
+mod permissions;
 mod providers;
 mod reviews;
 mod rowactions;
@@ -48,6 +53,7 @@ mod rows;
 mod schedules;
 mod unattended;
 mod voice;
+mod voicetab;
 mod welcome;
 pub mod widgets;
 
@@ -64,12 +70,14 @@ pub enum Tab {
     Channels,
     Automation,
     GitHub,
+    /// Talking, pointing, and what they need from the system.
+    Voice,
     /// The desktop app itself on this computer, and the fleet.
     App,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::App];
+    pub const ALL: [Tab; 7] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::Voice, Tab::App];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -78,6 +86,7 @@ impl Tab {
             Tab::Channels => "Channels",
             Tab::Automation => "Automation",
             Tab::GitHub => "GitHub",
+            Tab::Voice => "Voice",
             Tab::App => "App",
         }
     }
@@ -89,6 +98,7 @@ impl Tab {
             Tab::Channels => "chat-circle-text",
             Tab::Automation => "clock-counter-clockwise",
             Tab::GitHub => "git-branch",
+            Tab::Voice => "microphone",
             Tab::App => "gear-six",
         }
     }
@@ -167,6 +177,7 @@ pub struct SettingsView {
     gh: reviews::State,
     app: app::State,
     voice: voice::State,
+    perms: permissions::State,
     server: server::State,
 }
 
@@ -281,6 +292,7 @@ impl SettingsView {
             gh: Default::default(),
             app: Default::default(),
             voice: Default::default(),
+            perms: Default::default(),
             server: Default::default(),
         }
     }
@@ -455,6 +467,7 @@ impl SettingsView {
             Tab::Channels => self.load_channels(cx),
             Tab::Automation => self.load_schedules(cx),
             Tab::GitHub => self.load_reviews(cx),
+            Tab::Voice => self.read_permissions(cx),
             Tab::App => {}
         }
     }
@@ -468,6 +481,10 @@ impl SettingsView {
         self.poll_provider_login(cx);
         if self.tab == Tab::Network {
             self.poll_network(cx);
+        }
+        // A permission granted in System Settings turns its row On by itself.
+        if self.tab == Tab::Voice {
+            self.read_permissions(cx);
         }
         // Anyone waiting to be let in should appear without a refresh: a code
         // read out over the phone. Read on every tab, since the Channels tab

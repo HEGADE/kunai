@@ -385,3 +385,24 @@ mod tests {
         }
     }
 }
+
+/// "Add a machine" (ui/addmachine): the dot that travels the curve between
+/// the two machines while work is under way, the curve filling with ink once
+/// they are linked, and the check that pops in on the new machine after it.
+pub mod addmachine {
+    use std::time::Duration;
+    /// One trip of the dot along the curve, start to end.
+    pub const TRAVEL: Duration = Duration::from_millis(2400);
+    /// The curve filling with ink, start to end.
+    pub const FILL: Duration = Duration::from_millis(620);
+    /// The check growing in, once the fill has landed.
+    pub const POP: Duration = Duration::from_millis(260);
+    /// How far past its size the check grows before it settles.
+    pub const POP_OVERSHOOT: f32 = 0.12;
+
+    /// The check's scale at `t` of the pop (0..1): up past 1 and back.
+    pub fn pop(t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        if t < 0.7 { (t / 0.7) * (1. + POP_OVERSHOOT) } else { 1. + POP_OVERSHOOT * (1. - (t - 0.7) / 0.3) }
+    }
+}

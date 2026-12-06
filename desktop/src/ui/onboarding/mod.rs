@@ -10,6 +10,8 @@
 //
 //   mod.rs    the deck: which card is where, the timeline, the layout
 //   cards.rs  each card's words, art and buttons
+//   perms.rs  card 5's permission rows on a Mac (Screen Recording,
+//             Accessibility)
 //   art.rs    the drawing
 //   facts.rs  what is true of this computer, and the permission requests
 //
@@ -19,6 +21,7 @@
 pub mod art;
 mod cards;
 pub mod facts;
+mod perms;
 mod root;
 
 pub use root::Main;
@@ -32,8 +35,8 @@ use std::time::{Duration, Instant};
 /// The front card's size, and the point below it the stack scales about
 /// (the design's transform-origin, 120% down), so the cards behind peek out
 /// along the bottom edge.
-pub const CARD_W: f32 = 480.;
-pub const CARD_H: f32 = 468.;
+pub const CARD_W: f32 = 500.;
+pub const CARD_H: f32 = 500.;
 const ORIGIN_Y: f32 = CARD_H * 1.2;
 /// Room under the front card for the two behind it.
 const PEEK: f32 = 44.;
@@ -111,6 +114,11 @@ pub struct Onboarding {
     facts: Facts,
     mic_morph: Option<Instant>,
     screen_morph: Option<Instant>,
+    access_morph: Option<Instant>,
+    /// A permission was asked for and the deck is watching System Settings
+    /// for the switch.
+    screen_waiting: bool,
+    access_waiting: bool,
     /// Why the microphone did not open, said under the card's words.
     mic_note: Option<String>,
     /// Screen Recording was granted while this run was open, so it takes a
@@ -146,6 +154,9 @@ impl Onboarding {
             facts: opts.facts.clone().unwrap_or_default(),
             mic_morph: None,
             screen_morph: None,
+            access_morph: None,
+            screen_waiting: false,
+            access_waiting: false,
             mic_note: None,
             screen_restart: false,
             opened: now,
@@ -232,6 +243,7 @@ impl Onboarding {
             || within(self.step_at, deck::STEP)
             || within(self.mic_morph, deck::MORPH)
             || within(self.screen_morph, deck::MORPH)
+            || within(self.access_morph, deck::MORPH)
     }
 
     /// Where the stack stands: the front card's index, fractional while it
