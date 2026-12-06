@@ -26,6 +26,10 @@ pub(super) struct Dock {
     open: bool,
     /// When it last started moving, and how far open it was then (0..1).
     since: Option<(Instant, f32)>,
+    /// Opening Settings folded the sidebar, so closing it unfolds it again.
+    /// False when the sidebar was already folded, or once the reader folds or
+    /// unfolds it by hand while Settings is open: then it is theirs to keep.
+    folded_sidebar: bool,
 }
 
 impl Dock {
@@ -72,7 +76,22 @@ impl Shell {
         let (now, _) = self.dock.progress(cx);
         self.dock.open = open;
         self.dock.since = Some((Instant::now(), now));
+        // Settings and the sidebar on screen together left the conversation a
+        // strip between them, so opening Settings folds the sidebar to its
+        // rail, and closing it gives the sidebar back.
+        if open {
+            self.dock.folded_sidebar = !self.collapsed;
+            self.collapsed = true;
+        } else if std::mem::take(&mut self.dock.folded_sidebar) {
+            self.collapsed = false;
+        }
         cx.notify();
+    }
+
+    /// The reader folded or unfolded the sidebar themselves: closing Settings
+    /// leaves it as they set it.
+    pub(super) fn sidebar_set_by_hand(&mut self) {
+        self.dock.folded_sidebar = false;
     }
 
     /// Slides Settings in, and returns it so a caller can point it somewhere.

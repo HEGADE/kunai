@@ -1694,6 +1694,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| this.menu_key(ev, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.collapsed = !this.collapsed;
+                this.sidebar_set_by_hand();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &crate::app::ToggleQuick, _, cx| this.toggle_quick(cx)))

@@ -86,6 +86,7 @@ impl Shell {
                 item("rail-sessions", square("chat-circle-text", Tint::Grey), "Sessions", Some("Open the sidebar".into()), false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.collapsed = false;
+                        this.sidebar_set_by_hand();
                         cx.notify();
                     })),
             )
