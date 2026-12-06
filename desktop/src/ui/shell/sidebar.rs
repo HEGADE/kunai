@@ -204,9 +204,11 @@ impl Shell {
         // on another PROVIDER (Codex, Grok, GLM) carries that provider's mark.
         // Another Claude account is still Claude, and the same logo down every
         // row of a machine with several accounts said nothing at all.
-        let default = self.stats.clis.first().cloned().unwrap_or_else(|| "Claude".into());
-        let brand = self.brand_for(if row.account.is_empty() { &default } else { &row.account });
-        let mark = (brand != self.brand_for(&default)).then(|| crate::ui::brand::mark(brand, 14.));
+        // Read against the row's own machine, which names its own accounts.
+        let host = self.machine_of(&rid);
+        let default = self.stats_on(&host).clis.first().cloned().unwrap_or_else(|| "Claude".into());
+        let brand = self.brand_on(&host, if row.account.is_empty() { &default } else { &row.account });
+        let mark = (brand != self.brand_on(&host, &default)).then(|| crate::ui::brand::mark(brand, 14.));
         // The status square sits in a 26px slot, the width of the nav's icon
         // squares, so every title starts where the nav's labels do.
         let square =
@@ -260,7 +262,7 @@ impl Shell {
     fn account(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let account = self.current_account();
-        let mark = crate::ui::brand::mark(self.brand_for(&account), 16.);
+        let mark = crate::ui::brand::mark(self.brand_on(&self.menu_machine(), &account), 16.);
         let open = cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx));
         let session = self.session_quota(&account);
         let fleet = self.machine_labels().len() > 1 && self.fixture_rows.is_none();

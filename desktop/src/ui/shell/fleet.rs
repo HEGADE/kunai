@@ -203,6 +203,29 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// What a machine last said about itself: its accounts, its providers and
+    /// what they run. Anything about a SESSION reads its own machine's, never
+    /// the target's: a session on Linux, opened while the window was pointed
+    /// at the Mac, offered the Mac's three accounts and hid the two only Linux
+    /// has. The target's own copy is `self.stats`, which also carries edits
+    /// made before the next poll; a machine not heard from yet falls back to
+    /// it rather than to an empty menu.
+    pub(super) fn stats_on(&self, key: &str) -> &Stats {
+        if key == self.target {
+            return &self.stats;
+        }
+        self.lists.get(key).and_then(|l| l.stats.as_ref()).unwrap_or(&self.stats)
+    }
+
+    /// The machine the account and model menus are about: the open session's
+    /// while one is on screen, else the machine new sessions start on.
+    pub(super) fn menu_machine(&self) -> String {
+        match &self.open {
+            Some(o) if self.screen == super::Screen::Session => self.machine_of(&o.id),
+            _ => self.target.clone(),
+        }
+    }
+
     /// The client that owns a session: every REST call and socket for a
     /// session goes to its own machine.
     pub(super) fn session_client(&self, id: &str) -> Option<Client> {
