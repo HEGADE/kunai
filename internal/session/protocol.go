@@ -159,6 +159,10 @@ type AppEvent struct {
 	// Silence is indistinguishable from a broken feature, which is exactly how a
 	// working failover got reported as not firing.
 	FailoverState string `json:"failover_state,omitempty"`
+	// "account_pending" (and "hello"): the account this session moves to once
+	// the running turn ends, "" when the wait is over or withdrawn. A move
+	// respawns the process, which would cut the turn off, so it waits.
+	PendingCLI string `json:"pending_cli,omitempty"`
 }
 
 // App event type tags (the T field).
@@ -182,6 +186,7 @@ const (
 	EvError              = "error"
 	EvRateLimit          = "rate_limit"
 	EvFailover           = "failover"
+	EvAccountPending     = "account_pending"
 	// EvAgents carries the whole subagent board (Agents). Sent live and never
 	// replayed, like delta: hello carries the current board instead.
 	EvAgents = "agents"

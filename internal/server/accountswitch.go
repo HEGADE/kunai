@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -83,10 +84,17 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 			"There is no account or provider called "+req.Name+" on this machine any more. Reload and pick again.")
 		return
 	}
+	who := requester(r)
 	if strings.EqualFold(target.Name, sess.Meta().CLI) {
-		writeJSON(w, http.StatusOK, sess.Meta()) // already on it
+		// Already on it. Asking for it while a move waits is how a person
+		// takes the move back.
+		if s.withdrawMove(sess) {
+			log.Printf("account switch: session %s, %s asked to stay on %q", id, who, target.Name)
+		}
+		writeJSON(w, http.StatusOK, sess.Meta())
 		return
 	}
+	log.Printf("account switch: session %s from %q to %q, asked by %s", id, sess.Meta().CLI, target.Name, who)
 	// Pre-flight: confirm the target account is actually signed in before touching
 	// the live session. The restart below closes the running process first, so a
 	// switch to a signed-out account would drop the session (the conversation
@@ -106,12 +114,18 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, why)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
 	spawn := ""
 	if !isProxyProfile(target) && isClaudeTierModel(req.Model) {
 		spawn = req.Model
 	}
+	// Mid-turn, the move waits for the turn: moving now would kill it. The
+	// answer is 202 and the session's own pending_cli says where it is going.
+	if s.deferMove(sess, pendingMove{target: target, spawn: spawn, asked: who}) {
+		writeJSON(w, http.StatusAccepted, sess.Meta())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
 	// A person's pick is never withdrawn: whatever moved the session meanwhile,
 	// this is where they asked for it to be.
 	restarted, err := s.moveSession(ctx, id, target, spawn, nil)

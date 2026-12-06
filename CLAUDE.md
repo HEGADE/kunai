@@ -1857,6 +1857,22 @@ Behavioral invariants that were bugs before (do not regress):
   that logs and proceeds, because `Close()` has already cancelled and killed the
   process so respawning is safe, and a UI action must answer even when a pump is
   wedged for some other reason. Pinned by `TestTurnEndHookDoesNotDeadlockRespawn`.
+- **An account switch made mid-turn waits for the turn** (`pendingmove.go`,
+  `session/pending_move.go`). A move respawns the session's `claude` process,
+  and the process IS the turn, so switching while the agent worked killed the
+  command it was running and dropped the reply; it read as kunai "stopping
+  everything and behaving weirdly", since nothing said the switch did it. Now
+  a switch asked for while the session is busy answers 202 with `pending_cli`,
+  the session announces it (`account_pending`, and on `hello` for a late
+  attach), and the turn-end hook runs it once the session is IDLE, not merely
+  at the end of this turn: a queued prompt or a loop's next iteration starts
+  the moment a turn ends, and moving then cuts that one off instead. The
+  sign-in and provider checks run again at that point, because a turn can
+  last an hour. Asking for the account it is already on withdraws the wait,
+  and a person's waiting pick runs before failover and wins over it. Every
+  switch is logged with the app that asked (`requester`: the desktop app
+  names itself `kunai-desktop/<version>`, a browser is "a browser"), because
+  "I did not switch it" was otherwise unanswerable from the log.
 - An auto-failover must say it is happening, and must lose to a human.
   Choosing where to move a walled session means reading every candidate account's
   quota, and for a Claude account that is a `claude /usage` shell at a couple of

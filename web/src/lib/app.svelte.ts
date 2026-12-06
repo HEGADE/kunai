@@ -1287,7 +1287,11 @@ class AppStore {
     const gen = ++this.moveGen
     this.moving = { key: tabKey(t.machineId, t.id), name, gen }
     try {
-      await apiSetAccount(this.baseForMachine(t.machineId), t.id, name)
+      const meta = await apiSetAccount(this.baseForMachine(t.machineId), t.id, name)
+      // Mid-turn, the server holds the move until the turn is over (a move
+      // respawns the process, which would cut the work off). The session says
+      // so itself; there is no new process to attach to yet.
+      if (meta.pending_cli) return
       await this.swapConnection(t, (c) => {
         c.cli = name // reflect the new account at once; hello confirms it
       })

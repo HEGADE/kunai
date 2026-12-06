@@ -180,6 +180,10 @@ type Server struct {
 	// which is the log you go to when a provider misbehaves.
 	routeMu  sync.Mutex
 	routeLog map[string]string
+
+	// Account moves asked for mid-turn, waiting for the session to be idle
+	// (pendingmove.go).
+	pending pendingMoves
 }
 
 func New(cfg Config, mgr *session.Manager) *Server {
@@ -296,6 +300,11 @@ func (s *Server) armSession(sess *session.Session) {
 	sess.SetTurnEndHook(func(rateLimited, inLoop bool) {
 		if s.worktrees != nil {
 			s.worktrees.nameFromFirstPrompt(sess.Cwd, sess.LastPromptText())
+		}
+		// A move somebody asked for while the turn ran goes first, and a
+		// person's pick wins over failover's.
+		if s.runPendingMove(sess) {
+			return
 		}
 		if s.failover != nil {
 			s.failover.onTurnEnd(sess, rateLimited, inLoop)
