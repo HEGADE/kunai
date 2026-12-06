@@ -11,6 +11,7 @@ mod edit;
 mod extras;
 mod field;
 mod menu;
+mod send;
 mod voice;
 
 use crate::api::wire::Attachment;
@@ -24,7 +25,7 @@ use gpui::{
     App, BoxShadow, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Render, ExternalPaths, ScrollEvent, SharedString, UTF16Selection, Window, actions, div, font, hsla, point,
-    prelude::*, px, rgb, rgba, svg,
+    prelude::*, px, rgb, svg,
 };
 use std::cell::OnceCell;
 use std::ops::Range;
@@ -471,7 +472,7 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         bind_keys(cx);
         let t = theme::calm();
         if let Some(placeholder) = self.bare {
@@ -498,28 +499,7 @@ impl Render for Composer {
         let settings = self.mode_pill(cx);
         let account = self.account_pill(cx);
 
-        let action = div()
-            .id("send")
-            .size(px(36.))
-            .rounded(px(11.))
-            .bg(if listening { rgb(voice::SEND_DIM) } else if send_enabled { t.accent } else { t.sunk })
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(send_enabled, |d| {
-                d.cursor_pointer().shadow(vec![BoxShadow {
-                    color: rgba(0xc9644259).into(),
-                    offset: point(px(0.), px(2.)),
-                    blur_radius: px(6.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-            })
-            .child(if stop {
-                svg().path(icon("stop-fill")).size(px(13.)).text_color(rgb(0xffffff))
-            } else {
-                svg().path(icon("arrow-up")).size(px(17.)).text_color(if send_enabled || listening { rgb(0xffffff) } else { t.text3 })
-            })
+        let action = send::button(stop, send_enabled, listening, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if listening {
                     return;

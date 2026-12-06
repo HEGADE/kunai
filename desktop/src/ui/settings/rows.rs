@@ -425,7 +425,13 @@ pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, enabled: 
         .text_size(px(look::SMALL))
         .font_weight(FontWeight::MEDIUM);
     if enabled {
-        b = b.bg(l.accent).text_color(l.group).cursor_pointer().hover(|s| s.opacity(0.88)).on_click(on_click);
+        b = b
+            .bg(l.accent)
+            .text_color(l.group)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.88))
+            .active(|s| s.opacity(crate::ui::motion::press::DIM))
+            .on_click(on_click);
     } else {
         b = b.bg(l.button_off).text_color(l.placeholder);
     }
@@ -523,7 +529,12 @@ pub fn wait_row(
                     .cursor_pointer()
                     .hover(|s| s.bg(look().hover))
                     .tooltip(tip(if copied { "Copied" } else { "Copy the link, to send it" }))
-                    .child(ico(if copied { "check" } else { "copy" }, 13., l.text2))
+                    .child(if copied {
+                        crate::ui::motion::pop("answer", gpui::svg().path(crate::assets::icon("check")).size(px(13.)).text_color(l.text2))
+                            .into_any_element()
+                    } else {
+                        ico("copy", 13., l.text2).into_any_element()
+                    })
                     .on_click(on_copy),
             )
         })
@@ -543,7 +554,7 @@ pub struct Tip(pub SharedString);
 impl Render for Tip {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let l = look();
-        div()
+        let tip = div()
             .px(px(8.))
             .py(px(4.))
             .rounded(px(6.))
@@ -551,7 +562,8 @@ impl Render for Tip {
             .text_color(l.group)
             .font_family(theme::SANS)
             .text_size(px(12.))
-            .child(self.0.clone())
+            .child(self.0.clone());
+        crate::ui::motion::appear("tip-in", tip, 0., crate::ui::motion::QUICK)
     }
 }
 

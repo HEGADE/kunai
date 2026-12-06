@@ -30,18 +30,10 @@ pub fn ic(name: &str, size: f32, color: Rgba) -> gpui::Svg {
 /// eye catches that the click landed. Any other icon draws as usual. The
 /// animation is keyed inside its button, so each copy replays it.
 pub fn ic_answer(name: &'static str, size: f32, color: Rgba) -> AnyElement {
-    use crate::ui::motion;
-    use gpui::{AnimationExt as _, Transformation, size as gsize};
     if name != "check" {
         return ic(name, size, color).into_any_element();
     }
-    ic(name, size, color)
-        .with_animation("answer", motion::arrive(motion::QUICK), |svg, p| {
-            // From 55% to full, ending exactly at rest.
-            let s = motion::lerp(0.55, 1., p);
-            svg.with_transformation(Transformation::scale(gsize(s, s)))
-        })
-        .into_any_element()
+    crate::ui::motion::pop("answer", ic(name, size, color)).into_any_element()
 }
 
 /// m:ss, or h:mm:ss past an hour.

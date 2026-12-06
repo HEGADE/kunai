@@ -2697,10 +2697,14 @@ workspace and is not part of the Go build or the release workflow yet.
   runner with its own undo records, so a move back that fails puts the app's
   server back; it never returns a kept file over one installed since. Done
   offers the same Undo at once.
+- **Motion** (`desktop/MOTION.md`, every timing in `ui/motion.rs`): each
+  moment, its trigger, what moves and why, with what was built and what was
+  rejected. Motion confirms an action or shows where something came from; it
+  is never decoration, never loops, and asks for frames only while it moves
+  (an idle window still redraws about once in 30 seconds). It honours the
+  system's reduced-motion setting and `KUNAI_REDUCE_MOTION=1`.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
-  quick panel over a full-screen app; a signed, notarised app bundle (needed
-  for desktop notifications on macOS); the motion pass beyond arrivals, Copy
-  and the panel.
+  quick panel over a full-screen app.
 
 ## Commit conventions
 

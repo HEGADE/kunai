@@ -32,7 +32,9 @@ fn machine_key(machine: &str) -> String {
 impl Shell {
     /// Folds or unfolds a machine or folder, and remembers it.
     fn toggle_collapsed(&mut self, key: String, cx: &mut Context<Self>) {
-        if !self.folded.remove(&key) {
+        if self.folded.remove(&key) {
+            self.row_motion.borrow_mut().opened(&key, std::time::Instant::now());
+        } else {
             self.folded.insert(key);
         }
         let mut config = crate::config::load();
@@ -115,6 +117,11 @@ impl Shell {
                 // then one quiet row that opens the rest here, in place.
                 let key = folder_key(machine, &g.label);
                 let open = self.expanded.contains(&key);
+                let now = std::time::Instant::now();
+                let opened = {
+                    let mut m = self.row_motion.borrow_mut();
+                    m.opened_at(&key, now).or_else(|| m.opened_at(&machine_key(machine), now))
+                };
                 let mut past = 0;
                 let mut hidden = 0;
                 for row in g.rows.iter().cloned().map(strip) {
@@ -127,7 +134,7 @@ impl Shell {
                         }
                     }
                     let on = selected.as_deref() == Some(&*row.id);
-                    list = list.child(self.session_row(row, on, cx));
+                    list = list.child(self.session_row_in(row, on, opened, cx));
                 }
                 if hidden > 0 || (open && past > FOLDER_SHOWS) {
                     list = list.child(self.more_row(key, hidden, open, cx));
@@ -183,6 +190,7 @@ impl Shell {
             None
         };
         let (k1, k2) = (key.to_string(), key.to_string());
+        let caret_key = machine_key(key);
         div()
             .id(SharedString::from(format!("mh-{key}")))
             .group("mh")
@@ -237,7 +245,7 @@ impl Shell {
                                 this.new_session_in(k1.clone(), None, window, cx);
                             })),
                     )
-                    .child(div().size(px(20.)).flex().items_center().justify_center().child(ico(if folded { "caret-right" } else { "caret-down" }, 10., t.text3))),
+                    .child(div().size(px(20.)).flex().items_center().justify_center().child(super::rowmotion::caret(&caret_key, folded, t.text3))),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_collapsed(machine_key(&k2), cx)))
     }
@@ -248,6 +256,7 @@ impl Shell {
     fn folder_header(&self, machine: &str, g: &Group, folded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let key = folder_key(machine, &g.label);
+        let caret_key = key.clone();
         let (m, path) = (machine.to_string(), (!g.path.is_empty()).then(|| g.path.clone()));
         let count = g.rows.len();
         div()
@@ -303,7 +312,7 @@ impl Shell {
                                 })),
                         )
                     })
-                    .child(div().size(px(20.)).flex().items_center().justify_center().child(ico(if folded { "caret-right" } else { "caret-down" }, 10., t.text3))),
+                    .child(div().size(px(20.)).flex().items_center().justify_center().child(super::rowmotion::caret(&caret_key, folded, t.text3))),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_collapsed(key.clone(), cx)))
     }

@@ -17,6 +17,7 @@ use crate::api::chat::project_name;
 use crate::api::wire::HistoryEntry;
 use crate::model::SessionState;
 use crate::theme;
+use crate::ui::motion;
 use gpui::{
     Anchor, AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement, MouseButton, Pixels,
     Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, div, point, prelude::*, px, rgb,
@@ -202,17 +203,25 @@ pub(super) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .when(primary && enabled, |d| d.bg(t.accent).text_color(rgb(0xffffff)))
         .when(primary && !enabled, |d| d.bg(t.sunk).text_color(t.text3))
         .when(!primary, |d| d.border_1().border_color(t.line_strong).bg(t.box_bg).text_color(if enabled { t.text } else { t.text3 }))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)).active(|s| s.opacity(crate::ui::motion::press::DIM)))
         .child(label.into())
 }
 
 /// A panel floated at a point of the window, kept on screen.
+/// It comes FROM its anchor: a menu hanging below its button drops a few
+/// pixels as it fades in, one standing above (the account card, anchored by
+/// its bottom) rises, so the motion points back at what opened it.
 fn float(at: Point<Pixels>, anchor: Anchor, child: impl IntoElement) -> AnyElement {
+    let from_above = !matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight);
+    let drop = if from_above { -motion::travel::DROP } else { motion::travel::DROP };
+    let child = motion::appear("float-in", div().child(child), drop, motion::QUICK);
     anchored().position(at).anchor(anchor).snap_to_window_with_margin(px(8.)).child(child).into_any_element()
 }
 
-/// A dialog, centred near the top of the window.
+/// A dialog, centred near the top of the window. It settles in from a few
+/// pixels above as it fades, the same arrival as a card in the conversation.
 pub(super) fn dialog(child: impl IntoElement) -> AnyElement {
+    let child = motion::appear("dialog-in", div().child(child), -motion::travel::RISE, motion::SETTLE);
     div().absolute().top_0().left_0().size_full().flex().justify_center().items_start().pt(px(72.)).child(child).into_any_element()
 }
 
@@ -249,9 +258,12 @@ impl Shell {
                 .left_0()
                 .size_full()
                 .occlude()
-                .when(modal, |d| d.bg(scrim_color()))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
+                // The scrim dims in rather than snapping dark.
+                .when(modal, |d| {
+                    d.child(motion::appear("scrim-in", div().absolute().top_0().left_0().size_full().bg(scrim_color()), 0., motion::QUICK))
+                })
                 .child(content)
                 .into_any_element(),
         )

@@ -425,7 +425,9 @@ fn bar(p: f64) -> Div {
         .flex_none()
         .rounded(px(3.))
         .bg(rgb(TRACK))
-        .when(p > 0., |d| d.child(div().h_full().rounded(px(3.)).w(gpui::relative(((p / 100.) as f32).max(0.03))).bg(fill(p))))
+        .when(p > 0., |d| {
+            d.child(crate::ui::motion::fill("quota-fill", div().h_full().rounded(px(3.)).bg(fill(p)), ((p / 100.) as f32).max(0.03)))
+        })
 }
 
 /// An account with no numbers: its state in two words, the fix beside it,

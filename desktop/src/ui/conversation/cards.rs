@@ -45,6 +45,7 @@ pub(super) fn ask_button(id: impl Into<ElementId>, label: impl Into<SharedString
         .when(primary, |d| d.bg(t.accent).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.bg(t.box_bg).border_1().border_color(t.line_strong).text_color(t.text).hover(|s| s.bg(theme::calm().sunk)))
         .child(label.into())
+        .active(|s| s.opacity(motion::press::DIM))
 }
 
 /// The model's reasoning: quiet mono, beneath what it says.

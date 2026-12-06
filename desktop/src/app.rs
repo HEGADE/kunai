@@ -111,6 +111,7 @@ pub fn run() {
         if let Err(e) = load_fonts(cx) {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
+        crate::ui::motion::init(cx);
         // Cmd on macOS, Ctrl elsewhere. (KeyBinding::new cannot resolve
         // "secondary" without an OS, so it is spelled out.)
         let keys: [&'static str; 4] = if cfg!(target_os = "macos") {

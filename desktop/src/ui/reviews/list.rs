@@ -457,6 +457,7 @@ fn state_button(id: SharedString, t: &Theme) -> gpui::Stateful<gpui::Div> {
         .text_size(px(12.5))
         .cursor_pointer()
         .hover(|s| s.border_color(theme::calm().line_strong))
+        .active(|s| s.opacity(crate::ui::motion::press::DIM))
 }
 
 pub(super) fn text_button(id: &str, label: String, t: &Theme) -> gpui::Stateful<gpui::Div> {
@@ -473,6 +474,7 @@ pub(super) fn text_button(id: &str, label: String, t: &Theme) -> gpui::Stateful<
         .text_color(t.text2)
         .cursor_pointer()
         .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text))
+        .active(|s| s.opacity(crate::ui::motion::press::DIM))
         .child(label)
 }
 

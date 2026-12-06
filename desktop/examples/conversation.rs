@@ -22,6 +22,8 @@
 //   --older        older turns are on disk (the "Earlier messages" row)
 //   --width W      a window W wide instead of 1280
 //   --drive SCRIPT after 3s, drive the window (src/drive.rs): move, shot, ...
+//   --echo         answer what is sent: the message joins the log, a reply
+//                  streams in and the turn finishes (for recording motion)
 //   --keys "..."   then press keys through the window's real key dispatch:
 //                  space-separated keystrokes ("shift-enter", "ctrl-a"), and
 //                  "t:word" types each character of the word, and
@@ -143,6 +145,63 @@ fn sample_agents(spec: &str) -> Vec<model::AgentRun> {
             command: *command,
         })
         .collect()
+}
+
+/// --echo: the sent message joins the log at once, the button turns to Stop,
+/// a reply streams in at a reading pace, and the turn finishes with its
+/// footer, as a real session would.
+fn echo_turn(
+    text: String,
+    conv: std::rc::Rc<std::cell::RefCell<Conversation>>,
+    log: Entity<ConversationView>,
+    composer: Entity<Composer>,
+    cx: &mut App,
+) {
+    let push = |conv: &std::rc::Rc<std::cell::RefCell<Conversation>>, log: &Entity<ConversationView>, cx: &mut App| {
+        let next = conv.borrow().clone();
+        log.update(cx, |v, cx| v.set_conversation(next, cx));
+    };
+    {
+        let mut c = conv.borrow_mut();
+        let key = c.turns.iter().map(|t| t.key).max().unwrap_or(0) + 1;
+        c.turns.push(Turn { user: Some(UserMessage { text, attachments: vec![] }), key, ..Default::default() });
+        c.running = true;
+        c.live = None;
+        c.queued.clear();
+        c.agents.clear();
+    }
+    push(&conv, &log, cx);
+    composer.update(cx, |c, cx| c.set_state(true, "Opus 5.5".into(), Some("High".into()), cx));
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(700)).await;
+        let words = "The ring keeps a head index now, so a full ring overwrites its oldest slot instead of shifting every event down by one. Nothing else had to change.";
+        let mut said = String::new();
+        for w in words.split(' ') {
+            said.push_str(w);
+            said.push(' ');
+            conv.borrow_mut().turns.last_mut().unwrap().blocks = vec![Block::Text(said.trim_end().to_string())];
+            let _ = cx.update(|cx| push(&conv, &log, cx));
+            cx.background_executor().timer(Duration::from_millis(55)).await;
+        }
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        {
+            let mut c = conv.borrow_mut();
+            c.running = false;
+            let t = c.turns.last_mut().unwrap();
+            t.footer = Some(model::TurnFooter {
+                meta: "2s \u{b7} 1.2k new \u{b7} 18k cached \u{b7} $0.02".into(),
+                new_tokens: 1200,
+                cached_tokens: 18000,
+                output_tokens: 140,
+                reply: words.into(),
+            });
+        }
+        let _ = cx.update(|cx| {
+            push(&conv, &log, cx);
+            composer.update(cx, |c, cx| c.set_state(false, "Opus 5.5".into(), Some("High".into()), cx));
+        });
+    })
+    .detach();
 }
 
 fn option(label: &str, description: &str) -> model::QuestionOption {
@@ -269,6 +328,7 @@ fn main() {
         conv.failover = Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()));
     }
     let stream = has("--stream");
+    let echo = has("--echo");
     if stream {
         conv.turns.push(Turn {
             user: Some(UserMessage { text: "Now explain the replay path.".into(), attachments: vec![] }),
@@ -280,6 +340,7 @@ fn main() {
 
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        kunai_desktop::ui::motion::init(cx);
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("fonts: {e:#}");
         }
@@ -352,6 +413,15 @@ fn main() {
                     c
                 });
                 composer.update(cx, |c, cx| c.focus(window, cx));
+                if echo {
+                    let (log, conv) = (conversation.clone(), std::rc::Rc::new(std::cell::RefCell::new(conv.clone())));
+                    cx.subscribe(&composer, move |composer, ev: &ComposerEvent, cx| {
+                        if let ComposerEvent::Send(text) = ev {
+                            echo_turn(text.clone(), conv.clone(), log.clone(), composer, cx);
+                        }
+                    })
+                    .detach();
+                }
                 cx.subscribe(&composer, |_, ev: &ComposerEvent, _| match ev {
                     ComposerEvent::Send(s) => println!("send: {s:?}"),
                     ComposerEvent::Stop => println!("stop"),

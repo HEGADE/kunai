@@ -39,6 +39,7 @@ fn main() {
 
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        kunai_desktop::ui::motion::init(cx);
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("fonts: {e:#}");
         }

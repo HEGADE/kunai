@@ -144,7 +144,7 @@ impl ConversationView {
                     .text_color(if copied { t.ok } else { t.text2 })
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::calm().sunk))
-                    .child(ic(if copied { "check" } else { "copy" }, 15., if copied { t.ok } else { t.text2 }))
+                    .child(parts::ic_answer(if copied { "check" } else { "copy" }, 15., if copied { t.ok } else { t.text2 }))
                     .child(if copied { "Copied" } else { "Copy diff" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));

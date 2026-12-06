@@ -144,8 +144,7 @@ impl Render for QuickPanel {
             Mode::Detail(id) => self.render_detail(&id, cx),
         };
         // Changing mode slides the new content in a few pixels as it fades.
-        let since = self.mode_changed.elapsed().as_secs_f32() / motion::SETTLE.as_secs_f32();
-        let p = if since < 1. { Some(motion::ease_out(since)) } else { None };
+        let p = motion::progress(self.mode_changed, motion::SETTLE, motion::ease_out, cx);
         if p.is_some() {
             window.request_animation_frame();
         }

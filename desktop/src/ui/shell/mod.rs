@@ -32,6 +32,7 @@ mod quick;
 mod sessions;
 pub(crate) mod tint;
 mod rail;
+mod rowmotion;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -154,6 +155,9 @@ pub struct Shell {
     settings_view: Option<Entity<SettingsView>>,
     /// Settings, docked on the right (dock.rs).
     dock: dock::Dock,
+    /// What just happened to each sidebar row, to show once (rowmotion.rs).
+    /// A cell because rows are drawn from `&self`.
+    row_motion: std::cell::RefCell<rowmotion::RowMotion>,
     live: Vec<Meta>,
     history: Vec<HistoryEntry>,
     stats: Stats,
@@ -270,6 +274,7 @@ impl Shell {
             reviews_view: None,
             settings_view: None,
             dock: Default::default(),
+            row_motion: Default::default(),
             live: Vec::new(),
             history: Vec::new(),
             stats: Stats::default(),
