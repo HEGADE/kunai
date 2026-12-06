@@ -74,6 +74,11 @@ fn main() {
         if let Some(script) = drive {
             kunai_desktop::drive::drive(window.into(), script, Duration::from_secs(3), cx);
         }
+        // The shortcut service, so Change on a shortcut takes the new keys
+        // here as it does in the app (nothing is bound to them).
+        if let Err(e) = kunai_desktop::hotkey::start(cx) {
+            eprintln!("settings example: no shortcut service: {e}");
+        }
         cx.activate(true);
     });
 }

@@ -15,6 +15,13 @@
 //
 //   DISPLAY=:99 cargo run --example xpress -- hold 4000 alt shift space
 //   DISPLAY=:99 cargo run --example xpress -- move 420 260
+//
+// The right-hand modifiers are their own keys (ralt, rctrl, rshift,
+// rsuper), for shortcuts that are a modifier alone; a tap is the default
+// short press, and a hold names how long:
+//
+//   DISPLAY=:99 cargo run --example xpress -- ralt
+//   DISPLAY=:99 cargo run --example xpress -- hold 600 ralt
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -74,6 +81,13 @@ fn main() {
             "shift" => 0xffe1,
             "alt" => 0xffe9,
             "super" => 0xffeb,
+            "ralt" => 0xffea,
+            "rctrl" => 0xffe4,
+            "rshift" => 0xffe2,
+            "rsuper" => 0xffec,
+            f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u32>().is_ok_and(|n| (1..=12).contains(&n)) => {
+                0xffbe + f[1..].parse::<u32>().unwrap() - 1
+            }
             "space" => 0x0020,
             "escape" => 0xff1b,
             "enter" => 0xff0d,
