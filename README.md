@@ -102,9 +102,8 @@ you over SSH (see below).
 
 When a machine is behind the latest release the app shows an Update badge. Tap
 it and that machine downloads the new binary from GitHub, verifies its sha256,
-swaps it in and restarts; open sessions resume from their transcripts. Every
-machine updates itself, so no SSH is involved. Re-running the installer also
-upgrades in place, keeping your sessions and settings.
+swaps it in and restarts; open sessions resume from their transcripts. Re-running
+the installer also upgrades in place, keeping your sessions and settings.
 
 ### Nightly channel
 
@@ -117,9 +116,8 @@ own data in `~/.kunai-nightly`, so the two share nothing.
 curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/nightly/install.sh | KUNAI_CHANNEL=nightly bash
 ```
 
-A nightly install updates itself from the nightly pre-release and a stable one
-from the latest `v*` release, so the two never cross. Expect rough edges on
-nightly and keep your day-to-day work on stable.
+Each install updates itself from its own channel, so the two never cross.
+Expect rough edges on nightly.
 
 ## The desktop app
 
@@ -145,8 +143,6 @@ truth and you can switch between them mid-conversation.
 - **Add a machine** installs kunai on another computer over SSH, with a key or a
   password. The installer travels inside the app; the credentials are used for
   that install only.
-- **Usage, Reviews and Settings** are screens of their own, including the quota
-  of every account on every machine.
 
 **kunai.app carries the server on macOS.** The app bundle includes the kunai
 server and registers it as the app's own background agent, so installing the app
@@ -154,8 +150,7 @@ is the whole install: with nothing installed it starts the server and only
 speaks up if `claude` is missing. If you already run kunai from `install.sh` it
 asks before taking that over, counts the sessions that are working, and offers
 to wait until they finish; the move can be undone from Settings > App. A nightly
-install is never touched. A server inside the app does not update itself; the
-app is responsible for that.
+install is never touched.
 
 **Getting it today.** There is no published download yet, so you build it from
 a checkout:
@@ -172,17 +167,15 @@ KUNAI_SIGN_IDENTITY=- scripts/mac-bundle.sh
 cargo run            # or: cargo run -- --server https://<host>.<tailnet>.ts.net:8443
 ```
 
-The bundle script signs with your Developer ID and, given a `notarytool`
-keychain profile, notarizes and staples the result. It needs Rust and Go; the
-Command Line Tools are enough on a Mac, no Xcode. On Linux, GPUI needs the usual
-X11 or Wayland development libraries. See [desktop/README.md](desktop/README.md).
+Given a `notarytool` keychain profile the bundle script also notarizes and
+staples. It needs Rust and Go (the Command Line Tools are enough, no Xcode). See
+[desktop/README.md](desktop/README.md) for Linux build notes.
 
 ## Features
 
-**Sessions that outlive the app.** Closing the app or losing signal kills the
-socket, not the session. When you come back the client replays exactly what it
-missed. Past sessions reopen with their conversation and tool output, and older
-history pages in from the transcript as you scroll up.
+**Sessions that outlive the app.** Closing the app or losing signal drops the
+connection, not the session; when you come back the client replays what it
+missed. Past sessions reopen with their conversation and tool output.
 
 **Readable replies.** Markdown as it streams, syntax highlighting, red and green
 diffs for edits, and a changed-files card under every reply that touched files,
@@ -198,17 +191,15 @@ in the app. kunai writes that slash command for you on every start.
 
 **Several Claude accounts.** Add accounts from the app (you sign in to Claude in
 your own browser; no terminal), pick one when you start a session, and move a
-running session to another account when one hits its limit. kunai copies the
-transcript so the other account continues with the whole conversation. Turn on
-failover in Settings and kunai moves a session for you when its account hits a
-usage limit, preferring another Claude account over another model.
+running session to another account when one hits its limit. The other account
+continues with the whole conversation. With failover on (Settings), kunai makes
+that move for you at a usage limit.
 
 **Other models.** Run a session on a Codex or Grok subscription, or GLM with an
 API key. kunai keeps driving the same `claude` CLI and only changes the endpoint
 it calls, so every tool, edit and permission keeps working. The Codex and Grok
-translation runs inside kunai, with nothing extra to download. Codex signs in
-from the app; Grok uses the `grok` CLI's own login. Codex has been verified end
-to end; Grok runs on the same code.
+translation runs inside kunai. Codex is verified end to end; Grok runs on the
+same code.
 
 **Quotas and usage.** The home screen shows each account's 5-hour and 7-day
 quota (and Codex's), read from the CLI itself. The Usage page works out what
@@ -247,8 +238,7 @@ turn it on in Settings).
 checkout of it in phases: survey, find, then an independent pass that tries to
 refute each finding before you see it. You accept or dismiss findings and post
 the review through your own GitHub App, so it appears as a bot rather than as
-you. Settings checks the App's id, key and installation against GitHub before
-saving.
+you.
 
 **Previews.** When an agent starts a dev server, kunai notices the port and can
 forward it to your tailnet, so you can open what it built on your phone.
@@ -260,10 +250,9 @@ work on your tailnet, or publicly through Tailscale Funnel.
 
 **Telegram.** Drive sessions from a Telegram bot with no Tailscale on the phone:
 the bot long-polls outbound, so nothing is exposed. Strangers are let in by a
-pairing code you approve. By default only tool names and paths are sent, never
-file contents or command output. Commands include `/new <path>`, `/sessions`,
-`/use`, `/resume`, `/status`, `/model`, `/mode`, `/get <path>`, `/stop` and
-`/end`; anything else is a prompt.
+pairing code you approve, and by default no file contents or command output is
+sent. `/new <path>` starts a session; anything that is not a command is a
+prompt.
 
 **Reaching it.** Besides the tailnet, kunai can [join your tailnet as its own
 device](#tailnet-device) and can serve devices on your wifi once you set a PIN
@@ -293,9 +282,7 @@ back to the full reply.
 With several machines, the one that served you the app is the **hub**: it holds
 the machine list, discovers peers on the tailnet and sends Web Push. Every other
 machine is a **peer** running the same binary. The app reads the machine list
-from the hub and then talks to each machine's own address directly, so nothing
-is proxied. A peer started with `KUNAI_HUB_URL` forwards its push wake-ups to
-the hub, which holds your phone's subscription.
+from the hub, then talks to each machine directly, so nothing is proxied.
 
 <a id="tailnet-device"></a>
 **kunai as its own tailnet device.** Turn it on in Settings > Network (or with
@@ -304,8 +291,7 @@ and certificate, served on port 443. The machine's own Tailscale app can then be
 absent, off, or signed in to another tailnet. You still need your tailnet and the
 Tailscale app on your phone.
 
-The deep detail, including every design decision and the bugs that shaped it,
-lives in [CLAUDE.md](CLAUDE.md).
+The deep detail lives in [CLAUDE.md](CLAUDE.md).
 
 ## Configuration
 
@@ -320,14 +306,11 @@ variable too:
 | `-public-url` | `KUNAI_PUBLIC_URL` | | This machine's own tailnet origin |
 | `-hub-url` | `KUNAI_HUB_URL` | | On a peer, the hub to forward push wake-ups to |
 | `-model`, `-effort` | `KUNAI_MODEL`, `KUNAI_EFFORT` | | Default model and reasoning effort for new sessions |
-| `-push-email` | `KUNAI_PUSH_EMAIL` | | Contact address for Web Push |
 | `-tsnet` | `KUNAI_TSNET` | `false` | Join the tailnet as a device of its own (the switch in Settings is the usual way) |
 | `-tsnet-hostname` | `KUNAI_TSNET_HOSTNAME` | `kunai-<machine>` | That device's name |
-| `-telegram-token` | `KUNAI_TELEGRAM_TOKEN` | | Seed a Telegram bot token (the app is the easier route) |
-| `-thermal-guard` | `KUNAI_THERMAL_GUARD` | `false` | Turn the thermal guard on by default |
 | `-no-self-update` | `KUNAI_NO_SELF_UPDATE` | `false` | Refuse the in-place self-update |
 
-Run `kunai -h` for the rest (thermal limits, Telegram detail, provider proxies).
+Run `kunai -h` for the rest (push contact, thermal guard, Telegram, provider proxies).
 Accounts live in `~/.kunai/clis.json`, and `~/.kunai/pricing.json` can override
 the Usage page's prices.
 
@@ -349,10 +332,9 @@ curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/main/install.sh | KUNA
   run Claude Code in any directory your user can read. On a tailnet install the
   tailnet is the perimeter, so your Tailscale ACLs decide who that is; bind to
   the tailnet IP, never `0.0.0.0`.
-- **Cross-origin requests are allowed on the tailnet,** which is safe only
-  because the API uses no cookies or credentials there. A local install turns
-  that off and refuses any request whose `Host` is not a loopback name or that
-  carries a cross-site `Origin`, so a web page in your browser cannot drive it.
+- **A local install guards loopback:** it refuses any request whose `Host` is
+  not a loopback name or that carries a cross-site `Origin`, so a web page in
+  your browser cannot drive it.
 - **LAN access is locked by a PIN** of 6 to 12 digits, stored as argon2id. Easy
   PINs are refused, guesses are throttled globally as well as per device and the
   throttle survives restarts, and traffic is encrypted with a self-signed
@@ -360,8 +342,8 @@ curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/main/install.sh | KUNA
   the machine.
 - **Share links and Telegram are narrow on purpose.** A share reaches one
   session, a guest who can send needs your approval, and Bash is withheld at
-  every tier that can prompt. Telegram sends no file contents or command output unless you
-  turn that on.
+  every tier that can prompt. Telegram sends no file contents or command output
+  unless you turn that on.
 - **Push is the only hop outside your network,** through Apple's and Google's
   push services, and it carries a generic wake-up line, never session content
   (not even a session's title, since that is the prompt you typed).
@@ -399,22 +381,10 @@ binaries with checksums and `install.sh`. Every push to `nightly` does the same
 into the moving `nightly` pre-release. Both `main` and `nightly` take changes
 through pull requests.
 
-| Path | What |
-| --- | --- |
-| `cmd/kunai/` | Entry point: flags, TLS, wiring |
-| `internal/claude/` | The stream-json driver for the `claude` CLI; every protocol type is in `protocol.go` |
-| `internal/session/` | Sessions, the replay buffer, permissions, loops |
-| `internal/server/` | HTTP and WebSocket API, history, machines, push, accounts, providers, reviews, previews, shares |
-| `internal/cliproxy/` | In-process Codex and Grok translation |
-| `internal/worktree/`, `internal/checkpoint/` | Worktrees and per-turn snapshots |
-| `internal/telegram/`, `internal/schedule/`, `internal/usagestats/` | The Telegram channel, schedules, the Usage page |
-| `web/` | The Svelte 5 web app (PWA) |
-| `desktop/` | The native desktop app (Rust, GPUI), its own Cargo workspace |
-
-Issues and pull requests are welcome. Run `go test ./...`, `cd web && npm run
-check` and `node web/tests/units.mjs` before opening one, and keep emojis and em
-dashes out of commit messages and docs. [CLAUDE.md](CLAUDE.md) explains how each
-part works and why.
+Issues and pull requests are welcome: run the three test commands above first,
+and keep emojis and em dashes out of commit messages and docs.
+[CLAUDE.md](CLAUDE.md) explains how each part works and why, and is where the
+code layout is described.
 
 ## License
 
