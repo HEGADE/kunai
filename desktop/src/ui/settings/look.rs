@@ -6,21 +6,31 @@
 // The geometry is what the owner checks, so it is written as the few numbers
 // every edge is derived from: the panel's padding (one left edge and one right
 // edge for the title, tabs, machine card and groups), the row inset inside a
-// group (where row text, section labels and "+ Add" sit), and the fixed right
-// column (where every value, status, drop-down, link and switch lines up).
+// group (where row text, section labels and "+ Add" sit), and the one rule for
+// a row's right-hand side: everything it shows (a value, a status, one action,
+// a drop-down, a switch) is one cluster that ENDS on the row inset, so every
+// row in the panel finishes on the same edge and the label keeps the rest.
 
 use gpui::{Rgba, rgb, rgba};
 
 /// The panel's padding: the outer left and right edge of everything in it.
 pub const PAD: f32 = 20.;
 /// A row's inset inside its group; section labels use the same inset.
-pub const INSET: f32 = 12.;
-/// The fixed right-hand column of a row, ending at the row inset.
+pub const INSET: f32 = 14.;
+/// The width of a drop-down or an inline field, so every one in the panel is
+/// the same size and ends on the row inset.
 pub const COL_W: f32 = 170.;
-/// Where text starts inside the column (a drop-down's box starts this far
-/// left of it, so its text lands on the same x as a status dot).
+/// How far a drop-down's text sits inside its box (the box starts this far
+/// left of the cluster, so the text lands where a status would).
 pub const COL_TEXT: f32 = 10.;
-pub const ROW_H: f32 = 40.;
+/// The least a row's label keeps when its right-hand side is long, so a long
+/// value ellipsizes rather than eating the name of the row.
+pub const LABEL_MIN: f32 = 84.;
+/// The gap between a label and its right-hand cluster.
+pub const LABEL_GAP: f32 = 16.;
+/// The gap between a value and the action beside it.
+pub const ACTION_GAP: f32 = 14.;
+pub const ROW_H: f32 = 44.;
 pub const HEADER_H: f32 = 56.;
 pub const TAB: f32 = 36.;
 /// Space between groups.

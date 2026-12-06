@@ -507,7 +507,7 @@ impl SettingsView {
         });
         // A keyed provider without its key cannot run, and says so.
         let col = if keyed.is_some() && !pr.has_token {
-            rows::col().children(rows::status(Dot::Warn, "No API key"))
+            rows::col().child(rows::status(Dot::Warn, "No API key"))
         } else {
             rows::col().child(rows::value(if model.is_empty() { "Added".to_string() } else { model.clone() }))
         };

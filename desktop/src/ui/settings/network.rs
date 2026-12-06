@@ -130,11 +130,11 @@ impl SettingsView {
         );
         let mut note: Option<gpui::Div> = None;
         if n.restarting {
-            group = group.child(rows::row(false).child(rows::label("kunai")).child(rows::col().children(rows::status(Dot::Warn, "Restarting"))));
+            group = group.child(rows::row(false).child(rows::label("kunai")).child(rows::col().child(rows::status(Dot::Warn, "Restarting"))));
             note = Some(rows::note("Back in a few seconds; this reconnects on its own.", None));
         } else if on && st.state == "needs_login" {
             let url = st.auth_url.clone();
-            let mut col = rows::col().children(rows::status(Dot::Warn, "Signed out"));
+            let mut col = rows::col().child(rows::status(Dot::Warn, "Signed out"));
             if !url.is_empty() {
                 col = col.child(div().ml_auto().child(rows::link("node-signin", "Sign in", move |_, _, cx| cx.open_url(&url))));
             }
@@ -150,7 +150,7 @@ impl SettingsView {
             } else {
                 rows::status(Dot::Warn, "On its way")
             };
-            group = group.child(rows::row(false).child(rows::label("Certificate")).child(rows::col().children(cert)));
+            group = group.child(rows::row(false).child(rows::label("Certificate")).child(rows::col().child(cert)));
             if st.serving && !st.cert_ready {
                 // Said, because otherwise a tab times out on a device that
                 // is up, which reads as broken.
@@ -159,14 +159,14 @@ impl SettingsView {
             if let Some(exp) = clock::parse_rfc3339(&st.key_expiry) {
                 let soon = exp - clock::now_secs() < 30 * 86400;
                 let day = clock::day_local(exp, clock::local_offset());
-                let col = if soon { rows::col().children(rows::status(Dot::Warn, day)) } else { rows::col().child(rows::value(day)) };
+                let col = if soon { rows::col().child(rows::status(Dot::Warn, day)) } else { rows::col().child(rows::value(day)) };
                 group = group.child(rows::row(false).child(rows::label("Sign-in expires")).child(col));
                 if soon && note.is_none() {
                     note = Some(rows::warn_note("Turn off key expiry for this device in the Tailscale admin console."));
                 }
             }
         } else if on {
-            group = group.child(rows::row(false).child(rows::label(st.hostname.clone())).child(rows::col().children(rows::status(Dot::Warn, "Connecting"))));
+            group = group.child(rows::row(false).child(rows::label(st.hostname.clone())).child(rows::col().child(rows::status(Dot::Warn, "Connecting"))));
         }
         if st.restart_needed && !n.restarting {
             let what = if on { "Use this address everywhere" } else { "Finish turning it off" };

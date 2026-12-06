@@ -329,10 +329,10 @@ impl SettingsView {
             } else {
                 match r.ready {
                     None => col = col.child(rows::quiet("Checking\u{2026}")),
-                    Some(true) => col = col.children(rows::status(Dot::On, "Signed in")),
+                    Some(true) => col = col.child(rows::status(Dot::On, "Signed in")),
                     Some(false) => {
                         let name = r.name.clone();
-                        col = col.children(rows::status(Dot::Warn, "Signed out")).child(
+                        col = col.child(rows::status(Dot::Warn, "Signed out")).child(
                             div().ml_auto().child(rows::link(SharedString::from(format!("signin-{i}")), "Sign in", cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)))),
                         );
                     }
@@ -361,7 +361,7 @@ impl SettingsView {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .child(rows::label(r.name.clone()).flex_initial().when(r.default, |d| d.font_weight(FontWeight::MEDIUM)))
+                        .child(rows::label(r.name.clone()).flex_initial().min_w_0().when(r.default, |d| d.font_weight(FontWeight::MEDIUM)))
                         .when(r.default, |d| {
                             d.child(div().flex_none().ml(px(8.)).px(px(6.)).py(px(1.)).rounded(px(4.)).bg(l.tag_bg).text_size(px(11.)).text_color(l.text2).child("Default"))
                         }),
