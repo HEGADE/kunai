@@ -18,6 +18,7 @@ pub mod local;
 pub mod model;
 pub mod perf;
 pub mod remote;
+pub mod sound;
 pub mod theme;
 pub mod ui;
 pub mod update;

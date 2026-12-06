@@ -142,6 +142,7 @@ impl SettingsView {
             self.render_fleet(window, cx),
         ];
         out.extend(render_background(cx));
+        out.push(self.render_welcome(cx));
         out.push(self.render_about(cx));
         out
     }

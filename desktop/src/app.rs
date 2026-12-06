@@ -2,6 +2,7 @@
 
 use crate::assets::Assets;
 use crate::theme;
+use crate::ui::onboarding::{self, Main};
 use crate::ui::shell::{Options, Shell};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
@@ -17,6 +18,7 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --session ID      open this live session at start
   --sidebar closed  start with the sidebar closed
   --fixture         show the reference screen without a server
+  --onboarding      show the welcome cards first, as a first run does
   --self-update     check this app's channel for a newer build of the app,
                     install it if there is one, and exit
   --version         print the app's version and channel, and exit
@@ -38,6 +40,9 @@ static DRIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The server this run was started against, for Settings to show.
 static SERVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// --onboarding: the welcome deck at start whether or not this is a first run.
+static ONBOARDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn server() -> Option<&'static str> {
     SERVER.get().map(String::as_str)
@@ -77,6 +82,7 @@ fn parse_args() -> Options {
             "--session" => opts.session = Some(value("--session")),
             "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
             "--fixture" => opts.fixture = true,
+            "--onboarding" => ONBOARDING.store(true, std::sync::atomic::Ordering::Relaxed),
             "--server-check" => {
                 match crate::local::paths() {
                     Some(p) => print!("{}", crate::local::system::report(&p)),
@@ -159,6 +165,7 @@ pub fn run() {
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let deck = welcome_at_start(&opts);
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -171,7 +178,10 @@ pub fn run() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Shell::new(opts, window, cx)),
+            |window, cx| {
+                let shell = cx.new(|cx| Shell::new(opts, window, cx));
+                cx.new(|cx| Main::new(shell, deck, window, cx))
+            },
         )
         .expect("open the main window");
         // The quick panel's shortcut from anywhere on the computer. If the
@@ -191,7 +201,7 @@ pub fn run() {
         let installed = crate::hotkey::install(
             &shortcut,
             move |cx| {
-                let _ = main.update(cx, |shell, _, cx| shell.toggle_quick(cx));
+                let _ = main.update(cx, |root, _, cx| root.shell.update(cx, |shell, cx| shell.toggle_quick(cx)));
             },
             cx,
         );
@@ -204,17 +214,19 @@ pub fn run() {
         // while the overlay is up.
         crate::ui::capture::bind_keys(cx);
         crate::hotkey::on(crate::hotkey::Slot::Capture, move |pressed, cx| {
-            let _ = main.update(cx, |shell, window, cx| {
-                if pressed {
-                    shell.capture_press(window, cx)
-                } else {
-                    shell.capture_release(cx)
-                }
+            let _ = main.update(cx, |root, window, cx| {
+                root.shell.update(cx, |shell, cx| {
+                    if pressed {
+                        shell.capture_press(window, cx)
+                    } else {
+                        shell.capture_release(cx)
+                    }
+                })
             });
         });
         crate::hotkey::on(crate::hotkey::Slot::CaptureCancel, move |pressed, cx| {
             if pressed {
-                let _ = main.update(cx, |shell, _, cx| shell.capture_cancel(cx));
+                let _ = main.update(cx, |root, _, cx| root.shell.update(cx, |shell, cx| shell.capture_cancel(cx)));
             }
         });
         let capture = crate::config::load().capture_shortcut;
@@ -261,6 +273,30 @@ fn keep_on_close<V: 'static>(window: gpui::WindowHandle<V>, cx: &mut App) {
             false
         });
     });
+}
+
+/// The welcome deck to show at start, if any: a first run (not over the
+/// fixture, which is a picture of the app), or --onboarding. A first run is
+/// marked as started at once, so quitting halfway shows it again next time.
+fn welcome_at_start(opts: &Options) -> Option<onboarding::Options> {
+    let forced = ONBOARDING.load(std::sync::atomic::Ordering::Relaxed);
+    let first = !opts.fixture && crate::config::needs_onboarding();
+    if !forced && !first {
+        return None;
+    }
+    let mut deck = onboarding::Options::new(&opts.server);
+    if first {
+        deck.start_at = crate::config::load().onboarding_card;
+        crate::config::set_onboarded(false);
+    }
+    Some(deck)
+}
+
+/// Settings > This app > Show welcome again: the deck, in front of the shell.
+pub fn show_welcome(cx: &mut App) {
+    let Some(w) = MAIN_WINDOW.with(|m| m.get()).and_then(|w| w.downcast::<Main>()) else { return };
+    let server = server().unwrap_or(DEFAULT_SERVER).to_string();
+    let _ = w.update(cx, |root, window, cx| root.show_deck(onboarding::Options::new(&server), window, cx));
 }
 
 thread_local! {
