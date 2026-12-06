@@ -342,6 +342,7 @@ func (m *cliproxyManager) supervise(ctx context.Context) {
 	for ctx.Err() == nil {
 		logf, _ := os.OpenFile(m.logPath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		cmd := exec.CommandContext(ctx, m.binPath(), "--config", m.configPath())
+		diesWithUs(cmd)
 		if logf != nil {
 			cmd.Stdout, cmd.Stderr = logf, logf
 		}

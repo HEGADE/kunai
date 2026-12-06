@@ -363,7 +363,12 @@ func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	if p := s.providerNamed(r.URL.Query().Get("cli")); p != nil {
 		prof := s.providerProfile(*p)
 		base, key = prof.Env["ANTHROPIC_BASE_URL"], prof.Env["ANTHROPIC_AUTH_TOKEN"]
-	} else if s.cliproxy != nil {
+	} else if s.cliproxy != nil && s.anyProviderNeedsSidecar() {
+		// Only when some provider really relies on the sidecar. Asking for a
+		// model list must never be what starts it: Settings asks with no
+		// provider named, and that alone used to download and run the 40MB
+		// sidecar on a machine whose Codex and Grok both go through the
+		// native proxies.
 		s.ensureCLIProxy()
 		base, key = s.cliproxy.BaseURL(), s.cliproxy.APIKey()
 	}
