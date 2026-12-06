@@ -1,9 +1,10 @@
-// The Calm sidebar, open: 268px, wordmark, nav, Pinned, Working and Recent.
+// The Calm sidebar, open: 268px, wordmark, nav, the session list, and the
+// foot (sidebarfoot.rs) pinned under a hairline.
 // Closed it folds into the rail (rail.rs). Sizes are the mockup's CSS
 // (calm-base.html) in pixels. What goes in which section is api::sidebar's to
 // decide (the web's rules).
 
-use super::tint::{self, Tint, square};
+use super::tint::{Tint, square};
 use super::{Screen, Shell, lights_inset, no_drag, now_ms};
 use crate::api::chat::clock;
 use crate::app::{NewSession, Search, ToggleSidebar};
@@ -25,9 +26,9 @@ pub(super) const HOVER: u32 = 0xf8f6f2;
 pub(super) const SELECTED: u32 = 0xfdfcfa;
 /// The open sidebar's width.
 pub(super) const SIDEBAR_W: f32 = 268.;
-/// The account card at the foot of the sidebar, and its hover.
-pub(super) const CARD: u32 = 0xfaf8f5;
-const CARD_HOVER: u32 = 0xfdfcfa;
+/// The active nav row: a soft fill a step darker than the sidebar's ground,
+/// across the whole row.
+const NAV_ON: u32 = 0xe6e2da;
 
 impl Shell {
     pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -90,14 +91,6 @@ impl Shell {
             .child(
                 nav_item("nav-reviews", square("eye", Tint::Purple), "Reviews", None, None, screen == Screen::Reviews)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Reviews, cx))),
-            )
-            .child(
-                nav_item("nav-usage", square("chart-bar", Tint::Green), "Usage", None, None, screen == Screen::Usage)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
-            )
-            .child(
-                nav_item("nav-settings", square("gear-six", Tint::Grey), "Settings", None, None, self.settings_open())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
             );
 
         let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
@@ -164,7 +157,8 @@ impl Shell {
             .child(nav)
             .child(list)
             .children(self.update_pill(cx))
-            .child(self.account(cx))
+            // Usage, Settings and the account, under a hairline (sidebarfoot.rs).
+            .child(self.sidebar_foot(cx))
             .into_any_element()
     }
 
@@ -254,85 +248,6 @@ impl Shell {
         super::rowmotion::arrive(&rid_anim, el, change, opened)
     }
 
-    /// The footer: which account new work runs on and how much of its quota
-    /// is gone, and (only when there is more than one machine, or this one
-    /// cannot be reached) which machine. The whole strip opens the account
-    /// card (account.rs). No initial in a circle: it named nothing, and the
-    /// account's own mark says which account it is.
-    fn account(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        let account = self.current_account();
-        let mark = crate::ui::brand::mark(self.brand_on(&self.menu_machine(), &account), 16.);
-        let open = cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx));
-        let session = self.session_quota(&account);
-        let fleet = self.machine_labels().len() > 1 && self.fixture_rows.is_none();
-        let offline = self.offline.is_some();
-        // One line that reads as a sentence, "Claude on linux": two loose words
-        // stacked under a logo did not say what they were or that they open
-        // anything. The machine is named only when there is more than one.
-        let place: Option<(String, gpui::Rgba)> = if offline {
-            Some((format!("{} offline", self.machine_name()), t.ask))
-        } else if fleet {
-            Some((format!("on {}", self.machine_name()), t.text3))
-        } else {
-            None
-        };
-        // A soft card: the account in its tinted square, its name and where it
-        // runs, how much of the 5-hour window is gone, and that as a thin bar
-        // under it, so the number has a shape too.
-        let frac = session.map(|p| (p / 100.).clamp(0., 1.) as f32);
-        let line = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(tint::mark_square(mark))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(5.))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(div().flex_none().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(account))
-                    .children(place.map(|(p, c)| {
-                        div().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.5)).text_color(c).child(p)
-                    })),
-            )
-            .children(session.map(|p| {
-                div().flex_none().text_size(px(11.5)).text_color(t.text3).child(format!("{}% of 5h", p.round() as i64))
-            }))
-            // It is a switcher, and says so.
-            .child(ico("caret-up-down", 13., t.text3));
-        div()
-            .id("account")
-            .flex_none()
-            .mt(px(8.))
-            .px(px(8.))
-            .py(px(8.))
-            .rounded(px(12.))
-            .bg(rgb(CARD))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(CARD_HOVER)))
-            .flex()
-            .flex_col()
-            .child(line)
-            .children(frac.map(|f| {
-                div()
-                    .mt(px(9.))
-                    .mx(px(2.))
-                    .h(px(3.))
-                    .rounded(px(2.))
-                    .bg(rgb(QUOTA_TRACK))
-                    // An empty window draws an empty track: a 2% stub at 0%
-                    // claimed a use that never happened.
-                    .when(f > 0., |d| d.child(crate::ui::motion::fill("quota-fill", div().h_full().rounded(px(2.)).bg(quota_color(f)), f.max(0.02))))
-            }))
-            .on_click(open)
-            .into_any_element()
-    }
-
     /// How much of `account`'s 5-hour window is gone, in percent, if known.
     pub(super) fn session_quota(&self, account: &str) -> Option<f64> {
         let quota = self.quotas.get(account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
@@ -354,7 +269,7 @@ pub(super) fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") { format!("\u{2318}{key}") } else { format!("Ctrl+{key}") }
 }
 
-fn nav_item(
+pub(super) fn nav_item(
     id: &'static str,
     icon: AnyElement,
     label: &'static str,
@@ -373,7 +288,7 @@ fn nav_item(
         .gap(px(10.))
         .text_size(px(14.))
         .cursor_pointer()
-        .when(active, |d| d.bg(rgb(SELECTED)).shadow_xs().font_weight(FontWeight::MEDIUM))
+        .when(active, |d| d.bg(rgb(NAV_ON)).font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.hover(|s| s.bg(rgb(HOVER))))
         .child(icon)
         .child(label)

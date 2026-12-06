@@ -22,6 +22,7 @@ mod net;
 mod overlay;
 mod share;
 mod sidebar;
+mod sidebarfoot;
 mod updatepill;
 pub mod toast;
 mod topbar;
