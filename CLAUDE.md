@@ -2552,6 +2552,18 @@ workspace and is not part of the Go build or the release workflow yet.
   first makes it land. `examples/xpress.rs` presses keys at the X server
   itself, which is the only way to prove a system-wide shortcut: press and
   release must be paced like fingers, or the listener rightly ignores it.
+- **The fast loop** is `scripts/preview.sh EXAMPLE out.png [secs] [-- flags]`:
+  it builds one of `examples/` (conversation, settings, quick, screens; each
+  header lists its flags, and most need no server), shoots it on a display of
+  its own and stops both the app and the display. Start there, not with the
+  full app. Three things made agents slow, all measured: a fresh
+  `CARGO_TARGET_DIR` rebuilds GPUI from scratch (an hour), so everything uses
+  the one shared dir, which the script sets; that dir takes one build at a
+  time, and agents in different worktrees also rebuild each other's copy of
+  the crate (a 29s build became a 217s check with three running), so run ONE
+  desktop agent at a time; and full debug info made the debug binary 998MB,
+  which is why `[profile.dev]` keeps line tables only. `shot.sh` leaves its
+  Xvfb running by design (a reused display); `preview.sh` does not.
 - **The PWA is the specification of behaviour and words, never of the look.**
   Every desktop screen is designed fresh in Calm; a reskinned PWA layout is
   the thing the owner rejected. One file per job (split past ~600 lines) and

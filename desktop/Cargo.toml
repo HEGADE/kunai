@@ -79,9 +79,16 @@ async-process = { git = "https://github.com/zed-industries/async-process.git", r
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 
 [profile.dev]
+# Line tables only: a panic still names the file and line, but the debug
+# binary is not a gigabyte. Full debug info made it 998MB, and writing that out
+# was most of every rebuild after a one-line change. Nobody steps through this
+# app in a debugger; set CARGO_PROFILE_DEV_DEBUG=true for the day somebody does.
+debug = "line-tables-only"
+
 # Dependencies optimised even in debug builds: GPUI is unusably slow otherwise.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
