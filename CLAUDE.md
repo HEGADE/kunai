@@ -2494,6 +2494,22 @@ workspace and is not part of the Go build or the release workflow yet.
   another computer over SSH with a key or a password (pure-Rust `russh`),
   host key trusted on first use and kept in the app's own known_hosts, the
   installer carried inside the app. Credentials are used for the install only.
+- **Worktrees** (`api/worktrees.rs`, `ui/shell/wtstart.rs`, `worktree.rs`):
+  the new-session "This checkout" pill is where a worktree is chosen, and
+  picking New worktree keeps its panel open for the optional name (the
+  branch preview) and the setup command, shown before anything runs. The
+  session's card merges, opens a pull request and discards; every refusal
+  goes through `worktrees::explain`, which turns the server's sentence into
+  the step to take and the folder to take it in (a dirty main checkout, a
+  conflict left for you, a checkout on another branch).
+- **The session menu** (`ui/shell/sessionmenu.rs`) is one menu for the top
+  bar's caret and a sidebar row's right-click: icons, a key per item while
+  it is open (single letters, no modifier glyphs, which not every face
+  carries), quiet groups, Close and Delete apart and tinted. It heads with
+  the current state (Pinned, Snoozed until 6 PM). Snooze is a flyout with
+  each time spelled out; a duplicate time (Sunday's "next week" is
+  tomorrow) is dropped. Delete is offered for live sessions too, closing
+  first, because the server refuses to delete a running session's transcript.
 - **GLM (z.ai)** is a provider kind (an API key, no proxy); its endpoint,
   models and prices live in `internal/server/glm.go`. A provider's 401/403 ends
   the turn at once (`internal/session/authfail.go`), because the CLI retries a
