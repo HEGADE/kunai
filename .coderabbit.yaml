@@ -1,0 +1,52 @@
+# Automated review settings.
+#
+# Two things matter here. Reviews run on pull requests into nightly as well as
+# main, because every change now lands on nightly through a pull request and
+# the default only reviews the default branch. And generated or binary files
+# are skipped: internal/webui/dist is the built web app, committed on purpose
+# so the Go binary can embed it, and it changes in every web pull request.
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - nightly
+      - main
+  path_filters:
+    - "!internal/webui/dist/**"
+    - "!go.sum"
+    - "!web/package-lock.json"
+    - "!desktop/Cargo.lock"
+    # Art and fonts only: desktop/assets/mac holds the server's launch agent
+    # definition, which is configuration and stays reviewed.
+    - "!desktop/assets/AppIcon.iconset/**"
+    - "!desktop/assets/dmg/**"
+    - "!desktop/assets/fonts/**"
+    - "!desktop/assets/icons/**"
+    - "!**/*.png"
+    - "!**/*.icns"
+    - "!**/*.ttf"
+  path_instructions:
+    - path: "**/*"
+      instructions: >-
+        Project rules: no em dashes, emojis or co-author lines in commits, docs
+        or comments; files stay under about 600 lines (one file per job); the
+        web app is the specification for the desktop app's behaviour and
+        words, never its look. CLAUDE.md records invariants that were bugs
+        before; flag any change that regresses one.
+    - path: "desktop/**/*.rs"
+      instructions: >-
+        Desktop app on GPUI. Flag animations or timers that keep requesting
+        frames when nothing is changing, notify() calls broader than needed,
+        and per-frame allocations in render paths.
+    - path: "internal/**/*.go"
+      instructions: >-
+        Go server. A claude process must never be bound to an HTTP request
+        context; push payloads carry a generic wake-up string only; the share
+        gate must never serve owner-only routes. Flag anything that breaks
+        these.
