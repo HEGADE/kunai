@@ -6,8 +6,9 @@
 // the instant the key went down, so the screen looks frozen while you point.
 // The window under the pointer wears a clay outline and its name; scrolling
 // widens to the window holding it and on to the whole screen; dragging takes
-// an area instead; a click holds the selection. The card by the pointer says
-// where it is going and shows the words as they are heard.
+// an area instead; a click holds the selection. A pill at the bottom centre
+// says where it is going and that the mic is listening, with the words as
+// they are heard in a subtitle above it.
 //
 // The overlay only knows what is on screen and what is selected. Listening,
 // choosing the session and sending belong to whoever opened it (the shell,
@@ -15,7 +16,7 @@
 // `selection` when the key comes up.
 //
 //   select.rs   what is selected: the widening chain, a dragged area (pure)
-//   card.rs     the card by the pointer, and where it goes (pure placement)
+//   card.rs     the pill and the subtitle at the bottom centre (pure layout)
 //   listen.rs   one hold of the mic for the card: words, level, timer
 //   still.rs    the still as an image GPUI can draw
 //   window.rs   the overlay's window, over everything on the display
@@ -288,18 +289,22 @@ fn outline(r: Rect) -> impl IntoElement {
 }
 
 /// The clay name tag and the dark hint beside it, above the selection's
-/// top-left corner (inside it when there is no room above).
-fn tag(sel: &Choice, locked: bool, screen: Rect) -> impl IntoElement {
+/// top-left corner (inside it when there is no room above). The hint is two
+/// short lines: what the pointer can do, then how to finish, which keeps the
+/// pill at the bottom free of instructions.
+fn tag(sel: &Choice, locked: bool, key: &str, screen: Rect) -> impl IntoElement {
     let t = theme::calm();
     const H: f32 = 26.;
-    let above = sel.rect.y - H - 8. >= screen.y;
-    let y = if above { sel.rect.y - H - 8. } else { sel.rect.y + 8. };
+    /// The hint's height: two lines and its padding.
+    const HINT_H: f32 = 42.;
+    let above = sel.rect.y - HINT_H - 8. >= screen.y;
+    let y = if above { sel.rect.y - HINT_H - 8. } else { sel.rect.y + 8. };
     let x = (sel.rect.x + if above { 0. } else { 8. }).max(screen.x + 6.);
     let hint = match (sel.kind, locked) {
         (Kind::Area, _) => "scroll to go back to windows",
         (_, true) => "held \u{b7} click to pick again",
-        (Kind::Screen, false) => "scroll back to narrow \u{b7} drag for an area",
-        (Kind::Window, false) => "scroll to widen \u{b7} drag for an area",
+        (Kind::Screen, false) => "scroll back to narrow \u{b7} drag for an area \u{b7} click to keep",
+        (Kind::Window, false) => "scroll to widen \u{b7} drag for an area \u{b7} click to keep",
     };
     let chip = |bg: gpui::Rgba, color: gpui::Rgba, weight: FontWeight, text: SharedString| {
         div()
@@ -320,23 +325,56 @@ fn tag(sel: &Choice, locked: bool, screen: Rect) -> impl IntoElement {
     if label.chars().count() > 48 {
         label = label.chars().take(47).collect::<String>() + "\u{2026}";
     }
+    let finish = div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .text_color(rgba(0xe9e6dfb3))
+        .child("release")
+        .child(
+            div()
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(rgba(0xffffff1a))
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .text_color(t.canvas)
+                .child(SharedString::from(key.to_string())),
+        )
+        .child("to send \u{b7} esc to cancel");
+    let hint = div()
+        .flex_none()
+        .h(px(HINT_H))
+        .px(px(10.))
+        .rounded(px(7.))
+        .bg(rgba(0x16151ae6))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.canvas)
+        .whitespace_nowrap()
+        .child(hint)
+        .child(finish);
     div()
         .absolute()
         .left(px(x))
         .top(px(y))
         .flex()
+        .when(above, |d| d.items_end())
         .gap(px(6.))
         .font_family(theme::SANS)
         .child(chip(rgb(CLAY), rgb(0xffffff), FontWeight::MEDIUM, label.into()))
-        .child(chip(rgba(0x16151ae6), t.canvas, FontWeight::NORMAL, hint.into()))
+        .child(hint)
 }
 
 impl Render for CaptureOverlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sel = self.selection();
         let locked = self.held.is_some() || self.area.is_some();
-        let card_size = (card::WIDTH, card::height(&self.card));
-        let at = card::place(self.pointer, card_size, sel.rect, self.screen);
         div()
             .id("capture")
             .key_context(CONTEXT)
@@ -354,7 +392,7 @@ impl Render for CaptureOverlay {
             .on_scroll(cx.listener(Self::on_wheel))
             .child(img(self.image.clone()).absolute().left_0().top_0().size_full().object_fit(ObjectFit::Fill))
             .child(outline(sel.rect))
-            .child(tag(&sel, locked, self.screen))
-            .child(card::render(&self.card, at))
+            .child(tag(&sel, locked, &self.card.key, self.screen))
+            .child(card::render(&self.card, self.screen, window))
     }
 }
