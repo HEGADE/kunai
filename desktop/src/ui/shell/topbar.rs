@@ -91,7 +91,7 @@ impl Shell {
                         let id = this.open.as_ref().map(|o| o.id.clone()).or_else(|| this.selected.clone());
                         if let Some(id) = id {
                             let at = Shell::under_bar(this.title_x(window));
-                            this.open_menu(&id, at, cx);
+                            this.open_menu(&id, at, window, cx);
                         }
                     }))
             });

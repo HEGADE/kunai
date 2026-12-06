@@ -26,6 +26,7 @@ pub mod toast;
 mod topbar;
 mod worktree;
 mod wtstart;
+mod sessionmenu;
 mod previews;
 mod quick;
 mod sessions;
@@ -1318,24 +1319,6 @@ impl Shell {
         });
     }
 
-    /// Removes a past session for good.
-    fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        let sid = id.to_string();
-        self.call_for(&sid.clone(), cx, { let s = sid.clone(); move |c| c.delete_history(&s) }, move |this, res, cx| match res {
-            Ok(()) => {
-                this.history.retain(|h| h.id != sid);
-                if let Some(Overlay::Palette(p)) = this.overlay.as_mut()
-                    && let Some(all) = p.all.as_mut()
-                {
-                    all.retain(|h| h.id != sid);
-                }
-                toast::success(cx, "Deleted", None);
-                this.kick();
-            }
-            Err(e) => toast::error(cx, "Could not delete it", Some(format!("{e:#}"))),
-        });
-    }
-
     /// Moves the open session to another account, or picks the account a new
     /// session starts on.
     fn choose_account(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1669,6 +1652,7 @@ impl Render for Shell {
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| this.menu_key(ev, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.collapsed = !this.collapsed;
                 cx.notify();
