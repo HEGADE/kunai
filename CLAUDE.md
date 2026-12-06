@@ -2492,6 +2492,18 @@ workspace and is not part of the Go build or the release workflow yet.
   150-turn session: idle frames 1.5/s to 0.13/s, idle CPU 89 to 25 ms/s.
   `KUNAI_DESKTOP_PERF=1` prints per-second render, build and parse counts and
   private memory (`src/perf.rs`), which is how to check any of this.
+- **A token does not rebuild the session.** `ChatState::conversation` runs for
+  every streamed token, and it used to rebuild every turn (steps, diffs,
+  footers) from the items each time, so a token cost the whole session. The
+  finished turns are now kept (`api/chat/turns.rs`, `TurnCache`), keyed on
+  `ChatState::version`, which `apply` bumps for every event except `delta`,
+  `thinking` and `agents` (the only ones that leave the items and tool results
+  alone). The rule that keeps this correct: **anything that changes `items` or
+  `tool_results` outside `apply` must bump `version`**, as `prepend_older`
+  does; a test rebuilds from scratch after every event and compares. A step's
+  output is an `Arc<str>` because the kept turns are still cloned into each
+  view model. Measured on a synthetic 300-turn session: 92 ms per token to
+  5.2 ms; the rest is that clone (see the PR for the next step).
 - **Headless development:** `scripts/shot.sh out.png [wait] [args]` runs the
   app on an Xvfb display sized to the window with Vulkan on the NVIDIA GPU and
   screenshots it. There is no input simulator on the Linux box, so the app

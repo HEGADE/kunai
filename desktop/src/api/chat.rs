@@ -9,11 +9,15 @@
 use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, LoopStatus, ProjectInfo};
 use crate::model::{
     AgentRun, Block, Conversation, DiffKind, DiffLine, Divider, FileChip, FileDiff, Id, LiveActivity, LoopRun, PermissionAsk,
-    Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter, UserMessage,
+    Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter,
 };
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
+use turns::{TurnCache, finish_turn};
+
+mod turns;
 
 /// What a finished turn reported on its `result` frame. The cost is already
 /// this turn's own (the server takes the difference of the running total).
@@ -111,6 +115,10 @@ pub struct ChatState {
     pub id: String,
     epoch: String,
     items: Vec<Item>,
+    /// Counts changes to what the turns are built from (items, tool results),
+    /// so the cache below knows when it is stale.
+    version: u64,
+    turn_cache: RefCell<Option<TurnCache>>,
     next_key: u64,
     older_key: u64,
     streaming: String,
@@ -169,6 +177,8 @@ impl ChatState {
             id: id.to_string(),
             epoch: String::new(),
             items: Vec::new(),
+            version: 0,
+            turn_cache: RefCell::new(None),
             next_key: KEY_BASE,
             older_key: KEY_BASE,
             streaming: String::new(),
@@ -321,6 +331,7 @@ impl ChatState {
             }
         }
         self.older_key -= n;
+        self.version += 1;
         let added = page.len();
         page.append(&mut self.items);
         self.items = page;
@@ -349,6 +360,11 @@ impl ChatState {
     pub fn apply(&mut self, ev: AppEvent, now_ms: i64) {
         if ev.seq != 0 {
             self.last_seq = self.last_seq.max(ev.seq);
+        }
+        // Only these leave the items and tool results alone, and they are the
+        // frequent ones: a token, a thought, an agent's progress.
+        if !matches!(ev.t.as_str(), "delta" | "thinking" | "agents") {
+            self.version += 1;
         }
         match ev.t.as_str() {
             "hello" => {
@@ -606,128 +622,26 @@ impl ChatState {
     pub fn conversation(&self, now_ms: i64, versions: &HashMap<String, String>) -> Conversation {
         crate::perf::count(crate::perf::Counter::BuildConversation);
         let running = self.running();
-        let mut turns: Vec<Turn> = Vec::new();
-        let mut edits: Vec<Vec<(String, Value)>> = Vec::new();
-        let mut stats: Vec<Option<TurnStats>> = Vec::new();
-        // Whether the last turn can still take assistant messages: a divider
-        // closes it, so what Claude says next is a turn of its own.
-        let mut open = false;
-        for item in &self.items {
-            match item {
-                Item::User { key, text, attachments, seq } => {
-                    turns.push(Turn {
-                        user: Some(UserMessage {
-                            text: text.clone(),
-                            attachments: attachments
-                                .iter()
-                                .map(|a| FileChip {
-                                    name: if a.name.is_empty() { a.id.clone() } else { a.name.clone() },
-                                    media_type: a.media_type.clone(),
-                                })
-                                .collect(),
-                        }),
-                        key: *key,
-                        seq: (*seq > 0).then_some(*seq),
-                        ..Default::default()
-                    });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = true;
-                }
-                Item::Assistant { key, blocks, stats: st } => {
-                    if !open {
-                        turns.push(Turn { key: *key, ..Default::default() });
-                        edits.push(Vec::new());
-                        stats.push(None);
-                        open = true;
-                    }
-                    let turn = turns.last_mut().unwrap();
-                    let turn_edits = edits.last_mut().unwrap();
-                    if let Some(st) = st {
-                        turn.duration_ms = st.duration_ms;
-                        *stats.last_mut().unwrap() = Some(st.clone());
-                    }
-                    for b in blocks {
-                        match b.kind.as_str() {
-                            "text" if !b.text.trim().is_empty() => push_text(&mut turn.blocks, &b.text),
-                            "thinking" if !b.text.trim().is_empty() => turn.blocks.push(Block::Thinking(b.text.trim().to_string())),
-                            "tool_use" => {
-                                let input = b.input.clone().unwrap_or(Value::Null);
-                                let step = self.step(&b.name, &input, &b.id);
-                                if matches!(b.name.as_str(), "Edit" | "MultiEdit" | "Write") {
-                                    turn_edits.push((b.name.clone(), input));
-                                }
-                                match turn.blocks.last_mut() {
-                                    Some(Block::Steps { steps, .. }) => steps.push(step),
-                                    _ => turn.blocks.push(Block::Steps { summary: String::new(), steps: vec![step] }),
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Item::Compact { key, pre, post, trigger } => {
-                    turns.push(Turn {
-                        key: *key,
-                        divider: Some(Divider::Compact { pre: *pre, post: *post, auto: trigger == "auto" }),
-                        ..Default::default()
-                    });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = false;
-                }
-                Item::Loop { key, status } => {
-                    turns.push(Turn { key: *key, divider: Some(loop_divider(status)), ..Default::default() });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = false;
-                }
-                Item::Project { key, info } => {
-                    turns.push(Turn {
-                        key: *key,
-                        divider: Some(Divider::Project { name: info.name.clone(), path: info.path.clone() }),
-                        ..Default::default()
-                    });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = false;
-                }
+        let provider = self.is_provider();
+        let (mut turns, mut tail, open) = {
+            let mut cache = self.turn_cache.borrow_mut();
+            if cache.as_ref().is_none_or(|c| c.version != self.version || c.provider != provider) {
+                *cache = Some(self.build_turns(provider));
             }
-        }
+            let c = cache.as_ref().expect("just built");
+            (c.done.clone(), c.last.clone().into_iter().collect::<Vec<_>>(), c.open)
+        };
         if !self.streaming.is_empty() {
             if !open {
-                turns.push(Turn { key: self.next_key + 1, ..Default::default() });
-                edits.push(Vec::new());
-                stats.push(None);
+                tail.push((Turn { key: self.next_key + 1, ..Default::default() }, Vec::new(), None));
             }
-            push_text(&mut turns.last_mut().unwrap().blocks, &self.streaming);
+            push_text(&mut tail.last_mut().expect("just pushed").0.blocks, &self.streaming);
         }
-
-        let last = turns.len().saturating_sub(1);
-        let provider = self.is_provider();
-        for (i, ((turn, turn_edits), st)) in turns.iter_mut().zip(edits).zip(stats).enumerate() {
-            let groups = turn.blocks.iter().filter(|b| matches!(b, Block::Steps { .. })).count();
-            let in_flight = running && i == last;
-            let n_blocks = turn.blocks.len();
-            for (j, b) in turn.blocks.iter_mut().enumerate() {
-                if let Block::Steps { summary, .. } = b {
-                    *summary = if in_flight && j + 1 == n_blocks {
-                        "Working".into()
-                    } else if let (Some(d), 1) = (turn.duration_ms, groups) {
-                        format!("Worked for {}", fmt_duration(d))
-                    } else {
-                        "Worked".into()
-                    };
-                }
-            }
-            // What this turn changed, after the reply: the web's TurnChanges card,
-            // fed from the turn's own Edit/Write inputs.
-            if !in_flight {
-                turn.blocks.extend(file_diffs(&turn_edits).into_iter().map(Block::Diff));
-                if turn.divider.is_none() && !turn.blocks.is_empty() {
-                    turn.footer = footer(&turn.blocks, st.as_ref(), provider);
-                }
-            }
+        let last = (turns.len() + tail.len()).saturating_sub(1);
+        for (mut turn, turn_edits, st) in tail {
+            let in_flight = running && turns.len() == last;
+            finish_turn(&mut turn, turn_edits, st, in_flight, provider);
+            turns.push(turn);
         }
 
         let started = self.turn_started_ms;
@@ -916,7 +830,7 @@ impl ChatState {
                 let text = strip_line_numbers(r.content.trim_end_matches('\n'));
                 StepOutput {
                     image: (!r.is_error).then(|| image_result_path(&text, &path)).flatten(),
-                    text,
+                    text: text.into(),
                     is_error: r.is_error,
                     truncated: r.truncated,
                 }
@@ -1451,7 +1365,7 @@ mod tests {
         assert_eq!(context_window("gpt-5.5"), 272_000);
     }
 
-    fn ev(json: &str) -> AppEvent {
+    pub(super) fn ev(json: &str) -> AppEvent {
         AppEvent::parse(json).unwrap()
     }
 
