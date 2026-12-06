@@ -774,6 +774,14 @@
         Out of quota · finding an account with headroom…
       </span>
     </div>
+  {:else if chat.pendingCli}
+    <!-- A switch asked for while the agent works waits for it: moving respawns
+         the process, which used to kill the command it was running. Said here,
+         or the pill naming the old account reads as a pick that did not take. -->
+    <div class="ratebanner">
+      <span class="rl">Moves to {chat.pendingCli} once it finishes what it is doing</span>
+      <button onclick={() => app.switchAccount(chat.cli || accounts[0])}>Stay on {chat.cli || accounts[0]}</button>
+    </div>
   {:else if rateLimitedNow && chat.rateLimit}
     <div class="ratebanner">
       <span class="rl">Rate-limited · {chat.rateLimit.window === 'seven_day' ? 'weekly' : '5-hour'} quota resets in {resetRel(chat.rateLimit.resetsAt)}</span>

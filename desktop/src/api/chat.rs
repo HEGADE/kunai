@@ -152,6 +152,10 @@ pub struct ChatState {
     pub failover: bool,
     /// Why the last failover stopped without moving the session.
     pub failover_note: String,
+    /// The account a switch waits to move the session to once its turn is
+    /// over; empty when none waits. A move respawns the process, so a switch
+    /// made mid-turn waits rather than cutting the work off.
+    pub pending_cli: String,
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
@@ -198,6 +202,7 @@ impl ChatState {
             cli: String::new(),
             failover: false,
             failover_note: String::new(),
+            pending_cli: String::new(),
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
@@ -410,6 +415,7 @@ impl ChatState {
                 if self.failover {
                     self.failover_note.clear();
                 }
+                self.pending_cli = ev.pending_cli.clone();
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
@@ -540,6 +546,7 @@ impl ChatState {
                     self.set_state(ev.state, now_ms);
                 }
             }
+            "account_pending" => self.pending_cli = ev.pending_cli,
             "failover" => {
                 self.failover = ev.failover_state == "deciding";
                 if self.failover {
@@ -708,6 +715,8 @@ impl ChatState {
             server: None,
             failover: if self.failover {
                 Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()))
+            } else if !self.pending_cli.is_empty() {
+                Some((true, format!("Moves to {} once it finishes what it is doing", self.pending_cli)))
             } else {
                 (!self.failover_note.is_empty()).then(|| (false, self.failover_note.clone()))
             },
@@ -1537,6 +1546,21 @@ mod tests {
         c.apply(ev(r#"{"t":"failover","failover_state":"deciding"}"#), 0);
         c.apply(ev(r#"{"t":"failover"}"#), 0);
         assert!(c.conversation(0, &HashMap::new()).failover.is_none());
+    }
+
+    // A switch made mid-turn waits for the turn, and the composer says where
+    // the session is going; a hello carries it to a late attach, and the wait
+    // ending (moved, or taken back) clears the line.
+    #[test]
+    fn a_waiting_switch_is_said_until_it_happens() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","state":"running","pending_cli":"work"}"#), 0);
+        let f = c.conversation(0, &HashMap::new()).failover.unwrap();
+        assert!(f.0 && f.1.contains("Moves to work"), "{f:?}");
+        c.apply(ev(r#"{"t":"account_pending"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).failover.is_none());
+        c.apply(ev(r#"{"t":"account_pending","pending_cli":"personal"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).failover.unwrap().1.contains("personal"));
     }
 
     // A picture queued with no words drew an empty dashed bubble: the queue

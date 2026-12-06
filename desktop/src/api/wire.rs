@@ -90,6 +90,10 @@ pub struct AppEvent {
     // hello / failover: "deciding" while auto-failover looks for an account
     // with headroom, else empty.
     pub failover_state: String,
+
+    // hello / account_pending: the account a switch waits to move the session
+    // to once it has finished what it is doing; empty when none waits.
+    pub pending_cli: String,
 }
 
 impl AppEvent {
@@ -298,6 +302,8 @@ pub struct Meta {
     pub turn_started_at: i64,
     pub turn_ended_at: i64,
     pub running_agents: i64,
+    /// An account switch asked for mid-turn, waiting for the turn to end.
+    pub pending_cli: String,
     pub pinned: bool,
     pub workspace: String,
     pub repo: String,

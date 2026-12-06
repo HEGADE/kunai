@@ -14,11 +14,17 @@ pub struct Client {
     agent: ureq::Agent,
 }
 
+/// How this app names itself to a kunai server, so the server's log can say
+/// which app asked for something (an account switch nobody remembers making,
+/// say). Never anything about the person.
+pub(crate) const USER_AGENT: &str = concat!("kunai-desktop/", env!("CARGO_PKG_VERSION"));
+
 impl Client {
     /// `base` is the server's origin, e.g. `http://127.0.0.1:8443`.
     pub fn new(base: &str) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
+            .user_agent(USER_AGENT)
             .build()
             .into();
         Client { base: base.trim_end_matches('/').to_string(), agent }
@@ -206,6 +212,7 @@ impl Client {
     pub(crate) fn request_within(&self, method: &str, path: &str, body: Option<serde_json::Value>, secs: u64) -> Result<String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(secs)))
+            .user_agent(USER_AGENT)
             .http_status_as_error(false)
             .build()
             .into();

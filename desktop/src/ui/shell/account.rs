@@ -139,7 +139,11 @@ impl Shell {
             return cx.notify();
         }
         let Some(id) = self.open.as_ref().map(|o| o.id.clone()) else { return };
-        if self.moving_to(&id).is_none() && self.session_account(&id).eq_ignore_ascii_case(&name) {
+        // Picking the account it is on does nothing, unless a switch made
+        // mid-turn is waiting: then it is how the switch is taken back.
+        let waiting = self.tab_session(&id).is_some_and(|o| !o.chat.pending_cli.is_empty());
+        let staying = self.session_account(&id).eq_ignore_ascii_case(&name);
+        if self.moving_to(&id).is_none() && !waiting && staying {
             return;
         }
         self.move_seq += 1;
@@ -151,6 +155,13 @@ impl Shell {
                 this.account_move = None;
             }
             match res {
+                Ok(meta) if !meta.pending_cli.is_empty() => {
+                    // Mid-turn: the move waits for the turn (it would kill the
+                    // work otherwise). Nothing respawned, so nothing to reattach;
+                    // the composer line says where it is going.
+                    toast::info(cx, format!("Moves to {name} once it finishes"), Some("The work it is doing now carries on first.".into()));
+                }
+                Ok(_) if staying => toast::info(cx, format!("Stays on {name}"), None),
                 Ok(meta) => {
                     if let Some(m) = this.live.iter_mut().find(|m| m.id == meta.id) {
                         m.cli = name.clone();

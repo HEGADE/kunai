@@ -575,6 +575,7 @@ fn agent(global: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(global)
         .timeout_connect(Some(Duration::from_secs(8)))
+        .user_agent(super::rest::USER_AGENT)
         // The server explains a refusal in the body ({"error": "..."}); a
         // status-as-error would throw the sentence away.
         .http_status_as_error(false)

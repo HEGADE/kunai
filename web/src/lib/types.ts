@@ -133,6 +133,8 @@ export interface Job {
 export type TaggedJob = Job & { machineId: string }
 
 export interface Meta {
+  // pending_cli: an account switch asked for mid-turn, waiting for the turn.
+  pending_cli?: string
   // repo is the main checkout when cwd is a git worktree of it, filled in by the
   // server; see internal/session Meta.Repo.
   repo?: string
@@ -262,6 +264,7 @@ export interface AppEvent {
     | 'error'
     | 'rate_limit'
     | 'failover'
+    | 'account_pending'
   // hello
   id?: string
   // hello: identifies the process behind id, and changes on every respawn (an
@@ -331,6 +334,10 @@ export interface AppEvent {
   // says why). A successful move replaces the session, so the new hello reports
   // the new account rather than announcing it here.
   failover_state?: string
+  // account_pending (and hello): the account this session moves to once it has
+  // finished what it is doing; absent when no move waits. Moving respawns the
+  // process, which would cut the running turn off, so a mid-turn switch waits.
+  pending_cli?: string
   is_error?: boolean
   duration_ms?: number
   tokens?: number
