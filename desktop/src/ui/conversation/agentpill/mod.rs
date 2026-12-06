@@ -1,9 +1,10 @@
 // The agents and background commands a session is running, as one small pill
 // on the canvas just above the composer.
 //
-// At rest it is a stack of numbered circles and one line saying what is going
-// on ("3 agents working", "1 agent · 2 commands running") beside the longest
-// clock. With the pointer over it, it spreads into a pill per agent or
+// At rest it is a stack of circles and one line saying what is going on
+// ("3 agents working", "1 agent · 2 commands running · 1 done") beside the
+// longest clock. A circle is numbered for an agent and carries a terminal
+// glyph for a command, and the line counts every circle the stack shows. With the pointer over it, it spreads into a pill per agent or
 // command, each named and timed, each opening that agent's trace when
 // clicked; whatever does not fit the composer's width gathers into a final
 // "+N". It replaced a card that took a row per agent to say the same thing
@@ -74,10 +75,17 @@ pub fn agent_pill(
 ) -> AnyElement {
     let t = theme::calm();
     let ms_of = |a: &AgentRun| if a.running { a.elapsed_ms + extra_ms } else { a.elapsed_ms };
+    // Agents are numbered among agents; a command carries a terminal glyph
+    // instead of a number, so the circles count what the summary beside them
+    // counts. Numbering all of them in one run put four numbers beside
+    // "3 agents \u{b7} 1 command".
+    let mut nth = (0usize, 0usize);
     let mut items: Vec<Item> = agents
         .iter()
-        .enumerate()
-        .map(|(i, a)| {
+        .map(|a| {
+            let n = if a.command { &mut nth.1 } else { &mut nth.0 };
+            *n += 1;
+            let n = *n;
             let title = first_line(&a.title);
             let name: SharedString = if !title.is_empty() {
                 title.into()
@@ -93,7 +101,7 @@ pub fn agent_pill(
             let fixed_w = 2. + PAD_L + GLYPH + GLYPH_GAP + DOT + NAME_GAP + CLOCK_GAP + clock_w + PAD_R;
             Item {
                 key: a.id.to_string().into(),
-                n: i + 1,
+                n,
                 name,
                 command: a.command,
                 running: a.running,
@@ -305,7 +313,8 @@ fn slot(
         .text_size(px(NUM_SIZE))
         .font_weight(FontWeight::MEDIUM)
         .text_color(num)
-        .child(SharedString::from(item.n.to_string()));
+        .when(item.command, |d| d.child(ic("terminal-window", GLYPH - 3., num)))
+        .when(!item.command, |d| d.child(SharedString::from(item.n.to_string())));
     let name = div()
         .flex_none()
         .w(px(item.name_w))

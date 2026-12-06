@@ -306,7 +306,8 @@ impl Render for Tip {
             .and_then(|(s, id)| s.upgrade().map(|s| s.read(cx).acts.armed.as_deref() == Some(id.as_str())))
             .unwrap_or(false);
         let title: SharedString = if armed { "Click again to close".into() } else { self.title.clone() };
-        crate::ui::tip::card(title, if armed { t.del } else { t.text }, self.note.clone(), false)
+        let card = crate::ui::tip::card(title, if armed { t.del } else { t.text }, self.note.clone(), false);
+        motion::appear("tip-in", card, 0., motion::QUICK)
     }
 }
 

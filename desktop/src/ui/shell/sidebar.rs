@@ -23,6 +23,8 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
 // step lighter and the selected one lighter still, so neither sinks into it.
 pub(super) const HOVER: u32 = 0xf8f6f2;
 pub(super) const SELECTED: u32 = 0xfdfcfa;
+/// The open sidebar's width.
+pub(super) const SIDEBAR_W: f32 = 268.;
 /// The account card at the foot of the sidebar, and its hover.
 const CARD: u32 = 0xfaf8f5;
 const CARD_HOVER: u32 = 0xfdfcfa;
@@ -101,6 +103,7 @@ impl Shell {
         let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
         // Pinned, then each machine's working sessions and folders (sessions.rs).
         list = self.render_sessions(list, &sb, cx);
+        self.row_motion.borrow_mut().prime();
         // The snoozed shelf: collapsed by default, because its whole job is to
         // be out of the way; the count says whether anything is parked.
         if !sb.snoozed.is_empty() {
@@ -147,7 +150,7 @@ impl Shell {
         }
 
         div()
-            .w(px(268.))
+            .w(px(SIDEBAR_W))
             .flex_none()
             .h_full()
             .flex()
@@ -164,8 +167,31 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn session_row(&self, row: SessionSummary, on: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn session_row(&self, row: SessionSummary, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        self.session_row_in(row, on, None, cx)
+    }
+
+    /// A row, `opened` being when its folder was just opened (its rows come
+    /// in from the heading), if it was.
+    pub(super) fn session_row_in(
+        &self,
+        row: SessionSummary,
+        on: bool,
+        opened: Option<std::time::Instant>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme::calm();
+        let now = std::time::Instant::now();
+        let change = self.row_motion.borrow_mut().observe(&row.id, row.state, now);
+        // The tick shows for a moment, then the dot comes back: one redraw
+        // when it is due, asked for when it starts.
+        if change.finished == Some(now) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::ui::motion::NOTICE).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         let status = row_status(&row, &t);
         let id = SharedString::from(format!("row-{}", row.id));
         let title = row.title.clone();
@@ -182,8 +208,10 @@ impl Shell {
         let mark = (brand != self.brand_for(&default)).then(|| crate::ui::brand::mark(brand, 14.));
         // The status square sits in a 26px slot, the width of the nav's icon
         // squares, so every title starts where the nav's labels do.
-        let square = div().flex_none().w(px(26.)).flex().justify_center().child(tint::status(&row.id, row.state));
-        div()
+        let square =
+            div().flex_none().w(px(26.)).flex().justify_center().child(super::rowmotion::status(&row.id, row.state, change, now));
+        let rid_anim = row.id.to_string();
+        let el = div()
             .id(id)
             .flex_none()
             .h(px(34.))
@@ -214,12 +242,13 @@ impl Shell {
             // Right-click offers the same actions as the web's row menu.
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(&rid, ev.position, cx);
+                    this.open_menu(&rid, ev.position, window, cx);
                 }),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)));
+        super::rowmotion::arrive(&rid_anim, el, change, opened)
     }
 
     /// The footer: which account new work runs on and how much of its quota
@@ -293,7 +322,9 @@ impl Shell {
                     .h(px(3.))
                     .rounded(px(2.))
                     .bg(rgb(QUOTA_TRACK))
-                    .child(div().h_full().w(gpui::relative(f.max(0.02))).rounded(px(2.)).bg(quota_color(f)))
+                    // An empty window draws an empty track: a 2% stub at 0%
+                    // claimed a use that never happened.
+                    .when(f > 0., |d| d.child(crate::ui::motion::fill("quota-fill", div().h_full().rounded(px(2.)).bg(quota_color(f)), f.max(0.02))))
             }))
             .on_click(open)
             .into_any_element()

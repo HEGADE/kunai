@@ -31,12 +31,14 @@ pub(super) struct Dock {
 impl Dock {
     /// How far open the panel is now, 0 shut to 1 open, and whether it is
     /// still moving.
-    fn progress(&self) -> (f32, bool) {
-        let Some((at, from)) = self.since else { return (if self.open { 1. } else { 0. }, false) };
-        let t = (at.elapsed().as_secs_f32() / motion::DOCK.as_secs_f32()).min(1.);
+    fn progress(&self, cx: &gpui::App) -> (f32, bool) {
         let to = if self.open { 1. } else { 0. };
-        let eased = if self.open { motion::ease_out(t) } else { motion::ease_in(t) };
-        (motion::lerp(from, to, eased), t < 1.)
+        let Some((at, from)) = self.since else { return (to, false) };
+        let ease = if self.open { motion::ease_out } else { motion::ease_in };
+        match motion::progress(at, motion::DOCK, ease, cx) {
+            Some(p) => (motion::lerp(from, to, p), true),
+            None => (to, false),
+        }
     }
 }
 
@@ -67,7 +69,7 @@ impl Shell {
         if self.dock.open == open {
             return;
         }
-        let (now, _) = self.dock.progress();
+        let (now, _) = self.dock.progress(cx);
         self.dock.open = open;
         self.dock.since = Some((Instant::now(), now));
         cx.notify();
@@ -112,7 +114,7 @@ impl Shell {
 
     /// The docked panel, at its current width, or nothing while it is shut.
     pub(super) fn render_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (p, moving) = self.dock.progress();
+        let (p, moving) = self.dock.progress(cx);
         // Closing while the panel has the keyboard: hand it back to the
         // screen, or it stays with a panel that is about to leave the tree
         // and no key (Cmd+, to reopen included) reaches anything.

@@ -56,6 +56,7 @@ impl ConversationView {
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text))
+                .active(|s| s.opacity(motion::press::DIM))
                 .child(parts::ic_answer(icon, 13., color))
                 .child(label)
         };
@@ -167,6 +168,16 @@ impl ConversationView {
                         this.revert = None;
                         this.reverted.insert(seq, done.safety_ref);
                         this.revert_done = Some((seq, Instant::now()));
+                        // "Reverted" says so for a moment; nothing else
+                        // repaints an idle window to take it away.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(2450)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.remeasure_kind(|k| matches!(k, RowKind::Footer(_)));
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     }
                     Err(e) => {
                         if let Some(r) = this.revert.as_mut() {

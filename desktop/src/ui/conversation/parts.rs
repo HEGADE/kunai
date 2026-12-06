@@ -30,18 +30,10 @@ pub fn ic(name: &str, size: f32, color: Rgba) -> gpui::Svg {
 /// eye catches that the click landed. Any other icon draws as usual. The
 /// animation is keyed inside its button, so each copy replays it.
 pub fn ic_answer(name: &'static str, size: f32, color: Rgba) -> AnyElement {
-    use crate::ui::motion;
-    use gpui::{AnimationExt as _, Transformation, size as gsize};
     if name != "check" {
         return ic(name, size, color).into_any_element();
     }
-    ic(name, size, color)
-        .with_animation("answer", motion::arrive(motion::QUICK), |svg, p| {
-            // From 55% to full, ending exactly at rest.
-            let s = motion::lerp(0.55, 1., p);
-            svg.with_transformation(Transformation::scale(gsize(s, s)))
-        })
-        .into_any_element()
+    crate::ui::motion::pop("answer", ic(name, size, color)).into_any_element()
 }
 
 /// m:ss, or h:mm:ss past an hour.
@@ -311,20 +303,27 @@ pub fn step_row(s: &Step, open: bool, t: &Theme) -> gpui::Div {
         .child(ic(if open { "caret-down" } else { "caret-right" }, 13., t.text3))
 }
 
-pub fn file_header(diff: &FileDiff, t: &Theme) -> gpui::Div {
+/// A changed file's card header. `open` runs 0 (folded) to 1 (open) and
+/// turns the caret with it; the rule under the header shows only while
+/// there is a body beneath it to separate.
+pub fn file_header(diff: &FileDiff, open: f32, t: &Theme) -> gpui::Div {
+    use gpui::{Transformation, radians};
     div()
         .flex()
         .items_center()
         .gap(px(10.))
         .h(px(40.))
-        .pl(px(14.))
+        .pl(px(10.))
         .pr(px(6.))
         .bg(t.box_bg)
-        .border_b_1()
-        .border_color(t.line)
+        .when(open > 0., |d| d.border_b_1().border_color(t.line))
         .text_size(px(13.))
         .text_color(t.text2)
-        .child(ic("pencil-simple-line", 16., t.text2))
+        .child(
+            ic("caret-right", 13., t.text3)
+                .with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2 * open.clamp(0., 1.)))),
+        )
+        .child(div().ml(px(-4.)).flex_none().child(ic("pencil-simple-line", 16., t.text2)))
         .child(
             div()
                 .flex_1()
@@ -350,7 +349,14 @@ pub fn file_header(diff: &FileDiff, t: &Theme) -> gpui::Div {
 
 /// The line under the reply while a turn runs: the call happening now (or
 /// just answered, with a tick), how many came before, and the turn's clock.
+/// A turn stopped on you is not working, so it does not wear the working
+/// spinner: a still bell in the ask colour says it is your move.
 pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement {
+    let mark = if live.waiting {
+        ic("bell-fill", 15., t.ask).into_any_element()
+    } else {
+        Spinner::new("live-spin", t.run_soft, t.run).into_any_element()
+    };
     div()
         .flex()
         .items_center()
@@ -360,7 +366,7 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
         .gap(px(8.))
         .text_size(px(14.))
         .text_color(t.text2)
-        .child(div().flex_none().w(px(22.)).flex().justify_center().child(Spinner::new("live-spin", t.run_soft, t.run)))
+        .child(div().flex_none().w(px(22.)).flex().justify_center().child(mark))
         .child(
             div()
                 .min_w_0()
@@ -368,6 +374,7 @@ pub fn live_line(live: &LiveActivity, elapsed_ms: u64, t: &Theme) -> AnyElement 
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .when(live.settled, |d| d.text_color(t.text3))
+                .when(live.waiting, |d| d.text_color(t.ask).font_weight(FontWeight::MEDIUM))
                 .child(SharedString::from(live.label.clone())),
         )
         .when(live.settled, |d| d.child(ic("check", 13., t.text3)))

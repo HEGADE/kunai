@@ -21,11 +21,21 @@ things are Grok-specific and live here:
 
 ## Wired into the server
 
-`-native-grok` (env `KUNAI_NATIVE_GROK=1`) routes a Grok provider through this proxy:
-`nativeGrokManager` (internal/server/nativegrok.go) serves it on a localhost port and
-`providerProfile` bakes it as the provider's `ANTHROPIC_BASE_URL`; the sidecar is
-skipped when every provider is native or external. Off by default. Grok's login is
-the grok CLI's own, so there is no separate login flow here (run `grok` to log in).
+Every Grok provider runs on this proxy; there is no other path. `nativeGrokManager`
+(internal/server/nativegrok.go) serves it on a localhost port and `providerProfile`
+bakes it as the provider's `ANTHROPIC_BASE_URL`. The login is found per request
+(internal/server/providerlogins.go): one signed in from the app first, then the
+grok CLI's own `~/.grok/auth.json`.
+
+## Sign-in
+
+`login.go` is xAI's device flow (RFC 8628) with the grok CLI's public client:
+discovery at auth.x.ai, a device code the person approves on xAI's page, then
+polling the token endpoint. Nothing is pasted back and nothing listens locally, so
+it works the same from a phone. The login is saved in the grok CLI's own shape
+(`{"<issuer>::<sub>": {key, refresh_token, expires_at, oidc_issuer,
+oidc_client_id}}`) because that is the shape `auth.go` can refresh. Discovery
+endpoints off `x.ai` are refused: the token endpoint is where the secrets go.
 
 ## Verification status
 
@@ -37,6 +47,5 @@ the grok CLI's own, so there is no separate login flow here (run `grok` to log i
 
 ## Still to do
 
-- Grok login is currently the grok CLI's own file; a native login flow could be
-  added but is unnecessary while the grok CLI is present.
-- Kimi K3 next (Anthropic-native endpoint, separate package).
+- A real xAI approval end to end needs a person at the browser; discovery and the
+  device-code request are verified live, the rest against a stand-in server.

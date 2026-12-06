@@ -9,11 +9,15 @@
 use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, LoopStatus, ProjectInfo};
 use crate::model::{
     AgentRun, Block, Conversation, DiffKind, DiffLine, Divider, FileChip, FileDiff, Id, LiveActivity, LoopRun, PermissionAsk,
-    Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter, UserMessage,
+    Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter,
 };
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
+use turns::{TurnCache, finish_turn};
+
+mod turns;
 
 /// What a finished turn reported on its `result` frame. The cost is already
 /// this turn's own (the server takes the difference of the running total).
@@ -111,6 +115,10 @@ pub struct ChatState {
     pub id: String,
     epoch: String,
     items: Vec<Item>,
+    /// Counts changes to what the turns are built from (items, tool results),
+    /// so the cache below knows when it is stale.
+    version: u64,
+    turn_cache: RefCell<Option<TurnCache>>,
     next_key: u64,
     older_key: u64,
     streaming: String,
@@ -136,6 +144,18 @@ pub struct ChatState {
     pub effort: String,
     /// The permission mode, as the server last reported it.
     pub mode: String,
+    /// The account or provider the session runs on, as its own hello says. The
+    /// session list says it too, but a cycle late: a poll fetched before an
+    /// account switch and read after it put the old name back on the button.
+    pub cli: String,
+    /// Auto-failover is looking for an account with headroom.
+    pub failover: bool,
+    /// Why the last failover stopped without moving the session.
+    pub failover_note: String,
+    /// The account a switch waits to move the session to once its turn is
+    /// over; empty when none waits. A move respawns the process, so a switch
+    /// made mid-turn waits rather than cutting the work off.
+    pub pending_cli: String,
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
@@ -161,6 +181,8 @@ impl ChatState {
             id: id.to_string(),
             epoch: String::new(),
             items: Vec::new(),
+            version: 0,
+            turn_cache: RefCell::new(None),
             next_key: KEY_BASE,
             older_key: KEY_BASE,
             streaming: String::new(),
@@ -177,6 +199,10 @@ impl ChatState {
             model: String::new(),
             effort: String::new(),
             mode: String::new(),
+            cli: String::new(),
+            failover: false,
+            failover_note: String::new(),
+            pending_cli: String::new(),
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
@@ -310,6 +336,7 @@ impl ChatState {
             }
         }
         self.older_key -= n;
+        self.version += 1;
         let added = page.len();
         page.append(&mut self.items);
         self.items = page;
@@ -338,6 +365,11 @@ impl ChatState {
     pub fn apply(&mut self, ev: AppEvent, now_ms: i64) {
         if ev.seq != 0 {
             self.last_seq = self.last_seq.max(ev.seq);
+        }
+        // Only these leave the items and tool results alone, and they are the
+        // frequent ones: a token, a thought, an agent's progress.
+        if !matches!(ev.t.as_str(), "delta" | "thinking" | "agents") {
+            self.version += 1;
         }
         match ev.t.as_str() {
             "hello" => {
@@ -374,6 +406,16 @@ impl ChatState {
                 if !ev.mode.is_empty() {
                     self.mode = ev.mode;
                 }
+                if !ev.cli.is_empty() {
+                    self.cli = ev.cli;
+                }
+                // Assigned, not guarded: an attach mid-decision has to light the
+                // line, and an attach after one has to clear it.
+                self.failover = ev.failover_state == "deciding";
+                if self.failover {
+                    self.failover_note.clear();
+                }
+                self.pending_cli = ev.pending_cli.clone();
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
@@ -504,6 +546,17 @@ impl ChatState {
                     self.set_state(ev.state, now_ms);
                 }
             }
+            "account_pending" => self.pending_cli = ev.pending_cli,
+            "failover" => {
+                self.failover = ev.failover_state == "deciding";
+                if self.failover {
+                    self.failover_note.clear();
+                } else if !ev.message.is_empty() {
+                    // A stand-down (moved by hand) carries no message, and
+                    // inventing one would explain a thing the person just did.
+                    self.failover_note = ev.message;
+                }
+            }
             "error" => {
                 self.error = Some(if ev.message.is_empty() { "error".into() } else { ev.message });
                 self.error_seq += 1;
@@ -574,136 +627,36 @@ impl ChatState {
 
     /// The view model for this session.
     pub fn conversation(&self, now_ms: i64, versions: &HashMap<String, String>) -> Conversation {
+        crate::perf::count(crate::perf::Counter::BuildConversation);
         let running = self.running();
-        let mut turns: Vec<Turn> = Vec::new();
-        let mut edits: Vec<Vec<(String, Value)>> = Vec::new();
-        let mut stats: Vec<Option<TurnStats>> = Vec::new();
-        // Whether the last turn can still take assistant messages: a divider
-        // closes it, so what Claude says next is a turn of its own.
-        let mut open = false;
-        for item in &self.items {
-            match item {
-                Item::User { key, text, attachments, seq } => {
-                    turns.push(Turn {
-                        user: Some(UserMessage {
-                            text: text.clone(),
-                            attachments: attachments
-                                .iter()
-                                .map(|a| FileChip {
-                                    name: if a.name.is_empty() { a.id.clone() } else { a.name.clone() },
-                                    media_type: a.media_type.clone(),
-                                })
-                                .collect(),
-                        }),
-                        key: *key,
-                        seq: (*seq > 0).then_some(*seq),
-                        ..Default::default()
-                    });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = true;
-                }
-                Item::Assistant { key, blocks, stats: st } => {
-                    if !open {
-                        turns.push(Turn { key: *key, ..Default::default() });
-                        edits.push(Vec::new());
-                        stats.push(None);
-                        open = true;
-                    }
-                    let turn = turns.last_mut().unwrap();
-                    let turn_edits = edits.last_mut().unwrap();
-                    if let Some(st) = st {
-                        turn.duration_ms = st.duration_ms;
-                        *stats.last_mut().unwrap() = Some(st.clone());
-                    }
-                    for b in blocks {
-                        match b.kind.as_str() {
-                            "text" if !b.text.trim().is_empty() => push_text(&mut turn.blocks, &b.text),
-                            "thinking" if !b.text.trim().is_empty() => turn.blocks.push(Block::Thinking(b.text.trim().to_string())),
-                            "tool_use" => {
-                                let input = b.input.clone().unwrap_or(Value::Null);
-                                let step = self.step(&b.name, &input, &b.id);
-                                if matches!(b.name.as_str(), "Edit" | "MultiEdit" | "Write") {
-                                    turn_edits.push((b.name.clone(), input));
-                                }
-                                match turn.blocks.last_mut() {
-                                    Some(Block::Steps { steps, .. }) => steps.push(step),
-                                    _ => turn.blocks.push(Block::Steps { summary: String::new(), steps: vec![step] }),
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Item::Compact { key, pre, post, trigger } => {
-                    turns.push(Turn {
-                        key: *key,
-                        divider: Some(Divider::Compact { pre: *pre, post: *post, auto: trigger == "auto" }),
-                        ..Default::default()
-                    });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = false;
-                }
-                Item::Loop { key, status } => {
-                    turns.push(Turn { key: *key, divider: Some(loop_divider(status)), ..Default::default() });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = false;
-                }
-                Item::Project { key, info } => {
-                    turns.push(Turn {
-                        key: *key,
-                        divider: Some(Divider::Project { name: info.name.clone(), path: info.path.clone() }),
-                        ..Default::default()
-                    });
-                    edits.push(Vec::new());
-                    stats.push(None);
-                    open = false;
-                }
+        let provider = self.is_provider();
+        let (mut turns, mut tail, open) = {
+            let mut cache = self.turn_cache.borrow_mut();
+            if cache.as_ref().is_none_or(|c| c.version != self.version || c.provider != provider) {
+                *cache = Some(self.build_turns(provider));
             }
-        }
+            let c = cache.as_ref().expect("just built");
+            (c.done.clone(), c.last.clone().into_iter().collect::<Vec<_>>(), c.open)
+        };
         if !self.streaming.is_empty() {
             if !open {
-                turns.push(Turn { key: self.next_key + 1, ..Default::default() });
-                edits.push(Vec::new());
-                stats.push(None);
+                tail.push((Turn { key: self.next_key + 1, ..Default::default() }, Vec::new(), None));
             }
-            push_text(&mut turns.last_mut().unwrap().blocks, &self.streaming);
+            push_text(&mut tail.last_mut().expect("just pushed").0.blocks, &self.streaming);
         }
-
-        let last = turns.len().saturating_sub(1);
-        let provider = self.is_provider();
-        for (i, ((turn, turn_edits), st)) in turns.iter_mut().zip(edits).zip(stats).enumerate() {
-            let groups = turn.blocks.iter().filter(|b| matches!(b, Block::Steps { .. })).count();
-            let in_flight = running && i == last;
-            let n_blocks = turn.blocks.len();
-            for (j, b) in turn.blocks.iter_mut().enumerate() {
-                if let Block::Steps { summary, .. } = b {
-                    *summary = if in_flight && j + 1 == n_blocks {
-                        "Working".into()
-                    } else if let (Some(d), 1) = (turn.duration_ms, groups) {
-                        format!("Worked for {}", fmt_duration(d))
-                    } else {
-                        "Worked".into()
-                    };
-                }
-            }
-            // What this turn changed, after the reply: the web's TurnChanges card,
-            // fed from the turn's own Edit/Write inputs.
-            if !in_flight {
-                turn.blocks.extend(file_diffs(&turn_edits).into_iter().map(Block::Diff));
-                if turn.divider.is_none() && !turn.blocks.is_empty() {
-                    turn.footer = footer(&turn.blocks, st.as_ref(), provider);
-                }
-            }
+        let last = (turns.len() + tail.len()).saturating_sub(1);
+        for (mut turn, turn_edits, st) in tail {
+            let in_flight = running && turns.len() == last;
+            finish_turn(&mut turn, turn_edits, st, in_flight, provider);
+            turns.push(turn);
         }
 
         let started = self.turn_started_ms;
         let elapsed = |now: i64| started.map(|s| (now - s).max(0) as u64).unwrap_or(0);
         let live = running.then(|| {
             let (label, settled, done) = self.live_label();
-            LiveActivity { label, elapsed_ms: elapsed(now_ms), settled, done }
+            let waiting = self.state == "awaiting_permission";
+            LiveActivity { label, elapsed_ms: elapsed(now_ms), settled, done, waiting }
         });
 
         let agents = self
@@ -760,6 +713,13 @@ impl ChatState {
             error: self.error.clone().map(|e| (self.error_seq, e)),
             cwd: self.cwd.clone(),
             server: None,
+            failover: if self.failover {
+                Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()))
+            } else if !self.pending_cli.is_empty() {
+                Some((true, format!("Moves to {} once it finishes what it is doing", self.pending_cli)))
+            } else {
+                (!self.failover_note.is_empty()).then(|| (false, self.failover_note.clone()))
+            },
         }
     }
 
@@ -797,7 +757,7 @@ impl ChatState {
     /// for the whole turn), whether it has, and how many came before.
     fn live_label(&self) -> (String, bool, usize) {
         if self.state == "awaiting_permission" {
-            return ("Waiting for your approval".into(), false, 0);
+            return (waiting_label(self.pending.first().map(|p| p.tool.as_str())).into(), false, 0);
         }
         let mut calls: Vec<&AppBlock> = Vec::new();
         for it in self.items.iter().rev() {
@@ -879,7 +839,7 @@ impl ChatState {
                 let text = strip_line_numbers(r.content.trim_end_matches('\n'));
                 StepOutput {
                     image: (!r.is_error).then(|| image_result_path(&text, &path)).flatten(),
-                    text,
+                    text: text.into(),
                     is_error: r.is_error,
                     truncated: r.truncated,
                 }
@@ -1122,6 +1082,16 @@ struct Described {
     doing: &'static str,
     target: String,
     note: Option<String>,
+}
+
+/// What the live line says while the turn is stopped on you, by what is
+/// actually pending: a question is answered, not approved.
+fn waiting_label(tool: Option<&str>) -> &'static str {
+    match tool {
+        Some("AskUserQuestion") => "Waiting for your answer",
+        Some(_) => "Waiting for your approval",
+        None => "Waiting for you",
+    }
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -1404,7 +1374,7 @@ mod tests {
         assert_eq!(context_window("gpt-5.5"), 272_000);
     }
 
-    fn ev(json: &str) -> AppEvent {
+    pub(super) fn ev(json: &str) -> AppEvent {
         AppEvent::parse(json).unwrap()
     }
 
@@ -1499,6 +1469,25 @@ mod tests {
         assert!(asks(&c).is_empty());
     }
 
+    // The live line under a stopped turn read "Waiting for your approval"
+    // with the working spinner for a question too. It names what is pending
+    // and says the turn is waiting rather than working.
+    #[test]
+    fn the_live_line_says_what_it_is_waiting_for() {
+        let live = |c: &ChatState| c.conversation(0, &HashMap::new()).live.unwrap();
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"awaiting_permission","high_seq":0,
+            "pending":[{"t":"permission","request_id":"r2","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"question":"Which branch?","options":[{"label":"main"}]}]}}]}"#), 0);
+        assert_eq!(live(&c).label, "Waiting for your answer");
+        assert!(live(&c).waiting);
+        c.resolve_pending("r2");
+        c.apply(ev(r#"{"seq":1,"t":"permission","request_id":"r1","tool_name":"Bash","input":{"command":"git push"}}"#), 0);
+        assert_eq!(live(&c).label, "Waiting for your approval");
+        c.apply(ev(r#"{"seq":2,"t":"state","state":"running"}"#), 0);
+        assert!(!live(&c).waiting, "a working turn is not waiting");
+    }
+
     #[test]
     fn builds_turns_steps_and_diffs() {
         let mut c = ChatState::new("s1");
@@ -1531,6 +1520,47 @@ mod tests {
             Block::Diff(d) => assert_eq!((d.added, d.removed, d.lines.len()), (1, 1, 3)),
             b => panic!("{b:?}"),
         }
+    }
+
+    // The account comes from the session's own hello, which a respawn resends;
+    // the polled list said it a cycle late and put the old name back.
+    #[test]
+    fn the_account_is_what_the_newest_hello_says() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","epoch":"a","state":"idle","cli":"Claude"}"#), 0);
+        assert_eq!(c.cli, "Claude");
+        c.apply(ev(r#"{"t":"hello","epoch":"b","state":"starting","cli":"work","high_seq":0}"#), 0);
+        assert_eq!(c.cli, "work");
+    }
+
+    // A failover says it is looking, then either moves the session (a new hello
+    // clears the line) or says why it stayed; a stand-down says nothing.
+    #[test]
+    fn a_failover_is_said_while_it_decides_and_why_it_stayed() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","state":"idle","failover_state":"deciding"}"#), 0);
+        assert!(matches!(c.conversation(0, &HashMap::new()).failover, Some((true, _))));
+        c.apply(ev(r#"{"t":"failover","message":"No other account has headroom, so this session stays put."}"#), 0);
+        let f = c.conversation(0, &HashMap::new()).failover.unwrap();
+        assert_eq!(f, (false, "No other account has headroom, so this session stays put.".to_string()));
+        c.apply(ev(r#"{"t":"failover","failover_state":"deciding"}"#), 0);
+        c.apply(ev(r#"{"t":"failover"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).failover.is_none());
+    }
+
+    // A switch made mid-turn waits for the turn, and the composer says where
+    // the session is going; a hello carries it to a late attach, and the wait
+    // ending (moved, or taken back) clears the line.
+    #[test]
+    fn a_waiting_switch_is_said_until_it_happens() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","state":"running","pending_cli":"work"}"#), 0);
+        let f = c.conversation(0, &HashMap::new()).failover.unwrap();
+        assert!(f.0 && f.1.contains("Moves to work"), "{f:?}");
+        c.apply(ev(r#"{"t":"account_pending"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).failover.is_none());
+        c.apply(ev(r#"{"t":"account_pending","pending_cli":"personal"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).failover.unwrap().1.contains("personal"));
     }
 
     // A picture queued with no words drew an empty dashed bubble: the queue

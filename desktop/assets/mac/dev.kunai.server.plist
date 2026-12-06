@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  kunai's server as the app's own background agent. scripts/mac-bundle.sh
+  copies this to kunai.app/Contents/Library/LaunchAgents/, and the app
+  registers it with the system (src/local/appservice.rs), so it runs from
+  inside the app and shows as the app's item under Login Items.
+
+  It is inside a signed app, so it is the same for everybody: each person's
+  own options are in ~/.kunai/server.json, which the app writes (carried over
+  from an earlier install, or the defaults) and the server reads at start
+  (cmd/kunai/options.go expands the ~). KeepAlive brings it back after a
+  crash and keeps it running when the app quits.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.kunai.server</string>
+  <key>BundleProgram</key><string>Contents/MacOS/kunai-server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>Contents/MacOS/kunai-server</string>
+    <string>-options-file</string>
+    <string>~/.kunai/server.json</string>
+  </array>
+  <key>AssociatedBundleIdentifiers</key>
+  <array><string>dev.kunai.desktop</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>

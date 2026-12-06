@@ -110,14 +110,14 @@ The native-provider work (Codex and Grok in-process proxies, native Codex login,
 Codex/Grok quota) shipped to `main` in **v1.0.0**, was **reverted** as too buggy
 (`main` went Claude-only for v1.0.2), then soaked and hardened on `nightly` and
 **shipped back to `main` in v1.1.0** -- this time on the path a provider session
-actually takes, because the native proxies are now **on by default**
-(`-native-codex`/`-native-grok` default true, falling back to the CLIProxyAPI
-sidecar only if the login is missing). The v1.0.0 bug was that native was off by
-default, so the default path used the unfixed sidecar; every hardening below is on
-by default now. Kimi is not built (no subscription). Providers are default-on but
-inert for a Claude-only user: the sidecar download is skipped when no provider is
-configured (`anyProviderNeedsSidecar`), so a stable install that never adds a
-provider is unaffected by the re-ship.
+actually takes, because the native proxies are now **on by default**. The v1.0.0
+bug was that native was off by default, so the default path used the unfixed
+sidecar; every hardening below is on by default now. The downloaded sidecar has
+since been **removed outright** (see "proxy-backed providers" below): Codex and
+Grok run only on kunai's own proxies, each with its own in-app sign-in, and
+`-native-codex`/`-native-grok` are accepted and ignored so an older service file
+cannot stop kunai starting. Kimi is not built (no subscription). Providers are
+inert for a Claude-only user: a proxy is a loopback port opened on first use.
 
 The re-ship hardens the seam the CLI cannot see, because pointing `claude` at a
 non-Claude backend means the CLI packs context to Claude's window while the upstream
@@ -323,9 +323,34 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   fixed uuid cannot be reused (the CLI rejects it as "already in use"). And the
   CLI prints **no year** on a reset (`Jul 17, 10:29pm (Asia/Kolkata)`), so the
   parse infers the year that puts the reset ahead of now, which is what makes a
-  window spanning New Year come out right. `usageRun` is injectable for the same
+  window spanning New Year come out right. It also drops the **minutes on the
+  hour** (`Dec 6, 4am`, not `4:00am`), and only the minutes form used to parse,
+  so every window resetting on the hour read "reset time unknown" beside rows on
+  the same machine that had one (measured on CLI 2.1.325). A window nobody has
+  used prints no reset at all (`Current session: 0% used`), which is honest, not
+  a gap. `usageRun` is injectable for the same
   reason `guardian.go` has `execRun`: a test asserts the command instead of
-  spawning a real claude.
+  spawning a real claude. It is handed the WHOLE environment (`accountAuthEnv`),
+  never kunai's own plus additions, or a kunai launched from inside a Claude
+  session reads the default account's quota from that session's account.
+  **A quota that cannot be read is classified, never printed raw**
+  (`usagetrouble.go`). A signed-out account's `/usage` exits 0 and prints the
+  CLI's cost summary instead of quota lines, which reached the dashboard as the
+  parser's own phrase, "no usage in CLI output". Prose cannot tell signed out
+  from an API key, so a run with no quota lines asks `auth status --json`, and
+  `/api/usage` answers with `status` (two words: Signed out, API key,
+  Unreadable...), `fix` (what to do, short) and `detail` (the precise reason,
+  for a hover); `unavailable` stays as a sentence built from the first two for
+  older clients. A settled answer (signed out, API key) is cached for the full
+  TTL rather than the 10s failure TTL. Only `"loggedIn": false` is "Signed
+  out": an `auth status` that itself fails (a locked keychain, a timeout) is
+  "Unavailable" with the CLI's complaint, because telling somebody to sign in
+  again to an account that is fine is the wrong fix stated with confidence. Codex and Grok classify the same way
+  (`codexSignedOut`, `grokSignedOut`, `grok.IsReauth`), so a dead Grok login is
+  "Signed out · run grok on linux to sign in" with the refresh error on hover.
+  Every window carries `window_secs`, so a client names it by its length: a
+  ChatGPT plan's single ~30-day window arrives in the `weekly` slot and must
+  read "Monthly", not "Weekly".
 - `internal/usagestats` (+ `internal/server/usagepage.go`, the Usage view): what
   the work **cost**, which is the other half of the question `usage.go` answers.
   The quota meters say whether you can keep going; this says what you have been
@@ -452,47 +477,71 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   at first paint and **zero** over the next 40 idle seconds, a hover held for six
   seconds without the chart being rebuilt under it, and no refetch at all on
   leave-and-return inside the window.
-- `internal/server/providers.go`, `cliproxy.go`, `cliproxy_login.go`:
-  **proxy-backed providers**, so one machine can run non-Claude models (Codex,
-  Grok, Kimi) without leaving the `claude` agent. The whole idea rests on one
-  fact: kunai keeps driving `claude`; only the model endpoint it calls out to
-  changes. `claude` honours `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` and the
-  per-slot `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, so pointing it at a
-  local CLIProxyAPI (github.com/router-for-me/CLIProxyAPI) that fronts those
-  subscriptions keeps every tool, permission, edit, and bash call intact and
-  swaps only the brain. A `Provider` (name + base_url + token + slot->model map)
-  compiles to a `CLIProfile` whose `Env` carries exactly those vars, so it flows
-  through the *entire* existing session/switch/loop machinery unchanged; the only
-  special-casing is `isProxyProfile` (true when the env has a base URL), which
-  skips the OAuth sign-in preflight and the `/usage` poll (neither means anything
-  for a proxied account). A provider left with a blank base_url points at the
-  **managed sidecar** kunai runs itself (`cliproxyManager`): it downloads a
-  pinned CLIProxyAPI release, verifies it against a hardcoded sha256 (all four
-  platforms pinned; a mismatch is refused), on macOS ad-hoc codesigns it (Apple
-  Silicon kills an unsigned binary on exec, so the same signing is applied to
-  `install.sh`'s prebuilt download and to `update.go`'s self-update), writes a
-  localhost-only config on a free ephemeral port, and supervises the process for
-  the server's lifetime (restart on crash, stop on shutdown). Because the port is
-  assigned asynchronously, `ensureCLIProxyReady` blocks a provider session create
-  (and account-switch-to-a-provider) until the sidecar has a real address, or the
-  baked `ANTHROPIC_BASE_URL` would be empty and the session would hang. Providers
-  default to `session.ProviderPermissionMode` (auto), and `restart()` re-applies
-  it whenever the account is proxy-backed, so a Codex/Grok session starts with the
-  same hands-off safe-command behavior as Claude. The native proxies handle the
-  CLI's non-streaming Bash safety-classifier call correctly; the cost is one
-  extra provider model call for each non-obvious Bash command. `cliproxy_login.go`
-  authorizes a provider from the app: it runs the sidecar's own
-  `-codex-login`/`-xai-login`/`-kimi-login` under
-  `--no-browser`, scrapes the OAuth URL from stdout, and bridges the localhost
-  callback with the same `loopbackTarget`/`codeFromPaste`/`forwardLoopback`
-  helpers the Claude account login uses; the sidecar's file watcher loads the new
-  credential with no restart. The composer shows a provider session's real model
+- `internal/server/providers.go`, `nativeproxy.go`, `providerlogin.go`,
+  `providerlogins.go`: **proxy-backed providers**, so one machine can run
+  non-Claude models (Codex, Grok, GLM) without leaving the `claude` agent. The
+  whole idea rests on one fact: kunai keeps driving `claude`; only the model
+  endpoint it calls out to changes. `claude` honours
+  `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` and the per-slot
+  `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, so pointing it at an endpoint
+  that speaks the Messages API keeps every tool, permission, edit, and bash call
+  intact and swaps only the brain. A `Provider` (name + base_url + token +
+  slot->model map) compiles to a `CLIProfile` whose `Env` carries exactly those
+  vars, so it flows through the *entire* existing session/switch/loop machinery
+  unchanged; the only special-casing is `isProxyProfile` (true when the env has a
+  base URL), which skips the OAuth sign-in preflight and the `/usage` poll.
+  `providerProfile` routes a provider one of three ways and there is no fourth: an
+  endpoint of its own (GLM, or any non-loopback base_url) is used as given; a
+  Codex or Grok model runs on kunai's own proxy for it (`localCodex`/`localGrok`,
+  a loopback port in this process); and anything else is pointed at a proxy that
+  answers every request with why kunai cannot run it. A loopback base_url counts
+  as none, because that is the dead address the old sidecar saved. This replaced
+  a **downloaded sidecar** (a 40MB third-party proxy fetched, checksummed,
+  codesigned and supervised as a child process) that the native proxies had made
+  redundant for sessions while it lived on as a fallback: a model-list request
+  from Settings, or saving any Codex/Grok provider, still started it, so machines
+  whose providers all ran native downloaded and ran it for nothing, and a kunai
+  killed hard left it orphaned on its port.
+  `localProxy` (`nativeproxy.go`) **finds the login on every request** rather
+  than once at start: a sign-in made after kunai started works without a
+  restart (the old proxy kept the first file it found for life), and a provider
+  with no login answers at once with how to sign in, as a non-retryable 400,
+  because `claude` retries anything else for minutes under "Thinking". The
+  lookup is a glob and a stat. `providerlogins.go` is the ONE answer to "which
+  login": the proxy and the quota readers both read it, so they cannot drift
+  (they had: the Grok quota read only `~/.grok/auth.json` and never saw an
+  in-app login). In-app logins live in `<dataDir>/cliproxy/auth`, a historical
+  name kept because renaming it would sign everybody out on update. Order for
+  Grok: `grok-*.json` (kunai's own sign-in, refreshable), `xai-*.json` (the old
+  sidecar sign-in, usable until its token lapses), then the grok CLI's file.
+  **The proxies and the quota readers share one token manager per file**
+  (`managerFor`). The proxies used to build their own, which for Grok is the
+  exact clash its rotation rule forbids: xAI revokes the old refresh token on
+  each refresh, so two managers refreshing one file revoke each other. A fresh
+  sign-in calls `Forget` on that path so the shared manager rereads it.
+  Sign-in from the app (`providerlogin.go`): **Codex** is kunai's PKCE flow
+  (`codex/login.go`, localhost:1455 callback or the pasted callback URL);
+  **Grok** is xAI's device flow (`grok/login.go`): kunai asks auth.x.ai for a
+  code, the person approves it on xAI's page, kunai polls the token endpoint.
+  Nothing comes back through kunai and nothing listens on a port, so it works the
+  same from a phone; the start answer says `approve: true` and carries the code,
+  and both clients show a wait with the code instead of a paste field. The login
+  is saved in the grok CLI's own shape (issuer and client id included) because
+  that is the shape the refresh can use; discovery endpoints off `x.ai` are
+  refused, since the token endpoint is where the secrets go. A provider with no
+  working login, or a model kunai cannot run, is refused at session create and
+  at account switch (`providerLoginRefusal`, 409) while nothing has started.
+  Providers default to `session.ProviderPermissionMode` (auto), and `restart()`
+  re-applies it whenever the account is proxy-backed. The native proxies handle
+  the CLI's non-streaming Bash safety-classifier call correctly; the cost is one
+  extra provider model call for each non-obvious Bash command.
+  The composer shows a provider session's real model
   (from `/api/stats` `provider_models`) and lets you switch it
   (`/api/sessions/{id}/provider-model` updates the mapping and respawns), since
   the Claude-tier picker is meaningless there. `codexusage.go` puts a Codex
   provider's ChatGPT quota on the dashboard, the same two numbers Claude shows:
   the proxy exposes no rate-limit info and there is no `codex /usage` to shell, so
-  kunai reads the account's OAuth token (the managed sidecar's own, else
+  kunai reads the account's OAuth token (the in-app login, else
   `~/.codex/auth.json`) and calls ChatGPT's `wham/usage` backend endpoint, the one
   CodexBar reads. This is the single place kunai reads a login it otherwise only
   shells, and it is read-only, only to show a number.
@@ -520,14 +569,15 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   no proactive endpoint for it, so it only appears once a request is refused. The windows
   are placed by length, not a fixed 5h/7d, because a plan varies (a ChatGPT Go plan
   has one ~30-day window); a short one is the session row, a long one the weekly
-  row, so the reset time is always honest. Confirmed end to end on Codex (login,
+  row, so the reset time is always honest, and `window_secs` says how long it
+  really is so the label is honest too. Confirmed end to end on Codex (login,
   session, model switch, account switch, and a real 17% quota reading) by an
   automated Playwright pass, which also caught the `send on closed channel`
-  respawn crash fixed in `driver.go`. **Tested for Codex only; Grok and Kimi ride
-  the same path but are unverified.**
+  respawn crash fixed in `driver.go`. **Tested for Codex only; Grok rides the
+  same path.**
 - `internal/cliproxy/codex`, `internal/cliproxy/grok`: the **native provider
-  proxies**, kunai's own in-process replacement for the CLIProxyAPI sidecar, so a
-  Codex or Grok provider needs no 40MB download at all. The whole idea rests on one
+  proxies**, kunai's own in-process replacement for the sidecar it used to
+  download, so a Codex or Grok provider needs no 40MB download at all. The whole idea rests on one
   measured fact: the 40MB sidecar IS the Anthropic<->provider translator matrix, so
   embedding its SDK does not shrink anything (kunai 9.3->37.7MB), but porting only
   the ~1500-LOC claude<->responses translator does (+0.41MB). `codex` ports that
@@ -540,10 +590,8 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   xAI endpoint (`cli-chat-proxy.grok.com`), the grok CLI token (`~/.grok/auth.json`,
   refreshed via its OIDC issuer), and the `xai-grok-cli` headers. `internal/server/
   nativecodex.go`/`nativegrok.go` serve each on a localhost port and `providerProfile`
-  bakes it as the provider's `ANTHROPIC_BASE_URL`; `anyProviderNeedsSidecar` skips the
-  download on boot and create when every provider is native or external. Both are
-  opt-in and off by default (`-native-codex`/`KUNAI_NATIVE_CODEX=1`,
-  `-native-grok`/`KUNAI_NATIVE_GROK=1`). Live-proven against real Codex and real Grok:
+  bakes it as the provider's `ANTHROPIC_BASE_URL`. They are the only path now.
+  Live-proven against real Codex and real Grok:
   single-turn, multi-turn tool use, reasoning-signature replay (Codex accepts the
   replayed signature, so the reference's replay cache is unnecessary here because the
   claude CLI replays reasoning itself), the real `claude` CLI end to end, and a full
@@ -1109,7 +1157,13 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   `~/.claude/projects/*/<sessionId>.jsonl` transcripts for the Recent list and
   parses them into seed turns on resume (that is why resumed sessions show their old
   conversation and tool outputs: `--resume` alone loads model context but never
-  re-emits messages). Resume seeding is **tail-capped** (`seedTailBytes`,
+  re-emits messages). The Recent scan **remembers each transcript's probe** by
+  size and mtime (`historyprobe.go`), because every client polls `/api/history`
+  and the probe (sixty head lines decoded plus a 128KB tail) only changes when the
+  file does: measured on the real corpus, 50ms and ~37MB allocated per request
+  became 3.8ms and under 1MB. Only the file's own bytes may feed the memo;
+  `projectDir`'s existence check runs on every scan, after it, so a deleted
+  folder still drops out of a heading at once. Resume seeding is **tail-capped** (`seedTailBytes`,
   `transcriptTail`): only the last few MB of the transcript are read, aligned to a
   line start, so resume time stays constant as a session grows. Parsing a 69MB
   transcript in full took ~1.8s of synchronous handler time (two scans) and was
@@ -1295,7 +1349,16 @@ whole backlog arrives at once on open, so `Chat.svelte` waits for `chat.ready` (
 client's `lastSeq` reaching the hello's `high_seq`) and then mounts only a trailing
 window of turns, pinned to the bottom, in one paint. Scrolling up reveals more and
 re-anchors by distance from the bottom; the window only grows, so what you are
-reading never shifts. Mounting turns as they stream is what made opening a long
+reading never shifts.
+Leaving the bottom is decided by what the reader DID (an upward wheel, touch
+drag, key or scrollbar drag), never by the scroll position alone: while a
+reply streams the column grows under them, and a nudge up still measured as
+"near the bottom" was pinned straight back on the next token, so scrolling up
+through a streaming reply was impossible. Only reaching the bottom again
+re-pins (`web/tests/scrollup.spec.mjs` drives it against a real stream). The
+desktop app had the same symptom for a different reason: each token replaced
+the streaming row in its list, which reset the reader's place in that row, so
+changed rows are now remeasured rather than spliced. Mounting turns as they stream is what made opening a long
 session crawl from the top.
 
 Tool outputs flow end to end: `internal/claude/toolresult.go`
@@ -1794,6 +1857,22 @@ Behavioral invariants that were bugs before (do not regress):
   that logs and proceeds, because `Close()` has already cancelled and killed the
   process so respawning is safe, and a UI action must answer even when a pump is
   wedged for some other reason. Pinned by `TestTurnEndHookDoesNotDeadlockRespawn`.
+- **An account switch made mid-turn waits for the turn** (`pendingmove.go`,
+  `session/pending_move.go`). A move respawns the session's `claude` process,
+  and the process IS the turn, so switching while the agent worked killed the
+  command it was running and dropped the reply; it read as kunai "stopping
+  everything and behaving weirdly", since nothing said the switch did it. Now
+  a switch asked for while the session is busy answers 202 with `pending_cli`,
+  the session announces it (`account_pending`, and on `hello` for a late
+  attach), and the turn-end hook runs it once the session is IDLE, not merely
+  at the end of this turn: a queued prompt or a loop's next iteration starts
+  the moment a turn ends, and moving then cuts that one off instead. The
+  sign-in and provider checks run again at that point, because a turn can
+  last an hour. Asking for the account it is already on withdraws the wait,
+  and a person's waiting pick runs before failover and wins over it. Every
+  switch is logged with the app that asked (`requester`: the desktop app
+  names itself `kunai-desktop/<version>`, a browser is "a browser"), because
+  "I did not switch it" was otherwise unanswerable from the log.
 - An auto-failover must say it is happening, and must lose to a human.
   Choosing where to move a walled session means reading every candidate account's
   quota, and for a Claude account that is a `claude /usage` shell at a couple of
@@ -1816,6 +1895,46 @@ Behavioral invariants that were bugs before (do not regress):
   because two quota percentages are never exactly equal. `sameBrain` now takes any
   Claude account above `sameBrainFloor` ahead of any provider, so moving accounts
   at a wall changes the bill and not the agent.
+- **One account move of a session at a time** (`moveSession`,
+  `internal/server/accountswitch.go`). A move is read-the-account, copy the
+  transcript, close, respawn, and both a person and auto-failover ask for moves;
+  they used to run side by side. That was the "I change the account and
+  sometimes it won't change" report, and the service log had it: two switches of
+  one session in the same second, one or both failing with `stat
+  <id>.jsonl.tmp: no such file or directory`, because every copy to one
+  destination staged through the same `.tmp` and began by deleting it as a
+  leftover. Reproduced by two simultaneous `POST /account` calls on a session
+  with a long transcript (both failed, the session stayed put). Four rules now
+  hold, each pinned by a test: moves of one session are serialised and the
+  session is re-read from the manager INSIDE that lock, so a move that waited
+  copies from the account the session is on now rather than one it has left
+  (`TestAMoveCopiesFromWhereTheSessionIsNow`); failover's `movedByHand` is asked
+  under that lock (`still`), so a pick landing while failover copies the
+  transcript can no longer be overridden by it; a failover already under way for
+  a session makes the next one for the same wall stand aside (`begin`/`end`;
+  one wall can end two turns); and `copyFile` stages through a temp name of its
+  own. Underneath, `Manager.restart` is serialised per id (`IDLocks`) and
+  `Create` checks and claims an id in one critical section, since two respawns
+  could both pass the old check and leave a second CLI running that nothing
+  could close. The web pill says where a move is going while it happens
+  (`app.movingTo`, kept with its tab and a generation, so another tab never
+  shows it and an earlier pick finishing never clears a later one), and a
+  connection swap superseded by a newer one is dropped rather than installed
+  over it (`swapGen`). Measured against the build before this, with a 61MB
+  transcript: two simultaneous switches answered one 200 and one 400 `session
+  <id> not live` every time; after it, both answer 200 and land in turn.
+- **A switch onto a provider whose login is dead is refused before the session
+  is touched** (`providerLoginRefusal`, `providerpreflight.go`), the provider
+  counterpart of the Claude account's `authOK` check. Without it the failure
+  was quiet: on a machine whose Grok refresh token had been revoked, the switch
+  answered 200 in 27ms, the pill named Grok, and the first prompt came back
+  eight seconds later as `API Error: 400 grok auth: ...`, which reads like a
+  model error, with a second switch (another full re-read) the only way back.
+  It asks the native proxies' own token code, the same call a turn makes, and
+  refuses (409, with how to sign in again) only when that code reports the
+  login MISSING or DEAD (or the model is one kunai cannot run): a network blip,
+  or a provider with an endpoint of its own, lets the switch go ahead, because refusing then sends somebody to
+  sign in to a login that is fine.
 - The thermal guardian (`internal/server/guardian.go`) is a whole-machine safety
   net for unattended work, not a loop feature: a loop or a session a phone walked
   away from can pin the CPU for hours, and with the lid shut that cooks a laptop.
@@ -2358,12 +2477,71 @@ workspace and is not part of the Go build or the release workflow yet.
 - **The composer** is the "C1 Quiet" box (only the text; one Stop/Send button)
   with C4's in-chat pieces: running agents as a card in the conversation and
   queued prompts as dashed bubbles. Editing a queued prompt takes it back out
-  of the queue into the box, so only the edited text is sent.
+  of the queue into the box, so only the edited text is sent. Its bar carries
+  the web composer's controls, designed in Calm (`ui/composer/bar.rs`, menus
+  in `menu.rs`): + and the permission mode on the left, the mode always named
+  by its word (Auto, Edits, Yolo) since it decides whether the next send stops
+  to ask; the account, the model with its effort, and Send on the right. They
+  drive the same calls the web does: `set_permission_mode` on the socket (not
+  set locally, since the server can refuse Yolo on a shared session), `POST
+  /effort`, and `POST /account`. The account button shows only with more than
+  one account or provider, and its menu opens with the web's words ("Switches
+  the account and resumes here...") and asks for every account's quota as it
+  opens, so each row carries a short bar and its percentage, or "Signed out"
+  for a login that cannot take the session, before anybody picks it. While a
+  move runs the button names where it is going ("Grok..."), as the web's pill
+  does, and only the newest pick clears it. The account shown, and whether the
+  session is on a provider, come from the session's own hello
+  (`ChatState.cli`) before the polled list, which runs a cycle late and put
+  the old name back after a switch. Yolo is worn by the box itself (`YOLO_INK`
+  on the border, the caret and the typed text), and its row has the web's
+  longer explanation behind an info mark. Auto-failover's "finding an account
+  with headroom" line sits above the box, as the web's banner does. `--fixture`
+  fills the bar and every menu (`fixture_composer`; `KUNAI_FIXTURE_MODE` and
+  `KUNAI_FIXTURE_MOVING` set the mode and a move under way) so all of it can be
+  screenshot without a server.
+- **A question** (AskUserQuestion, `ui/conversation/question/`) is a white
+  card edge to edge with the composer, options as numbered rows (checkboxes
+  for multi-select), Other as one more row that opens into a field. The
+  answer rules live in `question/state.rs` and are tested there: a single
+  choice has ONE answer (picking an option turns Other off, typing into Other
+  lets the option go). It takes the keyboard only from an EMPTY composer
+  (`QuestionShown` -> `focus_question`), so a half-written message keeps its
+  digits. A single choice moves on by itself; the last question never sends
+  on a pick, since a sent answer cannot be taken back. Text in a flex row
+  wraps only under `min_w_0`; without it a long description ran off the card.
 - **The log is a GPUI `list`** aligned to the bottom, with a per-row height key
   so a streaming reply remeasures one row; it follows new text unless the
   reader scrolled up. Markdown is parsed once per text (`pulldown-cmark`) into
   styled runs; the text field is GPUI's `EntityInputHandler` (IME-capable)
   extended to multi-line.
+- **An idle window draws nothing.** In GPUI one `cx.notify()` on the shell
+  repaints the whole window, so anything that notifies on a timer is a
+  standing cost. The shell's one-second tick notifies only while a clock is on
+  screen (`clock_showing`: a running turn or agent anywhere, or an overlay) and
+  otherwise every `SLOW_BEAT` (30s) for the minute-grained notes ("3m ago").
+  A list poll that brings back what it had is not merged and not drawn
+  (`on_lists`, hence `PartialEq` on the wire lists), and `toast::expire` looks
+  before it takes the global mutably, since taking it notifies its observers.
+  The consequence for new code: **a transient state shown by elapsed time (a
+  "Copied" or "Reverted" flash) must schedule its own repaint** with a timer,
+  as `copied` and `revert_done` do; nothing else will take it away. Animations
+  already ask for their own frames. Measured on a
+  150-turn session: idle frames 1.5/s to 0.13/s, idle CPU 89 to 25 ms/s.
+  `KUNAI_DESKTOP_PERF=1` prints per-second render, build and parse counts and
+  private memory (`src/perf.rs`), which is how to check any of this.
+- **A token does not rebuild the session.** `ChatState::conversation` runs for
+  every streamed token, and it used to rebuild every turn (steps, diffs,
+  footers) from the items each time, so a token cost the whole session. The
+  finished turns are now kept (`api/chat/turns.rs`, `TurnCache`), keyed on
+  `ChatState::version`, which `apply` bumps for every event except `delta`,
+  `thinking` and `agents` (the only ones that leave the items and tool results
+  alone). The rule that keeps this correct: **anything that changes `items` or
+  `tool_results` outside `apply` must bump `version`**, as `prepend_older`
+  does; a test rebuilds from scratch after every event and compares. A step's
+  output is an `Arc<str>` because the kept turns are still cloned into each
+  view model. Measured on a synthetic 300-turn session: 92 ms per token to
+  5.2 ms; the rest is that clone (see the PR for the next step).
 - **Headless development:** `scripts/shot.sh out.png [wait] [args]` runs the
   app on an Xvfb display sized to the window with Vulkan on the NVIDIA GPU and
   screenshots it. There is no input simulator on the Linux box, so the app
@@ -2383,11 +2561,17 @@ workspace and is not part of the Go build or the release workflow yet.
   yourself needs no signing to run.
 - **The Mac title bar is ours:** transparent, its window buttons placed in the
   sidebar header (`TRAFFIC_X/Y`), the header and top bar drag the window. With
-  the sidebar closed the rail still runs the full height and is as wide as the
-  buttons plus their margin either side (`rail::rail_w`), so the buttons sit on
-  its top and every icon is centred under the middle one. Starting the rail
-  under a full-width title row instead left a notch that read as a cut-out. Usage, Reviews and Settings name
-  themselves in their own header; the top bar does not repeat it.
+  the sidebar closed the rail is the 62px column again (`rail::RAIL_W`, icon
+  centres at x=31, the open nav's pixels), its squares centred top to bottom,
+  and it has NO ground of its own: it is the page's canvas, so the buttons
+  (18 to 78pt, wider than the rail) simply sit at the window's top left and
+  run on into the top bar with nothing to cut out. Two things make that work:
+  the top bar's content starts 8px after the buttons (`rail::bar_pad`), and
+  the rail's hairline starts under the 54px title row, since through it the
+  hairline cut the green button. Widening the rail to the buttons' width
+  (tried once) made a 96px beige column for three 14px circles. Usage, Reviews
+  and Settings name themselves in their own header; the top bar does not
+  repeat it.
 - **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`):
   with more than one machine each machine is a section (reachability and how
   many need you) with its sessions inside, so no row repeats its machine.
@@ -2398,17 +2582,43 @@ workspace and is not part of the Go build or the release workflow yet.
 - **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over
-  anything, a full-screen video included (GPUI's PopUp window kind already
-  joins every Space on macOS). A fixed-size panel in sections: live sessions
-  by how much they want you, a few recent ones to resume, and actions (new
-  session, Reviews, Usage, Settings), each row led by the sidebar's tinted
-  square; one pill at the foot names what Enter will do. Enter opens a live
-  session to read its last reply, allow or deny (Cmd+Y/N), reply, or stop. A
-  session opened there uses its own connection, opened quietly and closed with
-  the panel. While the panel has focus it holds the keyboard, so the system
-  never sees the shortcut: the panel answers the same keys itself to close.
-  The shortcut's own key release moves focus on X11, so the panel only treats
-  losing focus as "clicked elsewhere" once it has actually held it.
+  anything. It is the owner's "L . Frosted" design (`.claude/quick-spec/L1`,
+  `L2`): warm glass, a search row, rows of a tinted square, title, project
+  and state ("Needs you", a live clock, "4m"), the selection a brighter pane,
+  and a footer naming what Enter and Cmd+Enter do. A fixed-size panel in
+  sections: live sessions by how much they want you, a few recent ones to
+  resume, and Start (new session, Usage, Settings, Reviews, open kunai). Enter
+  opens a live session to read its last reply, allow or deny (Cmd+Y/N), reply,
+  or stop (Cmd+.). A session opened there uses its own connection, opened
+  quietly and closed with the panel. While the panel has focus it holds the
+  keyboard, so the system never sees the shortcut: the panel answers the same
+  keys itself to close. The shortcut's own key release moves focus on X11, so
+  the panel only treats losing focus as "clicked elsewhere" once it has
+  actually held it.
+  **The glass is real only on a Mac, and only because the window IS the
+  panel** (`ui/quick/frameless.rs`). GPUI's `Blurred` background puts the
+  system's blur under the whole window, square; the window used to be the
+  panel plus a shadow margin, which is the ghost box the owner saw. So on a
+  Mac the margin is 0, the blur view is cut to the card's 20px corners (a
+  stretchable mask image, and the layer's corners as a second hold), and the
+  shadow is the system's, re-read once the panel has painted. A GPUI shadow
+  would need the margin back and darkens translucent glass from underneath,
+  since it is not cut out under the card. The card is 72% over the blur; with
+  no blur (Linux, or a Mac where the blur view could not be found) it is 94%,
+  and elsewhere the window keeps its margin for a GPUI-drawn shadow. The Mac
+  glass has to be judged by eye there: nothing on the Linux box can show it.
+- **The Usage screen's Quota card** (`ui/usage/quota.rs`) is read in two
+  seconds or it has failed: one row per account with two slim inline meters
+  (the window names said once, in the column heads), accounts grouped under a
+  small machine heading, the reset as a short relative time, and the fullest
+  window named once in the card's head. Clay past 75%, red past 90%, gray
+  otherwise; an empty window draws an empty track. An account with no numbers
+  is one quiet line (`status · fix`, the detail on hover), never the server's
+  raw error. `cargo run --example screens -- --fixture` shows every state.
+  The account popover (`ui/shell/account.rs`) shares the card's naming
+  (`window_name`, `pct_label`, `trouble_of`), so a window is called by its
+  length there too and a dead login reads as its state, not "Quota
+  unavailable". The PWA's Home still calls the long slot "weekly".
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not
@@ -2417,6 +2627,22 @@ workspace and is not part of the Go build or the release workflow yet.
   another computer over SSH with a key or a password (pure-Rust `russh`),
   host key trusted on first use and kept in the app's own known_hosts, the
   installer carried inside the app. Credentials are used for the install only.
+- **Worktrees** (`api/worktrees.rs`, `ui/shell/wtstart.rs`, `worktree.rs`):
+  the new-session "This checkout" pill is where a worktree is chosen, and
+  picking New worktree keeps its panel open for the optional name (the
+  branch preview) and the setup command, shown before anything runs. The
+  session's card merges, opens a pull request and discards; every refusal
+  goes through `worktrees::explain`, which turns the server's sentence into
+  the step to take and the folder to take it in (a dirty main checkout, a
+  conflict left for you, a checkout on another branch).
+- **The session menu** (`ui/shell/sessionmenu.rs`) is one menu for the top
+  bar's caret and a sidebar row's right-click: icons, a key per item while
+  it is open (single letters, no modifier glyphs, which not every face
+  carries), quiet groups, Close and Delete apart and tinted. It heads with
+  the current state (Pinned, Snoozed until 6 PM). Snooze is a flyout with
+  each time spelled out; a duplicate time (Sunday's "next week" is
+  tomorrow) is dropped. Delete is offered for live sessions too, closing
+  first, because the server refuses to delete a running session's transcript.
 - **GLM (z.ai)** is a provider kind (an API key, no proxy); its endpoint,
   models and prices live in `internal/server/glm.go`. A provider's 401/403 ends
   the turn at once (`internal/session/authfail.go`), because the CLI retries a
@@ -2430,10 +2656,93 @@ workspace and is not part of the Go build or the release workflow yet.
   `WindowBounds` the y is measured from the BOTTOM of the screen, and the title
   bar is 32pt on macOS 27, so the art runs 40px long rather than end short.
   An ad hoc build is named `kunai-TEST-adhoc.dmg`, volume "kunai TEST".
+- **kunai.app carries the server** (`src/local/`, `ui/serversetup/`,
+  `cmd/kunai/options.go`, `internal/server/appmanaged.go`), so installing the
+  app from the DMG is the whole install. `scripts/mac-bundle.sh` builds it
+  for darwin-arm64 exactly as a release is built (`make mac-server`: version
+  stamp, `buildChannel=stable`, the `tailscale.tags`; it cross-compiles from
+  Linux too, and `KUNAI_SERVER_BIN` takes a prebuilt one) and puts it at
+  `Contents/MacOS/kunai-server`. Signing is **inside out and never
+  `--deep`**: the server first, hardened runtime and timestamp, under its own
+  identifier `dev.kunai.server`, then the app, whose seal covers it; `--deep`
+  would re-sign it as the app.
+  It runs as the app's own background agent, registered the system's way
+  (SMAppService, through objc2 in `local/appservice.rs`, no new dependency)
+  from `Contents/Library/LaunchAgents/dev.kunai.server.plist`. Chosen over
+  writing `~/Library/LaunchAgents` ourselves because the system then knows
+  the server is the app's: it runs only the signed binary inside the bundle,
+  shows under the app's name in Login Items, can be switched off there, and
+  leaves with the app. The plain LaunchAgent pointing into the bundle is
+  still written if registration is refused, so an ad hoc build still works.
+  KeepAlive is in both, so the server outlives the app and comes back from a
+  crash. The cost of the system's way is that **the definition is static**,
+  inside a signed app, while each person's options (the address and
+  certificate an earlier install used, its `-public-url`, the PATH that finds
+  their `claude`) differ. So the plist says only `-options-file
+  ~/.kunai/server.json`, and the server reads `{args, env, log}` from there
+  before any flag is defined (env first, since several flag defaults are
+  `KUNAI_*` variables; args in front of the command line so a flag still
+  wins; log because a static plist cannot name a per-person log either).
+  launchd expands nothing, so the server expands the `~`.
+  **A server inside an `.app` never updates itself** (`updatedByApp`,
+  decided from where the binary is, with `-no-self-update` for anything
+  else): the swap would rewrite a file under the app's signature and the next
+  launch would be refused. `/api/update` answers 409 with who updates it, and
+  `/api/stats` says `updated_by: "app"` so the desktop's machine list shows
+  "Newer app available" instead of an Update that cannot work. The app being
+  the updater is later work.
+  **On launch** (only from a bundle, only against the default server) the app
+  probes once (`system::probe`: port 8443, the agent's status, install.sh's
+  `com.kunai.agent.plist`, where `claude` is) and `state::choose` decides.
+  Nothing here: register and start, silently, and only speak if `claude` is
+  missing (with its install line). Ours: nothing. An install.sh server: a
+  small sheet offering to take it over, counting working sessions and
+  offering "Switch when they finish". **Nightly is never touched** (label,
+  binary name, data dir or port 8444 each rule it out), and nor is anything
+  this app did not recognise. The handover (`local/handover.rs`) carries the
+  old service's ProgramArguments verbatim plus its environment and log,
+  `launchctl bootout`s it (stopping the process is not enough: KeepAlive
+  restarts it, and a bootout that errors but worked is judged by whether the
+  job is still loaded), MOVES the binary and plist to `~/.kunai/old-server/`,
+  registers ours with the same options and data dir, and waits 30s for
+  `/api/stats` to answer **as the app's server** (`updated_by`), not merely
+  for something to answer. Every step that changed something records its
+  undo, and a failure undoes them last first and says why; `~/.kunai` and
+  `~/.claude` are never otherwise touched. All of that is plain values in and
+  out, tested against an in-memory Mac. `kunai --server-check` (the app's
+  own binary) prints what it would do here and changes nothing, and
+  `KUNAI_DESKTOP_SERVER_SHEET=offer|busy|running|failed|...` shows each state
+  of the sheet without touching anything.
+  **The sheet is the approved "U · Three questions" design**
+  (`.claude/quick-spec/U1.png`), and its words are load-bearing: the first
+  version said "Run kunai from the app" over a table of an IP address, a data
+  path and `~/.kunai/old-server`, and the owner called it unclear and ugly.
+  The person it speaks to never ran install.sh by name, so the server is
+  "the background part of kunai", the install.sh copy is "the Terminal
+  install", and **no address, path, "server" or "install.sh" is on its
+  face**. It answers three questions (what is moving, what stays the same,
+  what will I notice), and the precise detail lives in `--server-check` and,
+  on a failure, behind Details. The card is centred on the page beside the
+  sidebar and dims only the page, as the design does. Two claims on it are
+  kept true rather than assumed. "Phone link OK" appears only when the
+  public URL answered as the app's server from this Mac after the move (a
+  look, never a step: a phone link that is slow is reported, not undone),
+  and the footer's "Settings > App > Undo" names a real row: Settings > App
+  > Background service shows where kunai runs from and, while
+  `~/.kunai/old-server` holds a copy nothing has replaced (`system::kept`),
+  offers "Move back to the Terminal install". Moving back
+  (`handover::back_plan`) is the handover reversed and runs through the SAME
+  runner with its own undo records, so a move back that fails puts the app's
+  server back; it never returns a kept file over one installed since. Done
+  offers the same Undo at once.
+- **Motion** (`desktop/MOTION.md`, every timing in `ui/motion.rs`): each
+  moment, its trigger, what moves and why, with what was built and what was
+  rejected. Motion confirms an action or shows where something came from; it
+  is never decoration, never loops, and asks for frames only while it moves
+  (an idle window still redraws about once in 30 seconds). It honours the
+  system's reduced-motion setting and `KUNAI_REDUCE_MOTION=1`.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
-  quick panel over a full-screen app; a signed, notarised app bundle (needed
-  for desktop notifications on macOS); the motion pass beyond arrivals, Copy
-  and the panel.
+  quick panel over a full-screen app.
 
 ## Commit conventions
 

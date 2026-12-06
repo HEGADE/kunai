@@ -137,6 +137,9 @@ export class ChatConnection {
   // Why a failover stopped without moving the session. Cleared when a new one
   // starts, or when the session is reattached.
   failoverNote = $state('')
+  // The account a switch is waiting to move this session to once its turn is
+  // over, '' when none waits (see 'account_pending').
+  pendingCli = $state('')
   cwd = $state('')
   model = $state(DEFAULT_MODEL)
   title = $state('')
@@ -364,6 +367,7 @@ export class ChatConnection {
         // another account" is worse than none.
         this.failover = ev.failover_state === 'deciding' ? 'deciding' : ''
         if (this.failover) this.failoverNote = ''
+        this.pendingCli = ev.pending_cli ?? ''
         if (ev.context_tokens != null) this.contextTokens = ev.context_tokens
         for (const p of ev.pending ?? []) this.addPending(p)
         for (const q of ev.queued ?? []) this.addQueued(q)
@@ -564,6 +568,9 @@ export class ChatConnection {
         }
         break
       }
+      case 'account_pending':
+        this.pendingCli = ev.pending_cli ?? ''
+        break
       case 'failover':
         if (ev.failover_state === 'deciding') {
           this.failover = 'deciding'

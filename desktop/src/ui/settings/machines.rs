@@ -261,6 +261,11 @@ impl SettingsView {
             return None;
         }
         let key = SharedString::from(format!("update-{i}"));
+        if !busy && m.stats.as_ref().is_some_and(|s| s.updated_by == "app") {
+            // The app carries this server and is its updater; the server
+            // refuses to swap itself (it would break the app's signature).
+            return Some(rows::idle_link(key, "Newer app available").into_any_element());
+        }
         Some(if busy {
             rows::idle_link(key, self.update_label(id)).into_any_element()
         } else {

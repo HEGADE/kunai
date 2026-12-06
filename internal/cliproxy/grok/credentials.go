@@ -36,9 +36,24 @@ func managerFor(path string) *tokenManager {
 // Token returns a usable grok session token for the login at path, refreshing
 // and persisting the rotated token first when the stored one has expired.
 //
-// A login that genuinely cannot refresh returns the actionable "run `grok` to
-// sign in again" error rather than a bare 401, because that is the one thing the
+// A login that genuinely cannot refresh returns the actionable "sign in to
+// Grok again" error rather than a bare 401, because that is the one thing the
 // caller can do about it.
 func Token(ctx context.Context, path string) (string, error) {
 	return managerFor(path).token(ctx)
+}
+
+// forget makes the manager for path read the file again on its next call, so a
+// login just written replaces the one it had cached. The proxy and the quota
+// reader hold the same manager, so both see the new login at once.
+func forget(path string) {
+	mgrMu.Lock()
+	m := mgrs[path]
+	mgrMu.Unlock()
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.load = false
+	m.mu.Unlock()
 }

@@ -28,6 +28,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -184,10 +185,16 @@ type failoverController struct {
 	mu      sync.Mutex
 	enabled bool
 	tried   map[string]map[string]bool // sessionID -> lowercased account names already used this chain
+	// deciding holds the sessions a failover is under way for. One wall can end
+	// more than one turn (a queued prompt runs straight into it, the process
+	// leaves mid-turn after the result), and each turn end used to start its own
+	// failover: two moves of one session in the same second, each tripping over
+	// the other. The first one answers for the wall; the rest stand aside.
+	deciding map[string]bool
 }
 
 func newFailoverController(srv *Server) *failoverController {
-	fc := &failoverController{srv: srv, tried: map[string]map[string]bool{}}
+	fc := &failoverController{srv: srv, tried: map[string]map[string]bool{}, deciding: map[string]bool{}}
 	fc.candidatesFn = srv.failoverCandidates
 	return fc
 }
@@ -235,6 +242,26 @@ func (fc *failoverController) SetEnabled(v bool) {
 		Enabled bool `json:"enabled"`
 	}{v})
 	_ = os.WriteFile(fc.path(), b, 0o600)
+}
+
+// begin claims the failover for id, or reports that one is already under way.
+func (fc *failoverController) begin(id string) bool {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if fc.deciding == nil {
+		fc.deciding = map[string]bool{}
+	}
+	if fc.deciding[id] {
+		return false
+	}
+	fc.deciding[id] = true
+	return true
+}
+
+func (fc *failoverController) end(id string) {
+	fc.mu.Lock()
+	delete(fc.deciding, id)
+	fc.mu.Unlock()
 }
 
 func (fc *failoverController) clearTried(id string) {
@@ -288,6 +315,12 @@ func (fc *failoverController) onTurnEnd(sess *session.Session, rateLimited, inLo
 		return
 	}
 
+	if !fc.begin(id) {
+		log.Printf("failover: session %s hit the wall again while a failover for it is under way; leaving it to that one", id)
+		return
+	}
+	defer fc.end(id)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -306,28 +339,34 @@ func (fc *failoverController) onTurnEnd(sess *session.Session, rateLimited, inLo
 		return
 	}
 
-	// The session as it stands NOW, not as it was when the turn ended. Deciding
-	// takes seconds, and the obvious thing to do in those seconds is exactly what
-	// a person does when they think failover is broken: switch accounts by hand.
-	// That switch respawns the session, so `sess` is a closed husk by this point
-	// and rolling it would both fail and override a choice the user made
-	// explicitly. Their pick outranks ours.
-	live, ok := fc.srv.mgr.Get(id)
-	if !ok {
+	// The session as it stands NOW, not as it was when the turn ended, and asked
+	// inside the move's own lock (moveSession), so nothing can move it between
+	// the question and the move. Deciding takes seconds, and the obvious thing to
+	// do in those seconds is exactly what a person does when they think failover
+	// is broken: switch accounts by hand. Their pick outranks ours. Checked
+	// before the lock instead, a pick landing while this move copied the
+	// transcript was overridden the moment the copy finished.
+	var live *session.Session
+	var prompt string
+	restarted, err := fc.srv.moveSession(ctx, id, fc.srv.resolveCLI(target), "", func(cur *session.Session) error {
+		live = cur
+		if movedByHand(current, cur.Meta().CLI) {
+			return errStoodDown
+		}
+		prompt = cur.LastPromptText()
+		return nil
+	})
+	switch {
+	case errors.Is(err, errSessionGone):
 		log.Printf("failover: session %s went away while deciding; nothing to move", id)
 		sess.EndFailover("")
 		return
-	}
-	if now := live.Meta().CLI; movedByHand(current, now) {
-		log.Printf("failover: session %s was moved to %q by hand while deciding; standing down", id, now)
+	case errors.Is(err, errStoodDown):
+		log.Printf("failover: session %s was moved to %q by hand while deciding; standing down", id, live.Meta().CLI)
 		sess.EndFailover("")
 		live.EndFailover("")
 		return
-	}
-
-	prompt := live.LastPromptText()
-	restarted, err := fc.srv.switchSessionToAccount(ctx, live, fc.srv.resolveCLI(target))
-	if err != nil {
+	case err != nil:
 		log.Printf("failover: switch %s from %q to %q failed: %v", id, current, target, err)
 		live.EndFailover("Could not move this session: " + err.Error())
 		return

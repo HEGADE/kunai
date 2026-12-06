@@ -354,7 +354,7 @@ fn icon_button(id: &'static str, icon: &'static str, enabled: bool) -> Stateful<
         .flex()
         .items_center()
         .justify_center()
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().sunk)))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::calm().sunk)).active(|s| s.opacity(crate::ui::motion::press::DIM)))
         .child(ico(icon, 15., if enabled { t.text2 } else { t.line_strong }))
 }
 

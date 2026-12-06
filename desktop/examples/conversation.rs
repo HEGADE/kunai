@@ -8,8 +8,13 @@
 //   --open         open every step group (the reference shows them open)
 //   --idle         no turn running (the button becomes Send)
 //   --ask          two permission asks waiting (the card shows the first)
-//   --question     an AskUserQuestion waiting instead
+//   --question     an AskUserQuestion waiting instead (long descriptions)
+//   --question-multi   one that allows several answers
+//   --question-steps   three questions in one ask, the second multi-select
 //   --mode M       the permission mode the composer shows (default auto)
+//   --account A    the account the composer shows (default Shobit, of five)
+//   --failover     auto-failover is looking for an account (the line above)
+//   --moving       an account move to --account is under way
 //   --text "..."   pre-fill the composer ("\n" for a new line)
 //   --scroll N     scroll up N pixels after the first frame
 //   --stream       stream a new reply in through set_conversation
@@ -17,6 +22,8 @@
 //   --older        older turns are on disk (the "Earlier messages" row)
 //   --width W      a window W wide instead of 1280
 //   --drive SCRIPT after 3s, drive the window (src/drive.rs): move, shot, ...
+//   --echo         answer what is sent: the message joins the log, a reply
+//                  streams in and the turn finishes (for recording motion)
 //   --keys "..."   then press keys through the window's real key dispatch:
 //                  space-separated keystrokes ("shift-enter", "ctrl-a"), and
 //                  "t:word" types each character of the word, and
@@ -140,6 +147,111 @@ fn sample_agents(spec: &str) -> Vec<model::AgentRun> {
         .collect()
 }
 
+/// --echo: the sent message joins the log at once, the button turns to Stop,
+/// a reply streams in at a reading pace, and the turn finishes with its
+/// footer, as a real session would.
+fn echo_turn(
+    text: String,
+    conv: std::rc::Rc<std::cell::RefCell<Conversation>>,
+    log: Entity<ConversationView>,
+    composer: Entity<Composer>,
+    cx: &mut App,
+) {
+    let push = |conv: &std::rc::Rc<std::cell::RefCell<Conversation>>, log: &Entity<ConversationView>, cx: &mut App| {
+        let next = conv.borrow().clone();
+        log.update(cx, |v, cx| v.set_conversation(next, cx));
+    };
+    {
+        let mut c = conv.borrow_mut();
+        let key = c.turns.iter().map(|t| t.key).max().unwrap_or(0) + 1;
+        c.turns.push(Turn { user: Some(UserMessage { text, attachments: vec![] }), key, ..Default::default() });
+        c.running = true;
+        c.live = None;
+        c.queued.clear();
+        c.agents.clear();
+    }
+    push(&conv, &log, cx);
+    composer.update(cx, |c, cx| c.set_state(true, "Opus 5.5".into(), Some("High".into()), cx));
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(700)).await;
+        let words = "The ring keeps a head index now, so a full ring overwrites its oldest slot instead of shifting every event down by one. Nothing else had to change.";
+        let mut said = String::new();
+        for w in words.split(' ') {
+            said.push_str(w);
+            said.push(' ');
+            conv.borrow_mut().turns.last_mut().unwrap().blocks = vec![Block::Text(said.trim_end().to_string())];
+            let _ = cx.update(|cx| push(&conv, &log, cx));
+            cx.background_executor().timer(Duration::from_millis(55)).await;
+        }
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        {
+            let mut c = conv.borrow_mut();
+            c.running = false;
+            let t = c.turns.last_mut().unwrap();
+            t.footer = Some(model::TurnFooter {
+                meta: "2s \u{b7} 1.2k new \u{b7} 18k cached \u{b7} $0.02".into(),
+                new_tokens: 1200,
+                cached_tokens: 18000,
+                output_tokens: 140,
+                reply: words.into(),
+            });
+        }
+        let _ = cx.update(|cx| {
+            push(&conv, &log, cx);
+            composer.update(cx, |c, cx| c.set_state(false, "Opus 5.5".into(), Some("High".into()), cx));
+        });
+    })
+    .detach();
+}
+
+fn option(label: &str, description: &str) -> model::QuestionOption {
+    model::QuestionOption { label: label.into(), description: description.into() }
+}
+
+/// The owner's screenshot: one question, three options whose descriptions run
+/// well past the card's width.
+fn layout_question() -> model::Question {
+    model::Question {
+        question: "Where should the account icon sit in the top bar once the tabs are gone?".into(),
+        header: "Center".into(),
+        options: vec![
+            option(
+                "Centre it",
+                "Account icon sits in the middle of the top bar, between the session title on the left and the actions on the right, so it reads as the window's identity rather than one more button.",
+            ),
+            option(
+                "Keep it on the right",
+                "Leave it where it is today, after the share and info buttons. Nothing moves for anyone who has learned where it lives, at the cost of a crowded right edge on a narrow window.",
+            ),
+            option("Move it to the sidebar", "Put it at the foot of the sidebar beside Settings, out of the top bar entirely."),
+        ],
+        multi: false,
+    }
+}
+
+fn multi_question() -> model::Question {
+    model::Question {
+        question: "Which checks should run before every push?".into(),
+        header: "Checks".into(),
+        options: vec![
+            option("Unit tests", "go test ./... and cargo test --lib, about forty seconds on this machine."),
+            option("Type check", "svelte-check and tsc over the web app."),
+            option("Lint", "clippy with warnings as errors, which currently fails on two files nobody has touched in a month."),
+            option("End to end", "Spawns a real claude and drives a session over the websocket; slow and needs a login."),
+        ],
+        multi: true,
+    }
+}
+
+fn branch_question() -> model::Question {
+    model::Question {
+        question: "Which branch should the fix land on?".into(),
+        header: "Branch".into(),
+        options: vec![option("nightly", "Ships with the next nightly build."), option("main", "")],
+        multi: false,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |f: &str| args.iter().any(|a| a == f);
@@ -173,15 +285,29 @@ fn main() {
             PermissionAsk { id: "r2".into(), tool: "Write".into(), title: "Claude wants to write a file".into(), detail: None, question: false, questions: vec![] },
         ];
     }
-    if has("--question") {
+    if has("--question") || has("--question-multi") || has("--question-steps") {
+        let questions = if has("--question-multi") {
+            vec![multi_question()]
+        } else if has("--question-steps") {
+            vec![layout_question(), multi_question(), branch_question()]
+        } else {
+            vec![layout_question()]
+        };
         conv.pending = vec![PermissionAsk {
             id: "r3".into(),
             tool: "AskUserQuestion".into(),
-            title: "Which branch should the fix land on?".into(),
+            title: questions[0].question.clone(),
             detail: None,
             question: true,
-            questions: vec![],
+            questions,
         }];
+        // The session is waiting on the person, as the server reports it.
+        if let Some(live) = conv.live.as_mut() {
+            live.label = "Waiting for your answer".into();
+            live.waiting = true;
+            live.done = 0;
+            live.settled = false;
+        }
     }
     if has("--older") {
         conv.more_history = true;
@@ -196,7 +322,13 @@ fn main() {
     let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
     let keys = value("--keys").unwrap_or_default();
     let mode = value("--mode").unwrap_or_else(|| "auto".into());
+    let account = value("--account").unwrap_or_else(|| "Shobit".into());
+    let moving = has("--moving");
+    if has("--failover") {
+        conv.failover = Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()));
+    }
     let stream = has("--stream");
+    let echo = has("--echo");
     if stream {
         conv.turns.push(Turn {
             user: Some(UserMessage { text: "Now explain the replay path.".into(), attachments: vec![] }),
@@ -208,6 +340,7 @@ fn main() {
 
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        kunai_desktop::ui::motion::init(cx);
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("fonts: {e:#}");
         }
@@ -225,9 +358,12 @@ fn main() {
                     }
                     v
                 });
+                let conv_for_box = conv.clone();
                 let composer = cx.new(|cx| {
                     let mut c = Composer::new();
                     c.set_state(running, model_label, effort, cx);
+                    // The meter and the failover line, as the shell feeds them.
+                    c.set_conversation_state(&conv_for_box, cx);
                     c.set_choices(
                         kunai_desktop::ui::composer::Choices {
                             groups: vec![kunai_desktop::ui::composer::ModelGroup {
@@ -247,6 +383,27 @@ fn main() {
                             placeholder: "",
                             provider: false,
                             new_session: false,
+                            accounts: {
+                                use kunai_desktop::ui::brand::Brand;
+                                use kunai_desktop::ui::composer::AccountChoice;
+                                [
+                                    ("Claude", Brand::Claude, Some(41.), None),
+                                    ("work", Brand::Claude, Some(12.), None),
+                                    ("Shobit", Brand::Claude, Some(93.), None),
+                                    ("Grok", Brand::Xai, None, Some("Signed out")),
+                                    ("Codex", Brand::OpenAi, Some(64.), None),
+                                ]
+                                .iter()
+                                .map(|(n, b, used, status)| AccountChoice {
+                                    name: n.to_string(),
+                                    brand: *b,
+                                    used: *used,
+                                    status: status.map(String::from),
+                                })
+                                .collect()
+                            },
+                            account: account.clone(),
+                            moving,
                         },
                         cx,
                     );
@@ -256,6 +413,15 @@ fn main() {
                     c
                 });
                 composer.update(cx, |c, cx| c.focus(window, cx));
+                if echo {
+                    let (log, conv) = (conversation.clone(), std::rc::Rc::new(std::cell::RefCell::new(conv.clone())));
+                    cx.subscribe(&composer, move |composer, ev: &ComposerEvent, cx| {
+                        if let ComposerEvent::Send(text) = ev {
+                            echo_turn(text.clone(), conv.clone(), log.clone(), composer, cx);
+                        }
+                    })
+                    .detach();
+                }
                 cx.subscribe(&composer, |_, ev: &ComposerEvent, _| match ev {
                     ComposerEvent::Send(s) => println!("send: {s:?}"),
                     ComposerEvent::Stop => println!("stop"),
@@ -265,11 +431,20 @@ fn main() {
                     other => println!("composer {other:?}"),
                 })
                 .detach();
-                cx.subscribe(&conversation, |_, ev: &ConversationEvent, _| match ev {
+                let composer_for_q = composer.clone();
+                cx.subscribe(&conversation, move |conv, ev: &ConversationEvent, cx| match ev {
+                    // As the shell does: the card takes the keyboard from an empty composer.
+                    ConversationEvent::QuestionShown => {
+                        if composer_for_q.read(cx).text().trim().is_empty() {
+                            conv.update(cx, |v, cx| v.focus_question(cx));
+                        }
+                        println!("question shown");
+                    }
                     ConversationEvent::EditQueued(id) => println!("edit queued {id}"),
                     ConversationEvent::RemoveQueued(id) => println!("remove queued {id}"),
                     ConversationEvent::Answer { id, allow, always } => println!("answer {id} allow={allow} always={always}"),
                     ConversationEvent::OpenAgent(id) => println!("open agent {id}"),
+                    ConversationEvent::Answers { id, answers } => println!("answers {id} {answers:?}"),
                     _ => println!("conversation event"),
                 })
                 .detach();

@@ -1,89 +1,88 @@
 // The list: what is live, what ran recently, and what can be started, in
-// sections, each row led by the same tinted square the sidebar uses, with one
-// selection that glides between rows.
+// sections on the glass. Each row leads with the same tinted square the
+// sidebar uses, says its title, its project in grey, and its state at the
+// far end, and one brighter pane glides between rows as the selection.
 
 use super::*;
-use crate::ui::shell::tint::{self, Tint, square};
+use crate::ui::shell::tint::{self, Tint, square_at};
 
-/// A section's name over its rows.
-fn section(label: &'static str, t: &Theme) -> AnyElement {
+/// A section's name over its rows. The live sessions have none: they are
+/// what the panel is for, and they lead.
+fn section(label: &'static str) -> AnyElement {
     div()
         .h(px(SECTION_H))
-        .pl(px(ROW_X))
-        .pt(px(8.))
-        .flex()
-        .items_center()
-        .text_size(px(12.))
+        .pl(px(20.))
+        .pt(px(10.))
+        .line_height(px(14.))
+        .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(t.text3)
+        .text_color(glass::faint())
         .child(label)
         .into_any_element()
 }
 
+/// A row's 28px square, inside its half-pixel rim.
+fn lead(d: gpui::Div) -> AnyElement {
+    d.shadow(glass::square_rim()).into_any_element()
+}
+
 fn action_square(a: QuickAction) -> AnyElement {
+    let s = |icon, tint| lead(square_at(icon, tint, SQUARE, 8., 15.));
     match a {
-        QuickAction::NewSession => square("plus", Tint::Clay),
-        QuickAction::OpenApp => square("arrow-square-out", Tint::Grey),
-        QuickAction::Reviews => square("eye", Tint::Purple),
-        QuickAction::Usage => square("chart-bar", Tint::Green),
-        QuickAction::Settings => square("gear-six", Tint::Grey),
+        QuickAction::NewSession => s("plus", Tint::Clay),
+        QuickAction::OpenApp => s("arrow-square-out", Tint::Grey),
+        QuickAction::Reviews => s("eye", Tint::Purple),
+        QuickAction::Usage => s("chart-bar", Tint::Green),
+        QuickAction::Settings => s("gear-six", Tint::Grey),
     }
 }
 
-fn action_note(a: QuickAction) -> &'static str {
+/// The key an action answers to in the list, shown where a session's state goes.
+fn action_key(a: QuickAction) -> Option<String> {
     match a {
-        QuickAction::NewSession => "Start one in kunai",
-        QuickAction::OpenApp => "Bring the main window forward",
-        QuickAction::Reviews => "Pull requests and their findings",
-        QuickAction::Usage => "What the work has cost",
-        QuickAction::Settings => "Accounts, network, this app",
+        QuickAction::NewSession => Some(format!("{}N", primary())),
+        _ => None,
+    }
+}
+
+/// A session's state, in a word or a time: "Needs you", a running clock, how
+/// long a resting one has rested.
+fn state_label(s: &QuickSession, now: i64) -> String {
+    match s.state {
+        SessionState::AwaitingPermission => "Needs you".into(),
+        SessionState::Running => clock::label(s.started_ms, now).unwrap_or_else(|| "Working".into()),
+        _ => s
+            .last_ms
+            .map(|t| crate::api::sidebar::short_ago(now - t))
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| "Idle".into()),
     }
 }
 
 impl QuickPanel {
-    /// The list view: the search header over the sections.
-    pub(super) fn render_list_view(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let overall = self.sessions.iter().map(|s| s.state).min_by_key(|s| rank(*s)).filter(|s| rank(*s) < 2);
-        let needs = self.sessions.iter().filter(|s| s.state == SessionState::AwaitingPermission).count();
-        let working = self.sessions.iter().filter(|s| s.state == SessionState::Running).count();
-        let summary: Vec<(String, Rgba)> = [(needs, "needs you", t.ask), (working, "working", t.run)]
-            .into_iter()
-            .filter(|(n, _, _)| *n > 0)
-            .map(|(n, what, c)| (format!("{n} {what}"), c))
-            .collect();
+    /// The list view: the search row over the sections.
+    pub(super) fn render_list_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let search = div()
             .flex_none()
             .h(px(HEADER_H))
-            .pl(px(LIST_X + ROW_X))
-            .pr(px(22.))
+            .px(px(HEAD_X))
             .flex()
             .items_center()
-            .gap(px(SQUARE_GAP))
-            .child(div().w(px(SQUARE)).flex().justify_center().child(horizon(overall, t)))
-            .child(control(div().flex_1().min_w_0().text_size(px(17.))).child(self.query.clone()))
-            .children(summary.into_iter().map(|(label, color)| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.5))
-                    .text_color(t.text3)
-                    .child(div().size(px(6.)).rounded_full().bg(color))
-                    .child(label)
-            }));
+            .gap(px(12.))
+            .child(svg().path(icon("magnifying-glass")).size(px(18.)).flex_none().text_color(glass::faint()))
+            .child(control(div().flex_1().min_w_0().text_size(px(19.)).text_color(glass::ink())).child(self.query.clone()));
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(search)
-            .child(div().mx(px(LIST_X + ROW_X)).h(px(1.)).bg(t.line))
-            .child(self.render_rows(t, cx))
+            .child(div().flex_none().h(px(1.)).bg(glass::hairline()))
+            .child(self.render_rows(cx))
             .into_any_element()
     }
 
-    fn render_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let items = self.items();
         if items.is_empty() {
             return div()
@@ -92,7 +91,7 @@ impl QuickPanel {
                 .items_center()
                 .justify_center()
                 .text_size(px(13.5))
-                .text_color(t.text3)
+                .text_color(glass::quiet())
                 .child("Nothing matches.")
                 .into_any_element();
         }
@@ -104,37 +103,42 @@ impl QuickPanel {
         let mut children: Vec<AnyElement> = Vec::new();
         let mut row_top: Vec<f32> = Vec::new();
         let mut row_child: Vec<usize> = Vec::new();
-        let mut y = LIST_PAD;
-        let mut last: Option<&'static str> = None;
+        let mut y = 0.;
+        let mut last: Option<Option<&'static str>> = None;
         for (i, item) in items.iter().enumerate() {
             let name = match item {
-                Item::Session(_) => "Sessions",
-                Item::Recent(_) => "Recent",
-                Item::Action(_) => "Actions",
+                Item::Session(_) => None,
+                Item::Recent(_) => Some("Recent"),
+                Item::Action(_) => Some("Start"),
             };
             if last != Some(name) {
-                children.push(section(name, t));
-                y += SECTION_H;
+                if let Some(label) = name {
+                    children.push(section(label));
+                    y += SECTION_H;
+                }
                 last = Some(name);
             }
             row_top.push(y);
             // The selection is child 0, so the rows count from 1.
             row_child.push(children.len() + 1);
-            children.push(self.render_row(i, item, i == sel, now, t, cx));
+            children.push(self.render_row(i, item, now, cx));
             y += ROW_H;
         }
         self.row_child = row_child;
 
+        // The selection is positioned against the list's padding edge, so it
+        // is placed past the padding itself.
         let highlight = div()
             .absolute()
-            .left(px(0.))
-            .right(px(0.))
+            .left(px(LIST_PAD))
+            .right(px(LIST_PAD))
             .h(px(ROW_H))
-            .rounded(px(10.))
-            .bg(t.sunk)
+            .rounded(px(12.))
+            .bg(glass::pane())
+            .shadow(glass::pane_shadow())
             .with_spring(
                 "quick-sel",
-                gpui::SpringAnimation::new(motion::spring::TOGGLE).to(row_top[sel]),
+                gpui::SpringAnimation::new(motion::spring::TOGGLE).to(LIST_PAD + row_top[sel]),
                 |d, y| d.top(px(y)),
             );
         div()
@@ -143,35 +147,27 @@ impl QuickPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(LIST_X))
-            .child(div().relative().pt(px(LIST_PAD)).pb(px(6.)).child(highlight).children(children))
+            .relative()
+            .p(px(LIST_PAD))
+            // The rows are the scroller's own children, which is what lets the
+            // keyboard scroll one into view by its index.
+            .child(highlight)
+            .children(children)
             .into_any_element()
     }
 
-    fn render_row(&self, i: usize, item: &Item, selected: bool, now: i64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (lead, title, note, right): (AnyElement, String, Option<String>, Option<(String, Rgba, bool)>) = match item {
+    fn render_row(&self, i: usize, item: &Item, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let (lead_sq, title, note, right): (AnyElement, String, Option<String>, Option<String>) = match item {
             Item::Session(s) => {
-                let right = match s.state {
-                    SessionState::AwaitingPermission => Some(("Needs you".to_string(), t.ask, false)),
-                    SessionState::Running => {
-                        Some((clock::label(s.started_ms, now).unwrap_or_else(|| "Working".into()), t.run, true))
-                    }
-                    _ => Some(("Idle".to_string(), t.text3, false)),
-                };
-                let lead = div()
-                    .size(px(SQUARE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(tint::status(&format!("q-{}", s.id), s.state))
-                    .into_any_element();
-                (lead, s.title.clone(), s.activity.clone().or(s.project.clone()), right)
+                let sq = lead(tint::status_at(&format!("q-{}", s.id), s.state, SQUARE, 8., 14., 11.));
+                (sq, s.title.clone(), s.project.clone(), Some(state_label(s, now)))
             }
             Item::Recent(r) => {
-                let lead = square("clock-counter-clockwise", Tint::Grey);
-                (lead, r.title.clone(), r.project.clone(), Some(("Resume".to_string(), t.text3, false)))
+                let sq = lead(square_at("clock-counter-clockwise", Tint::Grey, SQUARE, 8., 15.));
+                let age = r.at_ms.map(|t| crate::api::sidebar::short_ago(now - t)).filter(|a| !a.is_empty());
+                (sq, r.title.clone(), r.project.clone(), age)
             }
-            Item::Action(a) => (action_square(*a), action_label(*a).to_string(), Some(action_note(*a).to_string()), None),
+            Item::Action(a) => (action_square(*a), action_label(*a).to_string(), None, action_key(*a)),
         };
         let row = div()
             .id(ElementId::NamedInteger("quick-row".into(), i as u64))
@@ -192,51 +188,50 @@ impl QuickPanel {
                 this.sel = i;
                 this.activate(false, window, cx);
             }))
-            .child(lead)
+            .child(lead_sq)
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(380.))
+                    .text_size(px(14.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(glass::ink())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(SharedString::from(title)),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(10.))
+                    .text_size(px(13.5))
+                    .text_color(glass::quiet())
+                    .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(300.))
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(SharedString::from(title)),
-                    )
-                    .when_some(note, |d, n| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.))
-                                .text_color(if selected { t.text2 } else { t.text3 })
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(n),
-                        )
-                    }),
+                    .text_ellipsis()
+                    .children(note),
             )
-            .when_some(right, |d, (label, color, mono)| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.5))
-                        .text_color(color)
-                        .when(mono, |d| d.font_family(theme::MONO).text_size(px(12.)))
-                        .child(label),
-                )
-            });
+            .children(right.map(|label| div().flex_none().text_size(px(12.5)).text_color(glass::quiet()).child(label)));
         control(row).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(state: SessionState, started_ms: Option<i64>, last_ms: Option<i64>) -> QuickSession {
+        QuickSession { id: "s".into(), title: "t".into(), project: None, state, activity: None, started_ms, last_ms }
+    }
+
+    #[test]
+    fn a_row_says_its_state_in_a_word_or_a_time() {
+        let now = 10_000_000;
+        assert_eq!(state_label(&session(SessionState::AwaitingPermission, None, None), now), "Needs you");
+        assert_eq!(state_label(&session(SessionState::Running, Some(now - 21_000), None), now), "0:21");
+        assert_eq!(state_label(&session(SessionState::Running, None, None), now), "Working");
+        assert_eq!(state_label(&session(SessionState::Idle, None, Some(now - 4 * 60_000)), now), "4m");
+        assert_eq!(state_label(&session(SessionState::Idle, None, None), now), "Idle");
     }
 }

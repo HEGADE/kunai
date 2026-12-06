@@ -3,14 +3,20 @@
 // agents pill read as the same kind of thing.
 
 use crate::theme;
+use crate::ui::motion;
 use gpui::{AnyView, App, Context, Div, IntoElement, Render, Rgba, SharedString, Window, div, prelude::*, px};
 
 /// The card itself, for a tooltip view that decides its own words.
 pub fn card(title: SharedString, title_color: Rgba, note: Option<SharedString>, mono_note: bool) -> Div {
     let t = theme::calm();
+    // A card sized to its content measures its height before a long line
+    // wraps, so a note that wraps spilled out under the card. Text long
+    // enough to wrap gets a fixed width instead, which measures true.
+    let long = title.len() > 60 || note.as_ref().is_some_and(|n| n.len() > 60);
     div()
         .font_family(theme::SANS)
         .max_w(px(420.))
+        .when(long, |d| d.w(px(340.)))
         .px(px(9.))
         .py(px(6.))
         .rounded(px(8.))
@@ -41,7 +47,9 @@ pub struct Tip {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        card(self.title.clone(), theme::calm().text, self.note.clone(), self.mono)
+        // Fades in, after GPUI's own half-second delay: by the time it shows
+        // the pointer has settled, so it should not then pop.
+        motion::appear("tip-in", card(self.title.clone(), theme::calm().text, self.note.clone(), self.mono), 0., motion::QUICK)
     }
 }
 
@@ -78,7 +86,7 @@ impl Render for ListTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = theme::calm();
         let extra = self.rows.len().saturating_sub(LIST_MAX);
-        div()
+        let card = div()
             .font_family(theme::SANS)
             .w(px(340.))
             .px(px(10.))
@@ -104,7 +112,11 @@ impl Render for ListTip {
                             .w(px(18.))
                             .text_size(px(11.5))
                             .text_color(if r.running { t.accent } else { t.text3 })
-                            .child(r.n.to_string()),
+                            // A command is not numbered (the agents pill's rule).
+                            .when(r.command, |d| d.child(
+                                gpui::svg().path(crate::assets::icon("terminal-window")).size(px(12.)).text_color(if r.running { t.accent } else { t.text3 }),
+                            ))
+                            .when(!r.command, |d| d.child(r.n.to_string())),
                     )
                     .child(
                         div()
@@ -119,6 +131,7 @@ impl Render for ListTip {
                             .child(r.name.clone()),
                     )
             }))
-            .when(extra > 0, |d| d.child(div().text_size(px(11.5)).text_color(t.text3).child(format!("and {extra} more"))))
+            .when(extra > 0, |d| d.child(div().text_size(px(11.5)).text_color(t.text3).child(format!("and {extra} more"))));
+        motion::appear("tip-in", card, 0., motion::QUICK)
     }
 }

@@ -7,7 +7,7 @@
 use super::super::SettingsView;
 use super::super::rows::{self, Item};
 use super::{SLOTS, Step};
-use gpui::{AnyElement, ClipboardItem, Context, Div, IntoElement, Window, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, Div, IntoElement, Window, div, prelude::*};
 
 impl SettingsView {
     fn provider_cancel(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -36,18 +36,28 @@ impl SettingsView {
                     "Preparing the page\u{2026}"
                 } else if p.busy {
                     "Signing in\u{2026}"
+                } else if p.approve {
+                    "Waiting for you to approve"
                 } else {
                     "Waiting for browser"
                 };
                 let url = (!p.url.is_empty()).then(|| p.url.clone());
                 let copy = p.url.clone();
+                // Approved on the provider's page: nothing comes back to paste,
+                // so the field's place holds the code that page asks for.
+                let tail = if p.approve {
+                    let code = (!p.user_code.is_empty()).then(|| format!("Code {}", p.user_code));
+                    div().children(code.map(rows::value)).into_any_element()
+                } else {
+                    self.field(&self.inputs.provider_code, window, cx).into_any_element()
+                };
                 vec![
                     rows::wait_row(
                         "provider-wait",
                         what,
                         url,
                         p.copied,
-                        self.field(&self.inputs.provider_code, window, cx),
+                        tail,
                         cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                             this.prov.copied = true;
@@ -134,6 +144,7 @@ impl SettingsView {
     pub(super) fn provider_note(&self) -> Option<Div> {
         let p = &self.prov;
         match p.step {
+            Step::Link if p.approve => Some(rows::note("Approve kunai on the page that opened. This moves on by itself once you have.", None)),
             Step::Link => Some(rows::note("On another computer, paste the address the page ends on.", None)),
             Step::Model => Some(rows::note("Every model slot maps to this one.", None)),
             Step::Key => {

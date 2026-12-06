@@ -3,6 +3,7 @@
 //
 //   cargo run --example screens -- --server URL --screen usage|reviews
 //
+//   --fixture       no server: every state of the quota card (usage only)
 //   --review ID     open this review's workspace at start (reviews only)
 //   --drive SCRIPT  after 3s, click and type through the window (src/drive.rs)
 //
@@ -34,9 +35,11 @@ fn main() {
     let screen = value("--screen").unwrap_or_else(|| "usage".into());
     let review = value("--review");
     let drive = value("--drive");
+    let fixture = args.iter().any(|a| a == "--fixture");
 
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
+        kunai_desktop::ui::motion::init(cx);
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("fonts: {e:#}");
         }
@@ -59,7 +62,7 @@ fn main() {
                     v.into()
                 } else {
                     let v: Entity<UsageView> = cx.new(|cx| UsageView::new(client.clone(), cx));
-                    v.update(cx, |v, cx| v.refresh(cx));
+                    v.update(cx, |v, cx| if fixture { v.show_fixture(cx) } else { v.refresh(cx) });
                     v.into()
                 };
                 cx.new(|_| Root { view })

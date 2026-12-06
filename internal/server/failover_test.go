@@ -221,3 +221,23 @@ func TestTriedSnapshotChains(t *testing.T) {
 		t.Fatal("a clean turn should reset the chain")
 	}
 }
+
+// One wall can end more than one turn, and each turn end used to start a
+// failover of its own: the service log shows two switches of one session in the
+// same second, each failing on the other's temp file. Only the first claims it.
+func TestOnlyOneFailoverPerSessionAtATime(t *testing.T) {
+	fc := &failoverController{}
+	if !fc.begin("s1") {
+		t.Fatal("the first failover must be allowed")
+	}
+	if fc.begin("s1") {
+		t.Fatal("a second failover for the same session started while the first was under way")
+	}
+	if !fc.begin("s2") {
+		t.Fatal("another session's failover must not wait on this one")
+	}
+	fc.end("s1")
+	if !fc.begin("s1") {
+		t.Fatal("a failover after the first finished must be allowed")
+	}
+}

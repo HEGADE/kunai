@@ -27,7 +27,20 @@ import (
 type usageFailure struct {
 	until time.Time
 	last  string
+	// out records that the last failure was a login that has to be signed into
+	// again, which the dashboard shows as "Signed out" with the fix rather than
+	// as the refresh error itself.
+	out bool
 }
+
+// reportLogin is report for a failure that may be a dead login.
+func (f *usageFailure) reportLogin(now time.Time, ttl time.Duration, what, msg string, signedOut bool) {
+	f.out = signedOut
+	f.report(now, ttl, what, msg)
+}
+
+// signedOut reports whether the standing failure is a dead login.
+func (f *usageFailure) signedOut() bool { return f.last != "" && f.out }
 
 // holding reports whether a previous failure is still standing, in which case the
 // caller should return what it has rather than repeat the request.
@@ -52,7 +65,7 @@ func (f *usageFailure) note(now time.Time, ttl time.Duration, msg string) bool {
 // clear forgets the failure after a success, so the next one is reported rather
 // than silently swallowed as a repeat of something long resolved.
 func (f *usageFailure) clear() {
-	f.until, f.last = time.Time{}, ""
+	f.until, f.last, f.out = time.Time{}, "", false
 }
 
 // report records a failure and logs it only if it is news.

@@ -277,6 +277,9 @@ pub struct MachineStats {
     pub claude_version: String,
     pub kunai_version: String,
     pub channel: String,
+    /// "app" when the Mac app keeps this server current and it will not
+    /// update itself: a newer version is a newer app, not an Update button.
+    pub updated_by: String,
     pub keep_awake: bool,
     pub keep_awake_supported: bool,
     pub cpu_temp_c: f64,
@@ -309,6 +312,10 @@ pub struct AccountInfo {
 pub struct LoginStart {
     pub login_id: String,
     pub url: String,
+    /// The code the provider's page asks for (a Grok sign-in).
+    pub code: String,
+    /// Finished on the provider's own page: there is nothing to paste back.
+    pub approve: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -568,6 +575,7 @@ fn agent(global: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(global)
         .timeout_connect(Some(Duration::from_secs(8)))
+        .user_agent(super::rest::USER_AGENT)
         // The server explains a refusal in the body ({"error": "..."}); a
         // status-as-error would throw the sentence away.
         .http_status_as_error(false)

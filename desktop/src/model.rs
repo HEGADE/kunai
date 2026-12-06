@@ -83,6 +83,9 @@ pub struct Conversation {
     /// The server this session lives on (its origin), for the requests a view
     /// makes beside the socket: images, checkpoints, reverts.
     pub server: Option<String>,
+    /// Auto-failover's word on this session: under way (true, the line says it
+    /// is looking), or why it stopped without moving it (false).
+    pub failover: Option<(bool, String)>,
 }
 
 /// A loop while it runs: the web's LoopBar.
@@ -234,7 +237,9 @@ pub struct Todo {
 /// A tool's output (the web's ResultView). Capped at 24 KB by the server.
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct StepOutput {
-    pub text: String,
+    /// Shared rather than owned: a long session holds thousands of these, and
+    /// the finished turns are cloned into every view model (see chat/turns.rs).
+    pub text: Arc<str>,
     pub is_error: bool,
     pub truncated: bool,
     /// The tool returned a picture: the file it read, served by the session's
@@ -283,6 +288,9 @@ pub struct LiveActivity {
     pub settled: bool,
     /// Calls this turn that have finished, as a number rather than a column.
     pub done: usize,
+    /// The turn is stopped on you (a permission ask or a question), not
+    /// working: the line says so in the ask colour, with no spinner.
+    pub waiting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -426,7 +434,7 @@ pub fn fixture() -> Conversation {
             seq: Some(1),
             ..Default::default()
         }],
-        live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4 }),
+        live: Some(LiveActivity { label: "Writing the wrap-around test".into(), elapsed_ms: 24_000, settled: false, done: 4, waiting: false }),
         agents: vec![
             AgentRun { id: "a1".into(), title: "Every caller of ring.since".into(), activity: "grep \"since(\" internal/".into(), elapsed_ms: 41_000, running: true, tool_use_id: "t-a1".into(), command: false },
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: false, tool_use_id: "t-a2".into(), command: false },

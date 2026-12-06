@@ -224,7 +224,7 @@
     app.machines.find((m) => m.id === app.activeMachineId)?.stats?.provider_models?.[chat.cli] ?? '',
   )
   // The provider model chip is a live picker: it lists the provider's own models
-  // (the sidecar's list, filtered to this model's family) and respawns the
+  // (filtered to this model's family) and respawns the
   // session on the pick, so a bad default (e.g. a model the account can't use)
   // is recoverable in one tap.
   let pmOpen = $state(false)
@@ -268,12 +268,51 @@
   // The connection whose window we've already initialised (once its backlog landed).
   let initedFor: ChatConnection | undefined
 
-  function nearBottom(): boolean {
-    if (!scroller) return true
-    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90
+  // Whether the reader has LEFT the bottom is decided by what they did, not by
+  // where the scroll position happens to be. Position alone cannot tell: while a
+  // reply streams the column grows under the reader, and a nudge up of a few
+  // dozen pixels still measured as "near the bottom" (the old 90px band), so
+  // the next token pinned them straight back and scrolling up through a
+  // streaming reply was impossible. The guest page learned the same lesson.
+  // So an upward wheel, touch drag, key or scrollbar drag leaves at once, and
+  // only actually reaching the bottom again re-pins.
+  const AWAY = 90 // further than this from the bottom is away, however it got there
+  const BACK = 4 // this close is back at the bottom
+  let touchY = 0
+  let dragging = false
+  function fromEnd(): number {
+    if (!scroller) return 0
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+  }
+  function leave() {
+    atBottom = false
+  }
+  function onWheel(e: WheelEvent) {
+    if (e.deltaY < 0) leave()
+  }
+  function onTouchStart(e: TouchEvent) {
+    touchY = e.touches[0]?.clientY ?? 0
+  }
+  function onTouchMove(e: TouchEvent) {
+    const y = e.touches[0]?.clientY ?? touchY
+    // A finger moving down drags the content down: the reader is going back.
+    if (y > touchY + 2) leave()
+    touchY = y
+  }
+  function onKeyDown(e: KeyboardEvent) {
+    if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) leave()
+  }
+  function onPointerDown(e: PointerEvent) {
+    // A press on the scroller itself (not its content) is its scrollbar.
+    if (e.target === scroller) dragging = true
+  }
+  function onPointerUp() {
+    dragging = false
   }
   function onScroll() {
-    atBottom = nearBottom()
+    const d = fromEnd()
+    if (d <= BACK) atBottom = true
+    else if (d > AWAY || dragging) atBottom = false
     maybeReveal()
   }
   function toBottom(smooth = false) {
@@ -335,7 +374,7 @@
     chat.thinking
     chat.sessionState // so the "Working…" line, which appears on state change alone, is followed too
     chat.pending.length
-    if (atBottom) requestAnimationFrame(() => toBottom(false))
+    if (atBottom) requestAnimationFrame(() => atBottom && !dragging && toBottom(false))
   })
 
   async function addFiles(files: File[]) {
@@ -449,6 +488,9 @@
   }
 </script>
 
+<!-- A scrollbar drag ends wherever the pointer is released. -->
+<svelte:window onpointerup={onPointerUp} />
+
 <div class="screen">
   <!-- One tidy line: the way out (back/home), the open sessions (Tabs), then the
        session's actions. Everything you act on, nothing to merely read: the cwd,
@@ -553,7 +595,18 @@
        nothing at all for an ordinary session, so nothing changes for one. -->
   <WorktreeCard base={chat.apiBase} cwd={chat.cwd} />
 
-  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
+  <div
+    class="scroll"
+    bind:this={scroller}
+    onscroll={onScroll}
+    onwheel={onWheel}
+    ontouchstart={onTouchStart}
+    ontouchmove={onTouchMove}
+    onkeydown={onKeyDown}
+    onpointerdown={onPointerDown}
+    role="region"
+    aria-label="Conversation"
+  >
     <!-- Wait for the backlog to fully arrive, then mount it in one paint (see the
          init effect). This is what keeps opening a long session smooth. -->
     {#if chat.ready}
@@ -720,6 +773,14 @@
         <span class="fospin" aria-hidden="true"></span>
         Out of quota · finding an account with headroom…
       </span>
+    </div>
+  {:else if chat.pendingCli}
+    <!-- A switch asked for while the agent works waits for it: moving respawns
+         the process, which used to kill the command it was running. Said here,
+         or the pill naming the old account reads as a pick that did not take. -->
+    <div class="ratebanner">
+      <span class="rl">Moves to {chat.pendingCli} once it finishes what it is doing</span>
+      <button onclick={() => app.switchAccount(chat.cli || accounts[0])}>Stay on {chat.cli || accounts[0]}</button>
     </div>
   {:else if rateLimitedNow && chat.rateLimit}
     <div class="ratebanner">
@@ -895,8 +956,17 @@
           </div>
           {#if accounts.length > 1}
             <div class="modewrap">
-              <button class="seg" class:open={accountOpen} onclick={() => (accountOpen = !accountOpen)} title="Claude account (restarts the session)">
-                <span class="segtext">{chat.cli || accounts[0]}</span>
+              <!-- While a move is under way the pill names where it is going, so
+                   a pick that takes a second or two reads as happening rather
+                   than as ignored. -->
+              <button
+                class="seg"
+                class:open={accountOpen}
+                class:moving={!!app.movingTo}
+                onclick={() => (accountOpen = !accountOpen)}
+                title={app.movingTo ? `Moving to ${app.movingTo}…` : 'Claude account (restarts the session)'}
+              >
+                <span class="segtext">{app.movingTo ? `${app.movingTo}…` : chat.cli || accounts[0]}</span>
               </button>
               {#if accountOpen}
                 <button class="mode-scrim" onclick={() => (accountOpen = false)} aria-label="Close"></button>
@@ -1625,6 +1695,22 @@
   .seg.on {
     color: var(--text);
     font-weight: 550;
+  }
+  /* An account move under way: the destination, breathing, until the new
+     session's hello names it for real. */
+  .seg.moving {
+    color: var(--text);
+    animation: moving 1.4s ease-in-out infinite;
+  }
+  @keyframes moving {
+    50% {
+      opacity: 0.55;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .seg.moving {
+      animation: none;
+    }
   }
   /* A provider's model chip reads as data (mono), and its dropdown lists that
      provider's own models. */

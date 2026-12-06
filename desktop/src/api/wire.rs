@@ -84,8 +84,16 @@ pub struct AppEvent {
     #[serde(rename = "loop")]
     pub loop_: Option<LoopStatus>,
 
-    // error
+    // error / failover (why a failover stopped without moving the session)
     pub message: String,
+
+    // hello / failover: "deciding" while auto-failover looks for an account
+    // with headroom, else empty.
+    pub failover_state: String,
+
+    // hello / account_pending: the account a switch waits to move the session
+    // to once it has finished what it is doing; empty when none waits.
+    pub pending_cli: String,
 }
 
 impl AppEvent {
@@ -277,7 +285,7 @@ impl Command {
 }
 
 /// GET /api/sessions: a live session.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Meta {
     /// Which machine of the fleet it is on ("" for the one the app was started
@@ -294,6 +302,8 @@ pub struct Meta {
     pub turn_started_at: i64,
     pub turn_ended_at: i64,
     pub running_agents: i64,
+    /// An account switch asked for mid-turn, waiting for the turn to end.
+    pub pending_cli: String,
     pub pinned: bool,
     pub workspace: String,
     pub repo: String,
@@ -310,7 +320,7 @@ pub struct Meta {
 }
 
 /// GET /api/history: a past session (a transcript on disk).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct HistoryEntry {
     /// Which machine of the fleet it is on ("" for the one the app was started
@@ -333,7 +343,7 @@ pub struct HistoryEntry {
 }
 
 /// GET /api/stats, the few fields the shell shows.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Stats {
     pub hostname: String,
@@ -345,20 +355,31 @@ pub struct Stats {
     pub provider_kinds: std::collections::HashMap<String, String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct UsageWindow {
     pub percent: f64,
     pub resets_at: i64,
+    /// How long the window is, in seconds (0 from an older server). A
+    /// ChatGPT plan's one ~30-day window lands in `weekly` and is not a week.
+    pub window_secs: i64,
 }
 
-/// GET /api/usage: the account's quota windows.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// GET /api/usage: the account's quota windows, or why there are none.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub session: Option<UsageWindow>,
     pub weekly: Option<UsageWindow>,
+    /// A sentence, for a client that shows only this.
     pub unavailable: String,
+    /// Two words for the account's state ("Signed out"); empty from an
+    /// older server, which sent only `unavailable`.
+    pub status: String,
+    /// What to do about it, short ("run grok on linux to sign in").
+    pub fix: String,
+    /// The precise reason, for a hover.
+    pub detail: String,
     pub cli: String,
 }
 

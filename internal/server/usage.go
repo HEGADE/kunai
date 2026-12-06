@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -43,7 +44,17 @@ const (
 type UsageWindow struct {
 	Percent  float64 `json:"percent"`             // 0-100
 	ResetsAt int64   `json:"resets_at,omitempty"` // unix seconds; 0 = unknown
+	// WindowSecs is how long the window is, so a client names it by what it
+	// is rather than by which slot it landed in: a ChatGPT plan's single
+	// ~30-day window sits in the long slot and is not "Weekly". 0 = unknown.
+	WindowSecs int64 `json:"window_secs,omitempty"`
 }
+
+// The two windows a Claude subscription has.
+const (
+	claudeSessionSecs = 5 * 60 * 60
+	claudeWeekSecs    = 7 * 24 * 60 * 60
+)
 
 // Usage is the account's quota picture. A nil window means the CLI did not
 // report that limit, which the UI shows as absent rather than as zero: an empty
@@ -60,24 +71,38 @@ type Usage struct {
 // usageRun shells the CLI. Injectable for the same reason guardian.go routes
 // privileged commands through execRun: a test asserts the exact command instead
 // of spawning a real claude.
+//
+// env is the WHOLE environment (accountAuthEnv), not additions to kunai's own:
+// appending meant a kunai started from inside a Claude session inherited that
+// session's CLAUDE_CONFIG_DIR, and the default account's quota was then read
+// from whichever account had launched kunai.
 var usageRun = func(ctx context.Context, bin string, env []string, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = env
 	cmd.Dir = dir
 	return cmd.Output()
 }
 
 // What `/usage` prints. Only these two lines matter; the CLI also prints a
 // per-model week and a local-activity breakdown, which we ignore. The separator
-// is a middle dot, and the reset half is absent on a window that never resets.
+// is a middle dot, and the reset half is absent on a window nobody has used yet
+// ("Current session: 0% used"). Matched loosely (case, indent, separator) so a
+// cosmetic change to the prose does not blank every meter.
 var (
-	reSession = regexp.MustCompile(`(?m)^Current session:\s*([\d.]+)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$`)
-	reWeekly  = regexp.MustCompile(`(?m)^Current week \(all models\):\s*([\d.]+)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$`)
+	reSession = regexp.MustCompile(`(?mi)^\s*Current session:\s*([\d.]+)%\s*used(?:\s*[·,;|-]?\s*resets?\s+(.+?))?\s*$`)
+	reWeekly  = regexp.MustCompile(`(?mi)^\s*Current week \(all models\):\s*([\d.]+)%\s*used(?:\s*[·,;|-]?\s*resets?\s+(.+?))?\s*$`)
 )
 
-// parseResetAt reads the CLI's "Jul 17, 10:29pm (Asia/Kolkata)". Returns 0 when
-// it cannot be read, which the UI shows as an unknown reset rather than a wrong
-// one.
+// parseResetAt reads the CLI's reset, "Jul 17, 10:29pm (Asia/Kolkata)". Returns
+// 0 when it cannot be read, which the UI shows as an unknown reset rather than
+// a wrong one.
+//
+// The CLI drops the minutes on the hour: a reset at four prints "Dec 6, 4am",
+// not "Dec 6, 4:00am". Only the minutes form used to be accepted, so every
+// window that happened to reset on the hour (most 5-hour windows, and a weekly
+// one that started on the hour) read "reset time unknown" beside rows on the
+// same machine that had one. Both forms are read, and so are a bare time ("4am",
+// later today or tomorrow) and a bare date, in case the CLI shortens further.
 //
 // The CLI prints no year. A reset is always ahead of now (five hours or seven
 // days), so the year that puts it there is the right one; the only ambiguity is
@@ -94,18 +119,55 @@ func parseResetAt(s string, now time.Time) int64 {
 		}
 		s = strings.TrimSpace(s[:i])
 	}
-	t, err := time.ParseInLocation("Jan 2, 3:04pm", s, loc)
-	if err != nil {
-		return 0
+	s = normalizeReset(s)
+	nowIn := now.In(loc)
+	for _, layout := range []string{"Jan 2, 3:04pm", "Jan 2, 3pm", "Jan 2, 15:04", "Jan 2"} {
+		t, err := time.ParseInLocation(layout, s, loc)
+		if err != nil {
+			continue
+		}
+		t = time.Date(nowIn.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, loc)
+		if t.Before(now.Add(-24 * time.Hour)) {
+			t = t.AddDate(1, 0, 0)
+		}
+		return t.Unix()
 	}
-	t = time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, loc)
-	if t.Before(now.Add(-24 * time.Hour)) {
-		t = t.AddDate(1, 0, 0)
+	// A bare time is a reset later today, or tomorrow once that hour has gone.
+	for _, layout := range []string{"3:04pm", "3pm", "15:04"} {
+		t, err := time.ParseInLocation(layout, s, loc)
+		if err != nil {
+			continue
+		}
+		t = time.Date(nowIn.Year(), nowIn.Month(), nowIn.Day(), t.Hour(), t.Minute(), 0, 0, loc)
+		if t.Before(now.Add(-time.Hour)) {
+			t = t.AddDate(0, 0, 1)
+		}
+		return t.Unix()
 	}
-	return t.Unix()
+	return 0
 }
 
-func matchWindow(re *regexp.Regexp, out string, now time.Time) *UsageWindow {
+// normalizeReset folds the spellings a reset might take into the few layouts
+// parseResetAt tries: "Dec 6 at 4 AM" and "dec 6, 4am" both become "Dec 6, 4am".
+func normalizeReset(s string) string {
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
+	s = strings.TrimPrefix(s, "at ")
+	s = strings.TrimPrefix(s, "on ")
+	s = strings.ReplaceAll(s, " at ", ", ")
+	s = strings.ReplaceAll(s, " am", "am")
+	s = strings.ReplaceAll(s, " pm", "pm")
+	// "Dec 6 4am" has lost its comma; the layouts all carry one.
+	if f := strings.Fields(s); len(f) == 3 && !strings.HasSuffix(f[1], ",") {
+		s = f[0] + " " + f[1] + ", " + f[2]
+	}
+	// Go's layouts want "Dec", not "dec".
+	if len(s) > 0 && s[0] >= 'a' && s[0] <= 'z' {
+		s = strings.ToUpper(s[:1]) + s[1:]
+	}
+	return s
+}
+
+func matchWindow(re *regexp.Regexp, out string, now time.Time, secs int64) *UsageWindow {
 	m := re.FindStringSubmatch(out)
 	if m == nil {
 		return nil
@@ -114,7 +176,7 @@ func matchWindow(re *regexp.Regexp, out string, now time.Time) *UsageWindow {
 	if err != nil {
 		return nil
 	}
-	return &UsageWindow{Percent: pct, ResetsAt: parseResetAt(m[2], now)}
+	return &UsageWindow{Percent: pct, ResetsAt: parseResetAt(m[2], now), WindowSecs: secs}
 }
 
 // parseUsage reads `/usage` output. An account that is not on a subscription
@@ -122,8 +184,8 @@ func matchWindow(re *regexp.Regexp, out string, now time.Time) *UsageWindow {
 // is a quiet absent tile rather than an error.
 func parseUsage(out string, now time.Time) *Usage {
 	u := &Usage{
-		Session:   matchWindow(reSession, out, now),
-		Weekly:    matchWindow(reWeekly, out, now),
+		Session:   matchWindow(reSession, out, now, claudeSessionSecs),
+		Weekly:    matchWindow(reWeekly, out, now, claudeWeekSecs),
 		FetchedAt: now.Unix(),
 	}
 	if u.Session == nil && u.Weekly == nil {
@@ -261,18 +323,32 @@ func (u *usageCache) fetch(ctx context.Context, p CLIProfile, cwd string) (*Usag
 	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
 	defer cancel()
 
-	// Ours to clean up whether the run worked or not.
-	defer dropTranscript(p.configDir(), cwd, id)
+	// Ours to clean up whether the run worked or not, from the folder the CLI
+	// actually wrote it to. The default account runs with no CLAUDE_CONFIG_DIR
+	// (accountAuthEnv), so its transcript is under ~/.claude even when kunai
+	// itself inherited one; claudeRoot("") would look in the inherited dir and
+	// leave a /usage session in Recent every minute.
+	cfg := p.configDir()
+	if cfg == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg = filepath.Join(home, ".claude")
+		}
+	}
+	defer dropTranscript(cfg, cwd, id)
 
-	out, err := usageRun(ctx, p.Bin, envSlice(p.effectiveEnv()), cwd, "-p", "--session-id", id, "/usage")
-	if err != nil {
-		return nil, fmt.Errorf("claude -p /usage: %w", err)
+	out, err := usageRun(ctx, p.Bin, accountAuthEnv(p), cwd, "-p", "--session-id", id, "/usage")
+	if err == nil {
+		if usage := parseUsage(string(out), time.Now()); usage != nil {
+			return usage, nil
+		}
 	}
-	usage := parseUsage(string(out), time.Now())
-	if usage == nil {
-		return nil, fmt.Errorf("no usage in CLI output")
+	// No numbers. Say why in terms of the account, not the parser: a signed-out
+	// account exits cleanly and prints a cost summary instead, which used to
+	// reach the dashboard as "no usage in CLI output".
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
 	}
-	return usage, nil
+	return nil, &usageTroubleErr{claudeTrouble(ctx, p, string(out), err)}
 }
 
 // get returns the cached usage, refetching at most once per usageTTL. A failure
@@ -283,7 +359,9 @@ func (u *usageCache) get(ctx context.Context, p CLIProfile, cwd string) (*Usage,
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ttl := usageTTL
-	if e.err != nil {
+	if e.err != nil && !troubleOf(e.err).Settled {
+		// A blip clears itself fast; a signed-out account does not, and asking
+		// every ten seconds would only shell the CLI twice for the same answer.
 		ttl = usageFailTTL
 	}
 	if time.Since(e.at) < ttl {
@@ -353,11 +431,11 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	// Codex provider, though, the ChatGPT account has real quota windows we can
 	// read from OpenAI's usage endpoint; other providers stay unavailable.
 	if isProxyProfile(p) {
-		// why carries the poll's own reason when it has one. A dead login is not
+		// trouble carries the poll's own reason when it has one. A dead login is not
 		// "this provider has no quota", and answering with the generic sentence made
 		// the two look identical on the dashboard while the actionable one went to
 		// the log instead of to the person who could act on it.
-		why := ""
+		var trouble *usageTrouble
 		if prov := s.providerNamed(p.Name); prov != nil && isCodexModel(providerDisplayModel(*prov)) {
 			if u := s.codexUC.get(r.Context(), s.cfg.DataDir); u != nil {
 				out := *u
@@ -365,7 +443,10 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, out)
 				return
 			}
-			why = s.codexUC.reason()
+			if why := s.codexUC.reason(); why != "" {
+				t := providerTrouble(why, s.codexUC.signedOut(), "sign in to Codex again from Providers")
+				trouble = &t
+			}
 		}
 		// A Grok provider: paid accounts have credit billing; a free tier has only the
 		// token quota the proxy captured from a 429.
@@ -380,26 +461,31 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, out)
 				return
 			}
-			why = s.grokUC.reason()
+			switch {
+			case s.grokUC.signedOut():
+				t := providerTrouble(s.grokUC.reason(), true, "sign in to Grok again from Providers")
+				trouble = &t
+			case s.grokUC.freeTier():
+				trouble = &usageTrouble{Status: troubleNoQuota, Detail: s.grokUC.reason()}
+			case s.grokUC.reason() != "":
+				t := providerTrouble(s.grokUC.reason(), false, "")
+				trouble = &t
+			}
 		}
-		if prov := s.providerNamed(p.Name); why == "" && prov != nil && providerKind(*prov) == glmKind {
-			why = glmUsageNote
+		if prov := s.providerNamed(p.Name); trouble == nil && prov != nil && providerKind(*prov) == glmKind {
+			trouble = &usageTrouble{Status: troubleNoQuota, Detail: glmUsageNote}
 		}
-		if why == "" {
-			why = "usage not available for this provider"
+		if trouble == nil {
+			trouble = &usageTrouble{Status: troubleNoQuota, Detail: "usage not available for this provider"}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"unavailable": why, "cli": p.Name})
+		writeJSON(w, http.StatusOK, trouble.body(p.Name))
 		return
 	}
 	usage, err := s.usage.get(r.Context(), p, s.cfg.DataDir)
 	if err != nil || usage == nil {
-		// Nothing the client can act on: the account may be logged out, on an
-		// API key, or the CLI may be missing. Say "no usage", not "500".
-		msg := "no usage reported"
-		if err != nil {
-			msg = err.Error()
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"unavailable": msg, "cli": p.Name})
+		// Never a 500: the account may be signed out, on an API key, or the CLI
+		// may be missing, and the client shows that as the account's state.
+		writeJSON(w, http.StatusOK, troubleOf(err).body(p.Name))
 		return
 	}
 	// Stamp the account on a copy: the cached value is shared, and two profiles

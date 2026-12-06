@@ -222,8 +222,8 @@ func (s *Server) handleWorktreeSettings(w http.ResponseWriter, r *http.Request) 
 // It waits for the worktree's setup to finish first. A session that started
 // against a half-installed tree would have the agent debugging missing
 // dependencies as though they were bugs in the code, which is a worse failure
-// than a slow create. This is the same shape as ensureCLIProxyReady, and for the
-// same reason: some things have to exist before the CLI is spawned, not after.
+// than a slow create: some things have to exist before the CLI is spawned, not
+// after.
 func (s *Server) applyWorktree(ctx context.Context, opts *session.CreateOptions, path string) error {
 	if s.worktrees == nil {
 		return errors.New("worktrees need a data directory")

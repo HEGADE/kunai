@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,6 +66,11 @@ func TestDeadLogin_ReturnsReauthError(t *testing.T) {
 	}
 	if !containsAll(err.Error(), "sign in again") {
 		t.Errorf("error should tell the user to sign in again, got: %v", err)
+	}
+	// Typed, so the quota card can say "Signed out" without reading the prose,
+	// and still typed once a caller has wrapped it.
+	if !IsReauth(err) || !IsReauth(fmt.Errorf("grok quota: %w", err)) {
+		t.Errorf("IsReauth(%v) = false, want true", err)
 	}
 }
 

@@ -59,10 +59,6 @@ func TestGLMProviderIsFilledInAndCompiles(t *testing.T) {
 	if !isProxyProfile(prof) {
 		t.Error("a GLM provider must skip the Claude sign-in and /usage, like any provider")
 	}
-	// Nothing about it needs the sidecar.
-	if s.providerNeedsSidecar(*p) {
-		t.Error("a GLM provider must not download the sidecar")
-	}
 }
 
 // The compact window only goes in for a [1m] model: telling the CLI it has a

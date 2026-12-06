@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -21,15 +19,15 @@ import (
 // (the one the Codex apps and CodexBar read): the "wham/usage" backend endpoint
 // with the account's OAuth token. That means kunai has to READ the token here,
 // which it otherwise avoids -- but read-only, only to show a number, and the
-// token it prefers is the managed sidecar's own (kunai wrote it), refreshed by
-// the sidecar, so kunai never rotates or drops it.
+// token it prefers is the one signed in from the app (kunai wrote it, and the
+// shared token manager refreshes it).
 
 // codexUsageURL is the ChatGPT backend usage endpoint (the "wham" one the Codex
 // apps and CodexBar read for an OAuth account). A var so a test can point it at a
 // local server.
 var codexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
 
-// codexAuthFile is the shape of both the managed sidecar's codex-*.json and the
+// codexAuthFile is the shape of both an in-app login's codex-*.json and the
 // codex CLI's ~/.codex/auth.json: the token lives under "tokens" (older files put
 // it at the top level too), the account id in one of a few spellings.
 type codexAuthFile struct {
@@ -57,23 +55,9 @@ func firstNonEmpty(xs ...string) string {
 	return ""
 }
 
-// codexTokenFile finds the Codex login to read: the managed sidecar's auth dir
-// first (the account added to kunai, which kunai wrote and may rewrite), then
-// ~/.codex/auth.json (the codex CLI's own login, which it may not).
-func codexTokenFile(dataDir string) (path string, owns, ok bool) {
-	if dataDir != "" {
-		if m, _ := filepath.Glob(filepath.Join(dataDir, "cliproxy", "auth", "codex-*.json")); len(m) > 0 {
-			return m[0], true, true
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		p := filepath.Join(home, ".codex", "auth.json")
-		if _, err := os.Stat(p); err == nil {
-			return p, false, true
-		}
-	}
-	return "", false, false
-}
+// codexTokenFile is the Codex login the quota reads: the same one the proxy
+// serves sessions with (codexLoginFile), so the two can never disagree.
+func codexTokenFile(dataDir string) (path string, owns, ok bool) { return codexLoginFile(dataDir) }
 
 // codexCreds returns a token that works NOW, refreshing an expired one first.
 //
@@ -110,6 +94,25 @@ func codexReason(err error) string {
 		return "the Codex login has expired; sign in to Codex again"
 	}
 	return err.Error()
+}
+
+// codexSignedOut reports whether a failure means the Codex login has to be
+// signed into again: no login at all, a refused token, or a refresh the auth
+// server turned down. Anything else (a timeout, a 5xx) is a blip.
+func codexSignedOut(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errNoCodexLogin) {
+		return true
+	}
+	msg := err.Error()
+	for _, s := range []string{"HTTP 401", "HTTP 403", "no access or refresh token", "refresh: HTTP 400", "refresh: HTTP 401"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // codexUsageResp mirrors the wham/usage response: up to two rolling windows, each
@@ -159,7 +162,7 @@ func fetchCodexUsage(ctx context.Context, token, account string) (*Usage, error)
 		if w == nil {
 			continue
 		}
-		uw := &UsageWindow{Percent: w.UsedPercent, ResetsAt: w.ResetAt}
+		uw := &UsageWindow{Percent: w.UsedPercent, ResetsAt: w.ResetAt, WindowSecs: w.WindowSecond}
 		if w.WindowSecond > 0 && w.WindowSecond < 24*60*60 {
 			if u.Session == nil {
 				u.Session = uw
@@ -213,7 +216,7 @@ func (c *codexUsageCache) get(ctx context.Context, dataDir string) *Usage {
 		if abandoned(ctx) {
 			return nil // the caller went away; not a fault, and not worth remembering
 		}
-		c.fail.report(now, providerUsageFailTTL, "codex quota", codexReason(err))
+		c.fail.reportLogin(now, providerUsageFailTTL, "codex quota", codexReason(err), codexSignedOut(err))
 		return nil
 	}
 	u, err := fetchCodexUsage(ctx, token, account)
@@ -221,7 +224,7 @@ func (c *codexUsageCache) get(ctx context.Context, dataDir string) *Usage {
 		if abandoned(ctx) {
 			return nil // the caller went away; not a fault, and not worth remembering
 		}
-		c.fail.report(now, providerUsageFailTTL, "codex quota", codexReason(err)+" (account "+account+")")
+		c.fail.reportLogin(now, providerUsageFailTTL, "codex quota", codexReason(err)+" (account "+account+")", codexSignedOut(err))
 		return nil
 	}
 	c.fail.clear()
@@ -235,4 +238,11 @@ func (c *codexUsageCache) reason() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fail.reason()
+}
+
+// signedOut reports whether the last poll failed on a dead login.
+func (c *codexUsageCache) signedOut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fail.signedOut()
 }

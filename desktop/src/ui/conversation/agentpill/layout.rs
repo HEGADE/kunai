@@ -47,8 +47,11 @@ pub(super) const SPIN_RING: u32 = 0xf1d9cf;
 /// What the pill says at rest. Agents and background commands are counted
 /// apart: the CLI reports both as tasks, and "3 agents working" for one agent
 /// and two shell commands overstated what was going on. While anything runs
-/// only the running ones are counted; once nothing does, all of them are.
-/// Never "for this turn": a background agent outlives its turn.
+/// the running ones are named and the finished ones still on the stack are
+/// "N done", so every circle beside the words is counted by them (four
+/// circles beside "3 agents working" read as a miscount); once nothing runs,
+/// all of them are finished. Never "for this turn": a background agent
+/// outlives its turn.
 pub fn summary(agents: &[AgentRun]) -> String {
     let running = agents.iter().any(|a| a.running);
     let count = |cmd: bool| agents.iter().filter(|a| a.command == cmd && (!running || a.running)).count();
@@ -59,13 +62,15 @@ pub fn summary(agents: &[AgentRun]) -> String {
         (0, c) => plural(c, "command", "commands"),
         (a, c) => format!("{} \u{b7} {}", plural(a, "agent", "agents"), plural(c, "command", "commands")),
     };
-    if !running {
-        format!("{what} finished")
+    let done = if running { agents.iter().filter(|a| !a.running).count() } else { 0 };
+    let verb = if !running {
+        "finished"
     } else if nc == 0 {
-        format!("{what} working")
+        "working"
     } else {
-        format!("{what} running")
-    }
+        "running"
+    };
+    if done > 0 { format!("{what} {verb} \u{b7} {done} done") } else { format!("{what} {verb}") }
 }
 
 /// How many spread pills fit in `avail`, given each one's width and the width
@@ -181,8 +186,9 @@ mod tests {
         assert_eq!(summary(&[run("a", false, true), run("b", false, true), run("c", false, true)]), "3 agents working");
         assert_eq!(summary(&[run("a", false, true), run("b", true, true), run("c", true, true)]), "1 agent \u{b7} 2 commands running");
         assert_eq!(summary(&[run("a", true, true)]), "1 command running");
-        // While something runs, the finished ones are not counted...
-        assert_eq!(summary(&[run("a", false, true), run("b", false, false)]), "1 agent working");
+        // While something runs, the finished ones still on the stack are
+        // counted apart, so the words account for every circle...
+        assert_eq!(summary(&[run("a", false, true), run("b", false, false)]), "1 agent working \u{b7} 1 done");
         // ...and once nothing runs, they all are.
         assert_eq!(summary(&[run("a", false, false), run("b", false, false), run("c", false, false)]), "3 agents finished");
         for s in [summary(&[run("a", false, true)]), summary(&[run("a", false, false)])] {

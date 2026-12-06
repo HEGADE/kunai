@@ -14,11 +14,17 @@ pub struct Client {
     agent: ureq::Agent,
 }
 
+/// How this app names itself to a kunai server, so the server's log can say
+/// which app asked for something (an account switch nobody remembers making,
+/// say). Never anything about the person.
+pub(crate) const USER_AGENT: &str = concat!("kunai-desktop/", env!("CARGO_PKG_VERSION"));
+
 impl Client {
     /// `base` is the server's origin, e.g. `http://127.0.0.1:8443`.
     pub fn new(base: &str) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
+            .user_agent(USER_AGENT)
             .build()
             .into();
         Client { base: base.trim_end_matches('/').to_string(), agent }
@@ -197,6 +203,51 @@ impl Client {
     }
 }
 
+impl Client {
+    /// One request with its own deadline, answered with the body on success
+    /// and the server's own sentence on failure. Status checking is off so a
+    /// refusal ({"error": "..."}) reaches the person instead of "HTTP 409":
+    /// the server's words are what they need (a running session cannot be
+    /// deleted, a merge stopped on a conflict).
+    pub(crate) fn request_within(&self, method: &str, path: &str, body: Option<serde_json::Value>, secs: u64) -> Result<String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(secs)))
+            .user_agent(USER_AGENT)
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let url = format!("{}{}", self.base, path);
+        let res = match (method, body) {
+            ("GET", _) => agent.get(&url).call(),
+            ("DELETE", _) => agent.delete(&url).call(),
+            ("PATCH", Some(b)) => agent.patch(&url).send_json(b),
+            ("PATCH", None) => agent.patch(&url).send_empty(),
+            (_, Some(b)) => agent.post(&url).send_json(b),
+            (_, None) => agent.post(&url).send_empty(),
+        };
+        let mut res = res.map_err(|e| anyhow::anyhow!("Could not reach {}: {e}", self.base))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().with_config().limit(64 << 20).read_to_string().unwrap_or_default();
+        if !(200..300).contains(&status) {
+            return Err(refused(status, &text));
+        }
+        Ok(text)
+    }
+}
+
+/// A refusal as an error: the server's `error` field, else a short plain-text
+/// body, else the status.
+pub(crate) fn refused(status: u16, body: &str) -> anyhow::Error {
+    let said = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .or_else(|| {
+            let t = body.trim();
+            (!t.is_empty() && t.len() < 300 && !t.starts_with('<')).then(|| t.to_string())
+        });
+    anyhow::anyhow!(said.unwrap_or_else(|| format!("HTTP {status}")))
+}
+
 /// The sentence a failed request reports: the server's `error` field when it
 /// sent one, else the status.
 pub fn refusal(status: u16, body: &str) -> String {
@@ -250,5 +301,12 @@ mod tests {
     fn a_refusal_reads_the_servers_sentence() {
         assert_eq!(refusal(409, r#"{"error":"this review has already been posted"}"#), "this review has already been posted");
         assert_eq!(refusal(502, "<html>"), "HTTP 502");
+    }
+
+    #[test]
+    fn refusals_say_what_the_server_said() {
+        assert_eq!(refused(409, r#"{"error":"session is running; close it first"}"#).to_string(), "session is running; close it first");
+        assert_eq!(refused(500, "").to_string(), "HTTP 500");
+        assert_eq!(refused(400, "bad tier\n").to_string(), "bad tier");
     }
 }

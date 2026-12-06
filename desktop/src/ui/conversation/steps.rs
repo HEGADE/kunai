@@ -1,5 +1,5 @@
 // A reply's blocks: prose, groups of tool steps with each step's detail and
-// output, and file diffs.
+// output, and file diffs (drawn by diffcard.rs).
 
 use super::*;
 
@@ -23,7 +23,7 @@ impl ConversationView {
             }
             Block::Thinking(s) => thinking(s, &self.sel, ix, t),
             Block::Steps { summary, steps } => self.render_steps(ix, tkey, block, summary, steps, t, window, cx),
-            Block::Diff(d) => self.render_diff(ix, d, t, cx),
+            Block::Diff(d) => self.render_diff(ix, tkey, d, t, window, cx),
         }
     }
 
@@ -168,7 +168,7 @@ impl ConversationView {
         let lines: Vec<&str> = if out.text.is_empty() { Vec::new() } else { out.text.split('\n').collect() };
         let full = self.full_output.contains(&k);
         let clamped = !full && lines.len() > tools::OUTPUT_LINES;
-        let shown = if clamped { lines[..tools::OUTPUT_LINES].join("\n") } else { out.text.clone() };
+        let shown = if clamped { lines[..tools::OUTPUT_LINES].join("\n") } else { out.text.to_string() };
         let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(tools::output_bar(out, lines.len(), t));
         if let Some(path) = &out.image {
             col = col.child(self.picture(path, path, true, window, cx));
@@ -213,80 +213,5 @@ impl ConversationView {
             col = col.child(div().text_size(px(12.)).text_color(t.text3).child("output truncated"));
         }
         col.into_any_element()
-    }
-
-    pub(super) fn render_diff(&mut self, ix: usize, d: &FileDiff, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let copy_text: String = d
-            .lines
-            .iter()
-            .map(|l| {
-                let m = match l.kind {
-                    crate::model::DiffKind::Added => '+',
-                    crate::model::DiffKind::Removed => '-',
-                    crate::model::DiffKind::Context => ' ',
-                };
-                format!("{m}{}\n", l.text)
-            })
-            .collect();
-        let copy_id = format!("diff-copy-{ix}");
-        let copied = self.just_copied(&copy_id);
-        let button = |id: &'static str, name: &'static str, tip_color: gpui::Rgba| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
-                .child(parts::ic_answer(name, 16., tip_color))
-        };
-        let diff = Arc::new(d.clone());
-        let open_diff = diff.clone();
-        let header = parts::file_header(d, t)
-            .child(button("copy", if copied { "check" } else { "copy" }, if copied { t.ok } else { t.text2 }).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                    this.mark_copied(copy_id.clone(), cx);
-                },
-            )))
-            .child(button("open", "arrows-out", t.text2).on_click(cx.listener(move |this, _, _, cx| {
-                this.sheet = Some(Sheet::File(open_diff.clone()));
-                cx.notify();
-            })));
-        let more = d.lines.len().saturating_sub(INLINE_DIFF);
-        div()
-            .border_1()
-            .border_color(t.line)
-            .rounded(px(12.))
-            .overflow_hidden()
-            .bg(t.canvas)
-            .child(header)
-            .child(div().id("diff-body").overflow_x_scroll().child(tools::diff_lines(&d.lines, INLINE_DIFF, t)))
-            .when(more > 0, |el| {
-                el.child(
-                    div()
-                        .id("diff-more")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(34.))
-                        .px(px(14.))
-                        .border_t_1()
-                        .border_color(t.line)
-                        .bg(t.box_bg)
-                        .text_size(px(12.5))
-                        .text_color(t.text2)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme::calm().text))
-                        .child(format!("{more} more line{} \u{b7} Open the whole change", if more == 1 { "" } else { "s" }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sheet = Some(Sheet::File(diff.clone()));
-                            cx.notify();
-                        })),
-                )
-            })
-            .into_any_element()
     }
 }

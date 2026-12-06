@@ -18,8 +18,71 @@
 // every duration is short enough that motion never stands between a person
 // and what they asked for.
 
-use gpui::{Animation, SpringConfig, ease_in_out};
-use std::time::Duration;
+use gpui::{Animation, App, AppContext as _, SpringConfig, ease_in_out};
+use std::time::{Duration, Instant};
+
+/// The one switch. False turns every motion in the app off: transitions
+/// render their end state, springs land on their target, and nothing asks
+/// for another frame. The system's own "reduce motion" setting does the same
+/// at run time (see `init`), as does KUNAI_REDUCE_MOTION=1.
+pub const ENABLED: bool = true;
+
+/// Reads whether the person asked for less motion and tells GPUI, whose
+/// own animations (`with_animation`, `with_spring`) then stop on their own.
+/// The app's hand-driven transitions ask `reduced` instead. Read once at
+/// start, off the main thread, because asking the system means running a
+/// small program; a change while the app runs applies at the next start.
+pub fn init(cx: &mut App) {
+    if !ENABLED || env_says_reduce() {
+        cx.set_reduce_motion(true);
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let reduce = cx.background_spawn(async { system_says_reduce() }).await;
+        if reduce {
+            let _ = cx.update(|cx| cx.set_reduce_motion(true));
+        }
+    })
+    .detach();
+}
+
+/// True when motion is off: the switch, the environment or the system said so.
+pub fn reduced(cx: &App) -> bool {
+    !ENABLED || cx.reduce_motion()
+}
+
+fn env_says_reduce() -> bool {
+    std::env::var("KUNAI_REDUCE_MOTION").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// The system's own setting: Reduce motion in the Mac's Accessibility
+/// settings, or animations turned off on a GNOME-style Linux desktop.
+fn system_says_reduce() -> bool {
+    let out = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if cfg!(target_os = "macos") {
+        out("/usr/bin/defaults", &["read", "com.apple.universalaccess", "reduceMotion"]).is_some_and(|v| v == "1")
+    } else {
+        out("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]).is_some_and(|v| v == "false")
+    }
+}
+
+/// How far a hand-driven transition that started at `at` has got, eased by
+/// `ease`, or None once it is over (and at once when motion is off), so the
+/// caller asks for another frame only while this is Some.
+pub fn progress(at: Instant, duration: Duration, ease: fn(f32) -> f32, cx: &App) -> Option<f32> {
+    if reduced(cx) {
+        return None;
+    }
+    let t = at.elapsed().as_secs_f32() / duration.as_secs_f32();
+    (t < 1.).then(|| ease(t.max(0.)))
+}
 
 /// Hover and press feedback: fast enough to feel attached to the pointer.
 pub const INSTANT: Duration = Duration::from_millis(90);
@@ -29,6 +92,14 @@ pub const QUICK: Duration = Duration::from_millis(160);
 pub const SETTLE: Duration = Duration::from_millis(240);
 /// A whole surface changing: one screen crossfading into another.
 pub const SCENE: Duration = Duration::from_millis(300);
+/// A meter filling to its value the first time it is shown: long enough to
+/// read as a measurement arriving, short enough not to be waited on.
+pub const FILL: Duration = Duration::from_millis(520);
+/// A one-off state change worth a glance (a session finishing, one starting
+/// to need you) stays marked this long before resting.
+pub const NOTICE: Duration = Duration::from_millis(1400);
+/// A single "look here" pulse (a session starting to need you).
+pub const PULSE: Duration = Duration::from_millis(560);
 /// A panel docking against the window edge (Settings): the conversation beside
 /// it narrows over the same time, so it is a touch longer than a card.
 pub const DOCK: Duration = Duration::from_millis(280);
@@ -70,6 +141,9 @@ pub mod spring {
     pub const TOGGLE: SpringConfig = SpringConfig::new(500., 38., 1.);
     /// Panels that move a large distance: the sidebar, a sheet.
     pub const PANEL: SpringConfig = SpringConfig::new(260., 32., 1.);
+    /// A meter filling to its value: unhurried and without overshoot, since
+    /// a meter that swings past its reading says a number it does not mean.
+    pub const FILL: SpringConfig = SpringConfig::new(170., 27., 1.);
 }
 
 /// Distances, in pixels, that motion travels. Small on purpose: a card that
@@ -81,6 +155,93 @@ pub mod travel {
     pub const DROP: f32 = 4.;
     /// How far a pressed control sinks.
     pub const PRESS: f32 = 1.;
+    /// A message you just sent rises from the composer, a little further
+    /// than a reply arrives, because it came from somewhere you can see.
+    pub const LIFT: f32 = 14.;
+    /// A session row sliding into the sidebar.
+    pub const SLIDE: f32 = 8.;
+}
+
+/// Press feedback: what a pressed control does. A box cannot scale in GPUI,
+/// so a pressed button dims a step and its icon shrinks; the send button,
+/// which is a fixed square, insets its fill to the same scale.
+pub mod press {
+    /// The scale a pressed control reads as (about 0.97 of itself).
+    pub const SCALE: f32 = 0.97;
+    /// An icon inside a pressed control shrinks further, since it is small.
+    pub const ICON: f32 = 0.86;
+    /// The opacity of a pressed control's fill.
+    pub const DIM: f32 = 0.82;
+    /// A tick answering a click grows from this.
+    pub const POP_FROM: f32 = 0.55;
+    /// A glyph that replaces another (Send becoming Stop) grows from this.
+    pub const SWAP_FROM: f32 = 0.6;
+    /// The peak of a one-off pulse: a bell swells by a sixth and settles.
+    pub const PULSE_SCALE: f32 = 1.16;
+}
+
+/// Opacity of a pressed control: an instant, reversible state that costs no
+/// frames (it is a style, not an animation).
+pub fn pressable<E: gpui::StatefulInteractiveElement>(el: E) -> E {
+    use gpui::Styled as _;
+    el.active(|s| s.opacity(press::DIM))
+}
+
+/// Something appearing: it fades in while moving `rise` pixels into place
+/// (positive from below, negative from above, 0 for a fade alone). Each new
+/// element plays it once; GPUI drops the state when it leaves the tree, so
+/// opening it again plays it again.
+pub fn appear<E: gpui::Styled + gpui::IntoElement + 'static>(
+    id: impl Into<gpui::ElementId>,
+    el: E,
+    rise: f32,
+    duration: Duration,
+) -> gpui::AnimationElement<E> {
+    use gpui::AnimationExt as _;
+    el.with_animation(id, arrive(duration), move |e, p| {
+        let e = e.opacity(p);
+        if rise == 0. { e } else { e.relative().top(gpui::px(rise * (1. - p))) }
+    })
+}
+
+/// A meter's fill at `frac` (0..1) of its track: it grows from empty the
+/// first time it is shown and glides to a new reading after, on a spring,
+/// so a change mid-glide carries on from where it is.
+pub fn fill<E: gpui::Styled + gpui::IntoElement + 'static>(
+    id: impl Into<gpui::ElementId>,
+    el: E,
+    frac: f32,
+) -> gpui::SpringAnimationElement<E> {
+    use gpui::AnimationExt as _;
+    el.with_spring(id, gpui::SpringAnimation::new(spring::FILL).to(frac).from(0.), |e, f| e.w(gpui::relative(f.max(0.))))
+}
+
+/// An icon that answers a click (Copy's tick, a step done): it grows in from
+/// a little over half its size, ending exactly at rest, so the eye catches
+/// that the click landed. Keyed by `id`, so each new answer replays it.
+pub fn pop(id: impl Into<gpui::ElementId>, icon: gpui::Svg) -> gpui::AnimationElement<gpui::Svg> {
+    use gpui::AnimationExt as _;
+    icon.with_animation(id, arrive(QUICK), |svg, p| {
+        let s = lerp(press::POP_FROM, 1., p);
+        svg.with_transformation(gpui::Transformation::scale(gpui::size(s, s)))
+    })
+}
+
+/// Something that arrives, stays and leaves on its own over `total` (a
+/// toast): how far it has arrived and how far it is from gone, both 0..1,
+/// for a progress `delta` through the whole stay.
+pub fn dwell(delta: f32, total: Duration) -> (f32, f32) {
+    let total = total.as_secs_f32();
+    let into = ease_out((delta * total / SETTLE.as_secs_f32()).min(1.));
+    let out = (((1. - delta) * total) / SETTLE.as_secs_f32()).clamp(0., 1.);
+    (into, ease_out(out))
+}
+
+/// One gentle pulse that rises and settles back, for a single "look here"
+/// (a session starting to need you). 0 at both ends, 1 in the middle.
+pub fn pulse_once(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    (t * std::f32::consts::PI).sin().powi(2)
 }
 
 /// Interpolates between two values by an eased progress.
@@ -104,10 +265,38 @@ mod tests {
     }
 
     #[test]
+    fn a_dwell_arrives_stays_and_leaves() {
+        let total = Duration::from_millis(3600);
+        let (into, out) = dwell(0., total);
+        assert!(into < 0.01 && out > 0.99);
+        let (into, out) = dwell(0.5, total);
+        assert!(into > 0.99 && out > 0.99);
+        let (_, out) = dwell(1., total);
+        assert!(out < 0.01);
+    }
+
+    #[test]
+    fn a_pulse_rests_at_both_ends() {
+        assert!(pulse_once(0.).abs() < 1e-6);
+        assert!(pulse_once(1.).abs() < 1e-6);
+        assert!((pulse_once(0.5) - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_transition_is_quick() {
+        // Calm means quick: nothing a person waits on runs past a third of a
+        // second; only a meter filling (watched, not waited on) is longer.
+        for d in [INSTANT, QUICK, SETTLE, SCENE, DOCK] {
+            assert!(d <= Duration::from_millis(300));
+        }
+        assert!(FILL <= Duration::from_millis(600));
+    }
+
+    #[test]
     fn springs_settle_without_ringing() {
         // A spring released from 0 towards 1 should not overshoot by more
         // than a few percent: calm, not bouncy.
-        for config in [spring::PRESS, spring::TOGGLE, spring::PANEL] {
+        for config in [spring::PRESS, spring::TOGGLE, spring::PANEL, spring::FILL] {
             let mut state = gpui::SpringState { position: 0., velocity: 0. };
             let mut peak: f32 = 0.;
             for _ in 0..240 {

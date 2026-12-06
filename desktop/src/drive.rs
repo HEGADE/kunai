@@ -13,6 +13,7 @@
 //   move:X,Y       the pointer moves there (hover)
 //   wait:MS        pause
 //   drag:X1,Y1,X2,Y2  press, move with the button held, release
+//   down:X,Y / up:X,Y the left button pressed and left down, then released
 //   wheel:X,Y,DY   the wheel turned there (positive DY scrolls up)
 //   drop:X,Y,PATH  a file dragged in and dropped there
 //   clip:PATH      a PNG put on the clipboard as an image
@@ -98,6 +99,36 @@ async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
             w.dispatch_event(PlatformInput::MouseUp(up), cx);
         });
         cx.background_executor().timer(Duration::from_millis(150)).await;
+        return;
+    }
+    // down:X,Y / up:X,Y -- the left button pressed there and left down, then
+    // released: a hold, for anything that acts while held (the mic).
+    for (prefix, down) in [("down:", true), ("up:", false)] {
+        let Some(rest) = step.strip_prefix(prefix) else { continue };
+        let v: Vec<f32> = rest.split(',').filter_map(|s| s.parse().ok()).collect();
+        let [x, y] = v[..] else { return };
+        let position = point(px(x), px(y));
+        let _ = cx.update_window(window, |_, w, cx| {
+            let event = if down {
+                w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    modifiers: Modifiers::default(),
+                    first_mouse: false,
+                })
+            } else {
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    modifiers: Modifiers::default(),
+                })
+            };
+            w.dispatch_event(event, cx);
+        });
+        cx.background_executor().timer(Duration::from_millis(50)).await;
         return;
     }
     // wheel:X,Y,DY -- the wheel turned over that point; positive DY scrolls up.

@@ -111,6 +111,7 @@ type Session struct {
 	lastText        string          // the newest assistant text this turn, for the loop's promise
 	lastPromptText  string          // the newest real user prompt, so failover can resend it
 	failingOver     bool            // auto-failover is looking for an account with headroom
+	pendingCLI      string          // the account a move waits to go to once the turn ends (pending_move.go)
 	rateLimited     bool            // the usage window is spent; a loop must not push on
 	wallFromText    bool            // ...and we learned it from a turn's error text (see wall.go)
 	limitWindow     string          // the window that was reported spent ("five_hour"/"seven_day")
@@ -1045,6 +1046,7 @@ func (s *Session) Attach(afterSeq uint64) (hello AppEvent, backlog []AppEvent, s
 		HighSeq:       s.seq,
 		TurnStartedAt: s.turnStartedAt,
 		FailoverState: failoverStateOf(s.failingOver),
+		PendingCLI:    s.pendingCLI,
 		ContextTokens: s.contextTokens,
 		HistBefore:    s.histBefore,
 		Loop:          s.loopStatusLocked(),
@@ -1170,14 +1172,17 @@ func (s *Session) SetOnListChange(fn func()) {
 
 // Meta is a snapshot for session listings.
 type Meta struct {
-	ID        string    `json:"id"`
-	Cwd       string    `json:"cwd"`
-	Model     string    `json:"model"`
-	Effort    string    `json:"effort"`
-	CLI       string    `json:"cli,omitempty"` // the Claude account this session runs on
-	Title     string    `json:"title"`
-	State     string    `json:"state"`
-	CreatedAt time.Time `json:"created_at"`
+	ID     string `json:"id"`
+	Cwd    string `json:"cwd"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+	CLI    string `json:"cli,omitempty"` // the Claude account this session runs on
+	// PendingCLI is the account a move waits to go to once the running turn
+	// ends (see pending_move.go), "" when none waits.
+	PendingCLI string    `json:"pending_cli,omitempty"`
+	Title      string    `json:"title"`
+	State      string    `json:"state"`
+	CreatedAt  time.Time `json:"created_at"`
 	// TurnStartedAt is when the turn now running began, in unix milliseconds, and
 	// 0 whenever nothing is running. It exists so the sidebar can say how long a
 	// session has been working rather than only that it is, which is the
@@ -1256,7 +1261,7 @@ func (s *Session) Meta() Meta {
 		ID: s.ID, Cwd: s.Cwd, Model: s.model, Effort: s.effort, CLI: s.cliName,
 		Title: s.title, State: s.state, CreatedAt: s.CreatedAt,
 		Projects: len(s.projects), TurnStartedAt: s.turnStartedAt, TurnEndedAt: s.turnEndedAt,
-		RunningAgents: s.agents.running(),
+		RunningAgents: s.agents.running(), PendingCLI: s.pendingCLI,
 	}
 }
 

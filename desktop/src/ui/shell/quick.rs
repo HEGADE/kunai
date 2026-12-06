@@ -112,12 +112,20 @@ impl Shell {
                 // it moves nowhere else.
                 is_movable: true,
                 is_resizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
+                // On a Mac the window is the panel exactly and the system
+                // blurs what is behind it (frameless.rs cuts the blur to the
+                // panel's corners). Elsewhere it is see-through around the
+                // panel, which draws itself near-opaque.
+                window_background: if cfg!(target_os = "macos") {
+                    WindowBackgroundAppearance::Blurred
+                } else {
+                    WindowBackgroundAppearance::Transparent
+                },
                 ..Default::default()
             },
             |window, cx| {
                 let s = shell.clone();
-                crate::ui::quick::frameless::strip(window);
+                let glass = crate::ui::quick::frameless::strip(window);
                 cx.new(|cx| {
                     // Clicking anywhere else puts it away, as a launcher does.
                     // Only once it has actually held focus: a shortcut's own
@@ -167,7 +175,9 @@ impl Shell {
                         .detach();
                     })
                     .detach();
-                    QuickPanel::new(window, cx)
+                    let mut panel = QuickPanel::new(window, cx);
+                    panel.set_glass(glass);
+                    panel
                 })
             },
         );
@@ -184,6 +194,14 @@ impl Shell {
         cx.activate(true);
         let _ = window.update(cx, |_, window, _| window.activate_window());
         let Ok(panel) = window.update(cx, |_, _, cx| cx.entity()) else { return };
+        // The system's shadow is worked out from what the window has drawn,
+        // and at the moment it was shown nothing was: ask again once the
+        // panel has painted, so the shadow takes the rounded card's shape.
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let _ = window.update(cx, |_, window, _| crate::ui::quick::frameless::reshadow(window));
+        })
+        .detach();
         let sub = cx.subscribe(&panel, |this, _, ev: &QuickEvent, cx| this.on_quick(ev, cx));
         self.quick = Some(QuickHost { window, panel, focus: None, attached: Vec::new(), _subs: vec![sub] });
         self.push_quick(cx);
@@ -344,6 +362,10 @@ impl Shell {
                     state,
                     activity,
                     started_ms,
+                    // When it last finished a turn, else when its transcript was last written.
+                    last_ms: (m.turn_ended_at > 0).then_some(m.turn_ended_at).or_else(|| {
+                        self.history.iter().find(|h| h.id == m.id).and_then(|h| crate::api::sidebar::parse_time_ms(&h.mtime))
+                    }),
                 }
             })
             .collect();
@@ -389,6 +411,7 @@ impl Shell {
                     one_line(&crate::api::chat::display_title(&h.title))
                 },
                 project: crate::api::chat::project_name(if h.repo.is_empty() { &h.cwd } else { &h.repo }),
+                at_ms: crate::api::sidebar::parse_time_ms(&h.mtime),
             })
             .collect();
         panel.update(cx, |p, cx| {

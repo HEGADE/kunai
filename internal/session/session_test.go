@@ -450,7 +450,7 @@ func TestTurnEndHookDoesNotDeadlockRespawn(t *testing.T) {
 		if !rl {
 			return
 		}
-		// Exactly what switchSessionToAccount -> Manager.restart does.
+		// Exactly what moveSession -> Manager.restart does.
 		s.Close()
 		<-s.Done()
 		close(finished)
@@ -467,5 +467,32 @@ func TestTurnEndHookDoesNotDeadlockRespawn(t *testing.T) {
 	case <-finished:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the turn-end hook deadlocked waiting on Done(): it is running on the pump goroutine whose exit closes it")
+	}
+}
+
+// Two creates of one id at once (two respawns racing) must not both win: the
+// second insert used to replace the first silently, leaving a CLI running that
+// nothing could close.
+func TestConcurrentCreatesOfOneIDLeaveOne(t *testing.T) {
+	m := NewManager()
+	defer m.CloseAll()
+	const id = "11111111-2222-4333-8444-555555555555"
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	won := 0
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := m.Create(t.Context(), CreateOptions{Cwd: t.TempDir(), SessionID: id, Bin: "/bin/true"}); err == nil {
+				mu.Lock()
+				won++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if won != 1 {
+		t.Fatalf("%d creates of one id succeeded, want exactly 1", won)
 	}
 }

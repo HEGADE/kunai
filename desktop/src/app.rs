@@ -17,6 +17,9 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --session ID      open this live session at start
   --sidebar closed  start with the sidebar closed
   --fixture         show the reference screen without a server
+  --server-check    say what the app would do about kunai's server on this
+                    computer (take over an earlier install, start its own),
+                    and exit; changes nothing
 
   For checking the app without a keyboard:
   --cwd PATH        the folder a new session starts in
@@ -60,6 +63,13 @@ fn parse_args() -> Options {
             "--session" => opts.session = Some(value("--session")),
             "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
             "--fixture" => opts.fixture = true,
+            "--server-check" => {
+                match crate::local::paths() {
+                    Some(p) => print!("{}", crate::local::system::report(&p)),
+                    None => eprintln!("kunai: no home folder"),
+                }
+                std::process::exit(0)
+            }
             "--cwd" => opts.cwd = Some(value("--cwd")),
             "--send" => opts.send.push(value("--send")),
             "--stop-after" => {
@@ -94,10 +104,14 @@ pub const TRAFFIC_Y: f32 = 20.;
 
 pub fn run() {
     let opts = parse_args();
+    crate::perf::start();
+    let opts_fixture = opts.fixture;
+    let server_is_default = opts.server == DEFAULT_SERVER;
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         if let Err(e) = load_fonts(cx) {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
+        crate::ui::motion::init(cx);
         // Cmd on macOS, Ctrl elsewhere. (KeyBinding::new cannot resolve
         // "secondary" without an OS, so it is spelled out.)
         let keys: [&'static str; 4] = if cfg!(target_os = "macos") {
@@ -158,6 +172,15 @@ pub fn run() {
         if let Err(e) = installed {
             eprintln!("kunai: the quick panel shortcut {shortcut} is not available: {e}");
             crate::hotkey::set_error(Some(e));
+        }
+        // kunai's own server on this Mac: start it, or offer to take over an
+        // earlier install. Only from the app bundle, and only against the
+        // default server (an explicit --server is somebody else's choice).
+        // A preview of its sheet (KUNAI_DESKTOP_SERVER_SHEET) changes nothing,
+        // so it shows over the fixture too.
+        let preview = std::env::var_os("KUNAI_DESKTOP_SERVER_SHEET").is_some();
+        if preview || (!opts_fixture && server_is_default) {
+            crate::ui::serversetup::check_on_launch(cx);
         }
         if let Some(script) = DRIVE.get() {
             crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);

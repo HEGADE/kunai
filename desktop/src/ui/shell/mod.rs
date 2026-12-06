@@ -25,11 +25,14 @@ mod sidebar;
 pub mod toast;
 mod topbar;
 mod worktree;
+mod wtstart;
+mod sessionmenu;
 mod previews;
 mod quick;
 mod sessions;
 pub(crate) mod tint;
 mod rail;
+mod rowmotion;
 
 use crate::api::Client;
 use crate::api::chat::ChatState;
@@ -109,7 +112,7 @@ struct HomeState {
     /// Which folders are git repositories (only those can hold a worktree).
     is_repo: HashMap<String, bool>,
     /// The branches of the chosen repository, once asked.
-    branches: Option<(String, net::Branches)>,
+    branches: Option<(String, crate::api::worktrees::Branches)>,
 }
 
 /// "subrahmanyas-MacBook-Pro.local" -> "subrahmanyas-MacBook-Pro": the first
@@ -152,6 +155,9 @@ pub struct Shell {
     settings_view: Option<Entity<SettingsView>>,
     /// Settings, docked on the right (dock.rs).
     dock: dock::Dock,
+    /// What just happened to each sidebar row, to show once (rowmotion.rs).
+    /// A cell because rows are drawn from `&self`.
+    row_motion: std::cell::RefCell<rowmotion::RowMotion>,
     live: Vec<Meta>,
     history: Vec<HistoryEntry>,
     stats: Stats,
@@ -172,6 +178,9 @@ pub struct Shell {
     expanded: std::collections::HashSet<String>,
     /// Quota per account, read when the account menu opens.
     quotas: HashMap<String, Usage>,
+    /// The account move under way, if any (account.rs).
+    account_move: Option<account::Moving>,
+    move_seq: u64,
     /// Why the server cannot be reached, while it cannot.
     offline: Option<String>,
     /// Fixture mode's sidebar rows; None when talking to a server.
@@ -195,6 +204,8 @@ pub struct Shell {
     acts: actions::Acts,
     /// The open session's worktree, when it works in one.
     wt: worktree::WtCard,
+    /// The new-session screen's worktree name and setup (wtstart.rs).
+    wts: wtstart::WtStart,
     /// The sidebar's snoozed shelf is open.
     snooze_open: bool,
     /// The window is the one in front (notifications are only for when not).
@@ -208,9 +219,15 @@ pub struct Shell {
     home: HomeState,
     overlay: Option<Overlay>,
     poll_task: Option<Task<()>>,
+    /// Seconds the clock task has counted (see `tick`).
+    ticks: u64,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
+
+/// With no clock on screen the frame is repainted this often (seconds), for
+/// what changes by the minute.
+const SLOW_BEAT: u64 = 30;
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -233,6 +250,9 @@ impl Shell {
                 this.refresh_machines(cx);
                 cx.notify();
             }),
+            // The server setup sheet (taking over an earlier install) floats
+            // over every screen the same way.
+            cx.observe_global::<crate::ui::serversetup::Sheet>(|_, cx| cx.notify()),
         ];
         input::bind_keys(cx);
         let focus = cx.focus_handle();
@@ -254,6 +274,7 @@ impl Shell {
             reviews_view: None,
             settings_view: None,
             dock: Default::default(),
+            row_motion: Default::default(),
             live: Vec::new(),
             history: Vec::new(),
             stats: Stats::default(),
@@ -266,6 +287,8 @@ impl Shell {
             folded: crate::config::load().collapsed.into_iter().collect(),
             expanded: Default::default(),
             quotas: HashMap::new(),
+            account_move: None,
+            move_seq: 0,
             offline: None,
             fixture_rows: None,
             open: None,
@@ -277,6 +300,7 @@ impl Shell {
             shared: None,
             acts: actions::Acts::default(),
             wt: worktree::WtCard::default(),
+            wts: wtstart::WtStart::default(),
             snooze_open: false,
             window_active: true,
             seen: notify::Seen::new(),
@@ -296,6 +320,7 @@ impl Shell {
             },
             overlay: None,
             poll_task: None,
+            ticks: 0,
             _subscriptions: subscriptions,
             _tasks: Vec::new(),
         };
@@ -305,6 +330,8 @@ impl Shell {
         } else {
             shell.connect(&opts.server, cx);
             shell.home.project = opts.cwd.clone();
+            // Asked now: the list poll only probes a folder it picked itself.
+            shell.probe_repo(cx);
             if let Some(id) = &opts.session {
                 shell.open_session(id, cx);
             }
@@ -377,19 +404,19 @@ impl Shell {
         self.selected = Some("s1".into());
         self.screen = Screen::Session;
         self.stats.hostname = "linux".into();
-        self.stats.clis = vec!["Claude".into(), "work".into(), "Codex".into()];
         self.machines = vec![
             net::Machine { id: "linux".into(), label: "linux".into(), url: String::new(), is_self: true },
             net::Machine { id: "mac".into(), label: "mac".into(), url: "https://mac.example.ts.net:8443".into(), is_self: false },
         ];
         self.usage = Some(Usage {
-            session: Some(crate::api::wire::UsageWindow { percent: 41.0, resets_at: 0 }),
+            session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
             cli: "work".into(),
             ..Default::default()
         });
         let (running, model_label, effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
         self.composer.update(cx, |c, cx| c.set_state(running, model_label, effort, cx));
+        self.fixture_composer(cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -401,7 +428,23 @@ impl Shell {
         toast::expire(cx);
         self.poll_previews(false, cx);
         self.push_quick(cx);
-        cx.notify();
+        // The frame itself only changes with time while a clock is on it.
+        // Repainting it every second regardless redrew the whole window once
+        // a second with nothing running, which is most of the day. The slow
+        // beat keeps the minute-grained notes ("3m ago", a snooze waking) true.
+        self.ticks += 1;
+        if self.clock_showing() || self.ticks.is_multiple_of(SLOW_BEAT) {
+            cx.notify();
+        }
+    }
+
+    /// Whether anything the frame draws counts time: a running turn's clock
+    /// in the sidebar, or an overlay (an agent's trace, a schedule's "in 3h").
+    fn clock_showing(&self) -> bool {
+        let busy = |state: &str| matches!(state, "running" | "awaiting_permission");
+        self.overlay.is_some()
+            || self.live.iter().any(|m| busy(&m.state) || m.running_agents > 0)
+            || self.open.iter().chain(self.parked.iter()).any(|o| o.chat.ticking())
     }
 
     fn kick(&self) {
@@ -620,7 +663,9 @@ impl Shell {
         self.probe_worktree(false, cx);
         self.poll_previews(false, cx);
         let Some(open) = self.open.as_ref() else { return };
+        let built = std::time::Instant::now();
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        crate::perf::since(crate::perf::Counter::BuildMicros, built);
         // Pictures, checkpoints and uploads go to the session's own server.
         let server = self.session_client(&open.id).map(|c| c.base().to_string());
         conv.server = server.clone();
@@ -634,8 +679,8 @@ impl Shell {
             open.chat.effort.clone(),
             open.chat.mode.clone(),
         );
-        let account = self.live.iter().find(|m| m.id == open_id).map(|m| m.cli.clone()).unwrap_or_default();
-        let account = if account.is_empty() { self.default_account() } else { account };
+        let account = self.session_account(&open_id);
+        let moving = self.moving_to(&open_id);
         let mut choices = Choices {
             groups: self.model_groups(&account, cx),
             brand: self.brand_for(&account),
@@ -645,6 +690,9 @@ impl Shell {
             placeholder: "",
             new_session: false,
             provider: false,
+            accounts: self.account_choices(),
+            moving: moving.is_some(),
+            account: moving.unwrap_or(account),
         };
         // On a provider the chip reads the real upstream model (gpt-5.5), not
         // the Claude slot it was spawned under, and the menu switches it.
@@ -665,13 +713,17 @@ impl Shell {
             c.set_server(server, cx);
             c.set_conversation_state(&conv, cx);
         });
+        let handed = std::time::Instant::now();
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
+        crate::perf::since(crate::perf::Counter::SetMicros, handed);
     }
 
     /// (provider, the model it serves) when the session runs on a provider:
     /// told apart by the provider->model map alone, already in /api/stats.
     fn provider_of(&self, id: &str) -> Option<(String, String)> {
-        let cli = self.live.iter().find(|m| m.id == id).map(|m| m.cli.clone())?;
+        // The session's own hello first: the polled list runs a cycle late, and
+        // right after a move onto a provider it still names the old account.
+        let cli = self.session_account(id);
         let model = self.stats.provider_models.get(&cli)?.clone();
         Some((cli, model))
     }
@@ -834,6 +886,9 @@ impl Shell {
             placeholder: "Describe a task\u{2026}",
             new_session: true,
             provider: false,
+            accounts: self.account_choices(),
+            account: account.clone(),
+            moving: false,
         };
         // Uploads from the new-session box go to the machine it starts on.
         let server = self.client_of(&self.target.clone()).map(|c| c.base().to_string());
@@ -892,8 +947,18 @@ impl Shell {
                 }
                 self.push_conversation(cx);
             }
-            ComposerEvent::SetMode(m) => self.send(Command::set_mode(m.clone())),
+            ComposerEvent::SetMode(m) => {
+                self.send(Command::set_mode(m.clone()));
+                // Not set locally: the server can refuse a mode (Yolo on a shared
+                // session), and the button must never claim a mode the session is
+                // not in. The broadcast that follows is what moves it.
+            }
             ComposerEvent::SetEffort(e) => self.set_effort(e.clone(), cx),
+            ComposerEvent::SetAccount(name) => self.choose_account(name.clone(), cx),
+            ComposerEvent::AccountsOpened => {
+                let id = self.open.as_ref().map(|o| o.id.clone());
+                self.refresh_quotas(id, cx)
+            }
             ComposerEvent::SendWith { text, attachments } => {
                 self.send(Command::prompt_with(text.trim(), attachments.clone()))
             }
@@ -961,6 +1026,13 @@ impl Shell {
             ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string() }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
             ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
+            // A question takes the keyboard only from an empty composer: a
+            // half-written message keeps it, and its digits are not picks.
+            ConversationEvent::QuestionShown => {
+                if self.composer.read(cx).text().trim().is_empty() {
+                    self.conversation.update(cx, |v, cx| v.focus_question(cx));
+                }
+            }
             // The card goes at once; the server's permission_resolved confirms it,
             // and a hello on reconnect would bring it back if the answer was lost.
             ConversationEvent::Answer { id, allow, always } => {
@@ -985,7 +1057,7 @@ impl Shell {
     // --- starting and resuming ---
 
     /// Starts (or resumes) a session on machine `on`.
-    fn create(&mut self, on: String, body: CreateSession, prompt: Option<Command>, worktree_of: Option<(String, String)>, cx: &mut Context<Self>) {
+    fn create(&mut self, on: String, body: CreateSession, prompt: Option<Command>, worktree_of: Option<crate::api::worktrees::NewWorktree>, cx: &mut Context<Self>) {
         let resuming = !body.resume.is_empty();
         if resuming {
             self.resuming = Some(body.resume.clone());
@@ -998,10 +1070,11 @@ impl Shell {
                 let mut body = body;
                 // A worktree is made first and handed to the session as a
                 // path; the server makes it the session's folder.
-                if let Some((repo, base)) = worktree_of {
-                    // The worktree is named from what the first message asks for.
+                if let Some(new) = worktree_of {
+                    // Unless a name was typed, the worktree is named from what
+                    // the first message asks for.
                     let task = prompt.as_ref().map(|p| p.text.as_str()).unwrap_or("");
-                    body.worktree = c.create_worktree(&repo, &base, task)?;
+                    body.worktree = c.create_worktree(&new, task).map_err(|e| e.context(wtstart::WorktreeFailed))?;
                 }
                 c.create_session(&body).map(|m| (m, prompt))
             },
@@ -1020,6 +1093,7 @@ impl Shell {
                         }
                         this.kick();
                     }
+                    Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => this.wt_create_failed(&e, cx),
                     Err(e) => {
                         let what = if resuming { "resume" } else { "start" };
                         toast::error(cx, format!("Could not {what} the session"), Some(format!("{e:#}")));
@@ -1090,6 +1164,18 @@ impl Shell {
             }
             ComposerEvent::SetEffort(e) => return self.home_pick(|h| h.effort = e.clone(), cx),
             ComposerEvent::SetMode(m) => return self.home_pick(|h| h.mode = m.clone(), cx),
+            // Where the new session will start; its model follows the account.
+            ComposerEvent::SetAccount(name) => {
+                let name = name.clone();
+                return self.home_pick(
+                    move |h| {
+                        h.cli = name;
+                        h.provider_model.clear();
+                    },
+                    cx,
+                );
+            }
+            ComposerEvent::AccountsOpened => return self.refresh_quotas(None, cx),
             ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
             // The new-session box has no loop to stop.
             ComposerEvent::StopLoop | ComposerEvent::Stop => return,
@@ -1106,7 +1192,10 @@ impl Shell {
             toast::error(cx, "Pick a project folder first", None);
             return;
         };
-        let worktree = (self.home.worktree && self.home.is_repo.get(&cwd) == Some(&true)).then(|| (cwd.clone(), self.home.wt_base.clone()));
+        let worktree = self.new_worktree(&cwd, cx);
+        if worktree.is_some() {
+            self.wt_started(cx);
+        }
         let body = CreateSession {
             cwd,
             model: self.home.model.clone(),
@@ -1297,60 +1386,8 @@ impl Shell {
         });
     }
 
-    /// Removes a past session for good.
-    fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        let sid = id.to_string();
-        self.call_for(&sid.clone(), cx, { let s = sid.clone(); move |c| c.delete_history(&s) }, move |this, res, cx| match res {
-            Ok(()) => {
-                this.history.retain(|h| h.id != sid);
-                if let Some(Overlay::Palette(p)) = this.overlay.as_mut()
-                    && let Some(all) = p.all.as_mut()
-                {
-                    all.retain(|h| h.id != sid);
-                }
-                toast::success(cx, "Deleted", None);
-                this.kick();
-            }
-            Err(e) => toast::error(cx, "Could not delete it", Some(format!("{e:#}"))),
-        });
-    }
-
     /// Moves the open session to another account, or picks the account a new
     /// session starts on.
-    fn choose_account(&mut self, name: String, cx: &mut Context<Self>) {
-        let live_open = self.screen == Screen::Session
-            && self.open.as_ref().is_some_and(|o| self.live.iter().any(|m| m.id == o.id));
-        if !live_open {
-            self.home.cli = name.clone();
-            toast::info(cx, format!("New sessions start on {name}"), None);
-            return cx.notify();
-        }
-        let Some(id) = self.open.as_ref().map(|o| o.id.clone()) else { return };
-        if self.live.iter().any(|m| m.id == id && (m.cli == name || (m.cli.is_empty() && self.stats.clis.first() == Some(&name)))) {
-            return;
-        }
-        toast::info(cx, format!("Moving to {name}\u{2026}"), Some("The new account re-reads the conversation once.".into()));
-        self.call_for(&id.clone(), cx, { let n = name.clone(); move |c| c.set_account(&id, &n) }, move |this, res, cx| match res {
-            Ok(meta) => {
-                if let Some(m) = this.live.iter_mut().find(|m| m.id == meta.id) {
-                    m.cli = name.clone();
-                }
-                this.reattach(cx);
-                toast::success(cx, format!("Now on {name}"), None);
-                this.kick();
-            }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                let msg = if msg.contains("not found") || msg.contains("no such session") {
-                    "This session has ended, so there is nothing to switch. Reopen it from Recent to carry on.".to_string()
-                } else {
-                    msg
-                };
-                toast::error(cx, format!("Could not move to {name}"), Some(msg));
-            }
-        });
-    }
-
     // --- derived ---
 
     /// The sidebar, by the web's rules (see api::sidebar).
@@ -1466,8 +1503,7 @@ impl Shell {
             .then(|| self.open.as_ref().and_then(|o| self.live.iter().find(|m| m.id == o.id)))
             .flatten();
         match session {
-            Some(m) if !m.cli.is_empty() => m.cli.clone(),
-            Some(_) => default,
+            Some(m) => self.session_account(&m.id),
             None if !self.home.cli.is_empty() => self.home.cli.clone(),
             None => self.usage.as_ref().map(|u| u.cli.clone()).filter(|c| !c.is_empty()).unwrap_or(default),
         }
@@ -1494,9 +1530,10 @@ impl Shell {
     }
 
     /// Where the top bar's title starts: 16px after the open sidebar, or
-    /// after the window buttons and the toggle when it is closed (topbar.rs).
+    /// after the rail, the window buttons and the toggle when it is closed
+    /// (topbar.rs).
     pub(super) fn title_x(&self, window: &Window) -> f32 {
-        if self.collapsed { rail::rail_w(window) + 10. + 32. + 6. } else { 268. + 16. }
+        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) + 32. + 6. } else { 268. + 16. }
     }
 
     /// A point just under the top bar, `x` from the left of the window.
@@ -1604,6 +1641,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
         let side_bg = gpui::rgb(SIDE_BG);
         // Open or folded, the sidebar runs the full height (its top holds the
@@ -1618,7 +1656,7 @@ impl Render for Shell {
                 .bg(t.canvas)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
-            (Some(self.render_rail(window, cx)), page)
+            (Some(self.render_rail(cx)), page)
         } else {
             let page = div()
                 .flex_1()
@@ -1639,12 +1677,15 @@ impl Render for Shell {
         let dock = self.render_dock(window, cx);
         let overlay = self.render_overlay(window, cx);
         let add_machine = crate::ui::addmachine::render(cx);
+        let page_left = if self.collapsed { rail::RAIL_W } else { sidebar::SIDEBAR_W };
+        let server_setup = crate::ui::serversetup::render(page_left, cx);
         let toasts = toast::render(cx, 62.);
 
         div()
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| this.menu_key(ev, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.collapsed = !this.collapsed;
                 cx.notify();
@@ -1662,6 +1703,11 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
+            // The mic with no voice key: Settings, at the row that takes one.
+            .on_action(cx.listener(|this, _: &crate::ui::composer::OpenVoiceSettings, window, cx| {
+                let v = this.open_settings(cx);
+                v.update(cx, |v, cx| v.open_voice(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(window, cx);
@@ -1680,6 +1726,7 @@ impl Render for Shell {
             .children(dock)
             .children(overlay)
             .children(add_machine)
+            .children(server_setup)
             .children(toasts)
     }
 }

@@ -192,6 +192,26 @@ class AppStore {
   // WARM_TABS is evicted and destroyed.
   private detached = new Map<string, ChatConnection>()
   private connsVersion = $state(0)
+  // The newest connection swap begun for each tab. Two account picks in quick
+  // succession start two swaps; the older one may become ready LAST, and
+  // installing it then put a connection to the replaced process over the
+  // current one and left the newer socket open with nothing holding it.
+  private swapGen = new Map<string, number>()
+  // The account a switch is moving the active session to, while the server
+  // does it. A move takes a second or more (a sign-in check, then the
+  // transcript copied across), and with nothing on screen in that time the
+  // pill went on naming the old account, which read as a pick that had not
+  // taken and invited the second pick that raced the first. Kept with the tab
+  // it belongs to and a generation, so another tab's pill never shows it and an
+  // earlier pick finishing never clears the name of a later one still under way
+  // (even a later pick of the same account).
+  private moving = $state<{ key: string; name: string; gen: number } | null>(null)
+  private moveGen = 0
+  get movingTo(): string {
+    const m = this.moving
+    const t = this.activeTab
+    return m && t && m.key === tabKey(t.machineId, t.id) ? m.name : ''
+  }
 
   chat = $derived.by(() => {
     void this.connsVersion
@@ -1227,10 +1247,17 @@ class AppStore {
   // they trade places, and the change lands in a single paint.
   private async swapConnection(t: Tab, apply: (c: ChatConnection) => void) {
     const key = tabKey(t.machineId, t.id)
+    const gen = (this.swapGen.get(key) ?? 0) + 1
+    this.swapGen.set(key, gen)
     this.conns.get(key)?.destroy()
     const next = new ChatConnection(this.baseForMachine(t.machineId), t.id)
     apply(next)
     await next.whenReady()
+    if (this.swapGen.get(key) !== gen) {
+      // A later swap superseded this one while it loaded; that one is installed.
+      next.destroy()
+      return
+    }
     this.conns.set(key, next)
     this.connsVersion++
   }
@@ -1257,14 +1284,24 @@ class AppStore {
     const t = this.activeTab
     if (!t) return
     this.actionError = ''
+    const gen = ++this.moveGen
+    this.moving = { key: tabKey(t.machineId, t.id), name, gen }
     try {
-      await apiSetAccount(this.baseForMachine(t.machineId), t.id, name)
+      const meta = await apiSetAccount(this.baseForMachine(t.machineId), t.id, name)
+      // Mid-turn, the server holds the move until the turn is over (a move
+      // respawns the process, which would cut the work off). The session says
+      // so itself; there is no new process to attach to yet.
+      if (meta.pending_cli) return
       await this.swapConnection(t, (c) => {
         c.cli = name // reflect the new account at once; hello confirms it
       })
       this.refresh()
     } catch (e) {
       this.actionError = switchFailure(name, e as Error)
+    } finally {
+      // Only the newest pick clears it: an earlier one finishing must not blank
+      // the name of the one still under way.
+      if (this.moving?.gen === gen) this.moving = null
     }
   }
 

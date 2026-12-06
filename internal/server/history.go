@@ -219,7 +219,7 @@ func scanHistory(live map[string]bool, limit int, roots []accountRoot, keep map[
 	// multiply the expensive part of this scan by the number of accounts.
 	out := make([]HistoryEntry, 0, len(best))
 	for id, c := range best {
-		p := probeTranscript(c.path)
+		p := transcriptProbes.get(c.path, c.size, c.mtime)
 		if p.Cwd == "" {
 			continue
 		}

@@ -2,7 +2,8 @@
 // sessions"), a session's menu (right-click on a row, or the title in the top
 // bar), session details, the "Needs you" list
 // and the account and machine switcher. The share dialog and the small forms
-// live in share.rs and forms.rs; this file draws the layer they all sit on.
+// live in share.rs and forms.rs, the session menu in sessionmenu.rs; this
+// file draws the layer they all sit on.
 //
 // One layer, one rule: everything floats over a scrim that covers the window,
 // and a press anywhere on the scrim closes it (Escape does too). That is what
@@ -16,6 +17,7 @@ use crate::api::chat::project_name;
 use crate::api::wire::HistoryEntry;
 use crate::model::SessionState;
 use crate::theme;
+use crate::ui::motion;
 use gpui::{
     Anchor, AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement, MouseButton, Pixels,
     Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, div, point, prelude::*, px, rgb,
@@ -68,6 +70,7 @@ pub struct RowMenu {
 }
 
 /// What a menu needs to know about the session it is for.
+#[derive(Clone)]
 pub struct Target {
     pub id: String,
     pub live: bool,
@@ -200,17 +203,25 @@ pub(super) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .when(primary && enabled, |d| d.bg(t.accent).text_color(rgb(0xffffff)))
         .when(primary && !enabled, |d| d.bg(t.sunk).text_color(t.text3))
         .when(!primary, |d| d.border_1().border_color(t.line_strong).bg(t.box_bg).text_color(if enabled { t.text } else { t.text3 }))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)).active(|s| s.opacity(crate::ui::motion::press::DIM)))
         .child(label.into())
 }
 
 /// A panel floated at a point of the window, kept on screen.
+/// It comes FROM its anchor: a menu hanging below its button drops a few
+/// pixels as it fades in, one standing above (the account card, anchored by
+/// its bottom) rises, so the motion points back at what opened it.
 fn float(at: Point<Pixels>, anchor: Anchor, child: impl IntoElement) -> AnyElement {
+    let from_above = !matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight);
+    let drop = if from_above { -motion::travel::DROP } else { motion::travel::DROP };
+    let child = motion::appear("float-in", div().child(child), drop, motion::QUICK);
     anchored().position(at).anchor(anchor).snap_to_window_with_margin(px(8.)).child(child).into_any_element()
 }
 
-/// A dialog, centred near the top of the window.
+/// A dialog, centred near the top of the window. It settles in from a few
+/// pixels above as it fades, the same arrival as a card in the conversation.
 pub(super) fn dialog(child: impl IntoElement) -> AnyElement {
+    let child = motion::appear("dialog-in", div().child(child), -motion::travel::RISE, motion::SETTLE);
     div().absolute().top_0().left_0().size_full().flex().justify_center().items_start().pt(px(72.)).child(child).into_any_element()
 }
 
@@ -227,7 +238,7 @@ impl Shell {
         );
         let content = match o {
             Overlay::Palette(p) => dialog(self.render_palette(p, cx)),
-            Overlay::Menu(m) => float(m.at, Anchor::TopLeft, self.render_row_menu(m, cx)),
+            Overlay::Menu(m) => float(m.at, Anchor::TopLeft, self.render_row_menu(m, window, cx)),
             Overlay::Info { id, at } => float(*at, Anchor::TopLeft, self.render_info(id, cx)),
             Overlay::Needs { at } => float(*at, Anchor::TopLeft, self.render_needs(cx)),
             Overlay::Account { at } => float(*at, Anchor::BottomLeft, self.render_account(cx)),
@@ -247,9 +258,12 @@ impl Shell {
                 .left_0()
                 .size_full()
                 .occlude()
-                .when(modal, |d| d.bg(scrim_color()))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.close_overlay(window, cx)))
+                // The scrim dims in rather than snapping dark.
+                .when(modal, |d| {
+                    d.child(motion::appear("scrim-in", div().absolute().top_0().left_0().size_full().bg(scrim_color()), 0., motion::QUICK))
+                })
                 .child(content)
                 .into_any_element(),
         )
@@ -523,185 +537,6 @@ impl Shell {
             )
     }
 
-    // --- a session's menu ---
-
-    pub(super) fn open_menu(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.set_overlay(Overlay::Menu(RowMenu { id: id.into(), at, mode: MenuMode::Menu, input: None, _sub: None }), cx);
-    }
-
-    fn start_edit(&mut self, workspace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::Menu(m)) = self.overlay.as_ref() else { return };
-        let Some(t) = self.target(&m.id) else { return };
-        let current = if workspace { t.workspace } else { t.title };
-        let input = cx.new(|cx| {
-            let mut i = TextInput::new(if workspace { "Workspace name" } else { "Session name" }, cx);
-            i.set_text(&current, cx);
-            i
-        });
-        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Submit => {
-                let text = input.read(cx).text().to_string();
-                this.save_edit(text, window, cx);
-            }
-            InputEvent::Cancel => this.close_overlay(window, cx),
-            _ => {}
-        });
-        input.update(cx, |i, cx| i.focus(window, cx));
-        if let Some(Overlay::Menu(m)) = self.overlay.as_mut() {
-            m.mode = if workspace { MenuMode::Workspace } else { MenuMode::Rename };
-            m.input = Some(input);
-            m._sub = Some(sub);
-        }
-        cx.notify();
-    }
-
-    fn save_edit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::Menu(m)) = self.overlay.as_ref() else { return };
-        let (id, workspace) = (m.id.clone(), m.mode == MenuMode::Workspace);
-        self.close_overlay(window, cx);
-        self.rename(&id, text, workspace, cx);
-    }
-
-    fn render_row_menu(&self, m: &RowMenu, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        let Some(target) = self.target(&m.id) else { return panel(240.).child(note("This session is gone.")) };
-        match m.mode {
-            MenuMode::Rename | MenuMode::Workspace => {
-                let ws = m.mode == MenuMode::Workspace;
-                let mut p = panel(280.).p(px(10.)).gap(px(8.));
-                if ws {
-                    p = p.child(
-                        div().text_size(px(12.5)).text_color(t.text2).child(
-                            "Groups this session in the sidebar. Sessions sharing a name group together; clear it to go back to the folder.",
-                        ),
-                    );
-                }
-                if let Some(input) = &m.input {
-                    p = p.child(field(input));
-                }
-                p.child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(6.))
-                        .child(button("edit-cancel", "Cancel", false, true).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_overlay(w, cx))))
-                        .child(button("edit-save", "Save", true, true).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            let text = match &this.overlay {
-                                Some(Overlay::Menu(m)) => m.input.as_ref().map(|i| i.read(cx).text().to_string()).unwrap_or_default(),
-                                _ => return,
-                            };
-                            this.save_edit(text, w, cx);
-                        }))),
-                )
-            }
-            MenuMode::ConfirmDelete => panel(280.)
-                .p(px(10.))
-                .gap(px(10.))
-                .child(div().text_size(px(13.)).text_color(t.text2).child("Delete permanently? The transcript is removed and can't be resumed."))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(6.))
-                        .child(button("del-cancel", "Cancel", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(Overlay::Menu(m)) = this.overlay.as_mut() {
-                                m.mode = MenuMode::Menu;
-                            }
-                            cx.notify();
-                        })))
-                        .child(
-                            button("del-go", "Delete", false, true).text_color(t.del).border_color(t.del).on_click(cx.listener({
-                                let id = target.id.clone();
-                                move |this, _: &ClickEvent, w, cx| {
-                                    this.close_overlay(w, cx);
-                                    this.delete_session(&id, cx);
-                                }
-                            })),
-                        ),
-                ),
-            MenuMode::Snooze => {
-                // Resolved when the menu opens, not when the row mounted. A
-                // snoozed session still comes back early the moment it needs you.
-                let mut p = panel(232.).child(
-                    div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(t.text3).child("Snooze until"),
-                );
-                for (i, (label, until)) in crate::api::sidebar::snooze_presets(&jiff::Zoned::now()).into_iter().enumerate() {
-                    let id = target.id.clone();
-                    p = p.child(item(SharedString::from(format!("m-sn-{i}")), label, None, false, false).on_click(cx.listener(
-                        move |this, _: &ClickEvent, w, cx| {
-                            this.close_overlay(w, cx);
-                            this.set_snooze(&id, until, cx);
-                        },
-                    )));
-                }
-                p.child(div().px(px(10.)).pt(px(4.)).pb(px(6.)).text_size(px(12.)).text_color(t.text3).child("It comes back early if it needs you."))
-            }
-            MenuMode::Menu => {
-                let id = target.id.clone();
-                let at = m.at;
-                let mut p = panel(232.).child(
-                    item("m-pin", if target.pinned { "Unpin" } else { "Pin" }, None, false, false).on_click(cx.listener({
-                        let id = id.clone();
-                        let pinned = target.pinned;
-                        move |this, _: &ClickEvent, w, cx| {
-                            this.close_overlay(w, cx);
-                            this.set_pinned(&id, !pinned, cx);
-                        }
-                    })),
-                );
-                // While it is parked the menu offers to wake it instead.
-                p = if target.snoozed_until > 0 {
-                    p.child(item("m-snooze", "Wake", None, false, false).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _: &ClickEvent, w, cx| {
-                            this.close_overlay(w, cx);
-                            this.set_snooze(&id, 0, cx);
-                        }
-                    })))
-                } else {
-                    p.child(item("m-snooze", "Snooze\u{2026}", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(Overlay::Menu(m)) = this.overlay.as_mut() {
-                            m.mode = MenuMode::Snooze;
-                        }
-                        cx.notify();
-                    })))
-                };
-                p = p.child(item("m-rename", "Rename", None, false, false).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(false, w, cx))));
-                if target.projects > 1 || !target.workspace.is_empty() {
-                    let label = if target.workspace.is_empty() { "Name workspace" } else { "Rename workspace" };
-                    p = p.child(item("m-ws", label, None, false, false).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(true, w, cx))));
-                }
-                p = p.child(item("m-info", "Session details", None, false, false).on_click(cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, _, cx| this.set_overlay(Overlay::Info { id: id.clone(), at }, cx)
-                })));
-                if target.live {
-                    p = p.child(item("m-share", "Share\u{2026}", None, false, false).on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _: &ClickEvent, w, cx| this.open_share(&id, w, cx)
-                    })));
-                    p = p.child(sep()).child(item("m-close", "Close session", Some("Ends it; it stays in Recent".into()), false, false).on_click(
-                        cx.listener({
-                            let id = id.clone();
-                            move |this, _: &ClickEvent, w, cx| {
-                                this.close_overlay(w, cx);
-                                this.close_session(&id, cx);
-                            }
-                        }),
-                    ));
-                } else {
-                    p = p.child(sep()).child(item("m-delete", "Delete", None, false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(Overlay::Menu(m)) = this.overlay.as_mut() {
-                            m.mode = MenuMode::ConfirmDelete;
-                        }
-                        cx.notify();
-                    })));
-                }
-                p
-            }
-        }
-    }
-
     // --- session details ---
 
     fn render_info(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -776,17 +611,10 @@ impl Shell {
 
     pub(super) fn open_account(&mut self, window: &Window, cx: &mut Context<Self>) {
         let h = f32::from(window.viewport_size().height);
-        let x = if self.collapsed { super::rail::rail_w(window) + 6. } else { 10. };
+        let x = if self.collapsed { super::rail::RAIL_W + 6. } else { 10. };
         self.set_overlay(Overlay::Account { at: point(px(x), px(h - 64.)) }, cx);
         // Each account's quota, read now (the server caches them a minute).
-        for cli in self.stats.clis.clone() {
-            let name = cli.clone();
-            self.call(cx, move |c| c.usage_for(&cli), move |this, res, _| {
-                if let Ok(u) = res {
-                    this.quotas.insert(name, u);
-                }
-            });
-        }
+        self.refresh_quotas(None, cx);
         // The fleet may have grown since start.
         self.refresh_machines(cx);
     }
