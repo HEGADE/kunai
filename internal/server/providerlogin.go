@@ -103,6 +103,7 @@ func (s *Server) handleProviderLoginFinish(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	tidyLogins(s.cfg.DataDir) // the login just written supersedes any older one
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -120,6 +121,9 @@ func (s *Server) handleProviderLoginStatus(w http.ResponseWriter, r *http.Reques
 		done, err = s.codexLogin.status(id)
 	case "grok":
 		done, err = s.grokLogin.status(id)
+	}
+	if done && err == nil {
+		tidyLogins(s.cfg.DataDir) // finished on its own: same as finish
 	}
 	out := map[string]any{"done": done}
 	if err != nil {

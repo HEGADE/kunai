@@ -480,6 +480,9 @@ func (s *Server) routes() *http.ServeMux {
 // Run starts the HTTP(S) server and blocks until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	s.baseCtx = ctx // the provider proxies live as long as the server does
+	// One login per provider account: move aside any a newer one supersedes,
+	// so a machine that collected duplicates is right from the first request.
+	tidyLogins(s.cfg.DataDir)
 	// The /kunai terminal-handoff command, kept in step with this binary. Written
 	// here rather than by install.sh so a self-update is enough to get it.
 	writeHandoffCommand(s.cfg.DataDir, s.cfg.PublicURL)
