@@ -44,6 +44,7 @@ mod reviews;
 mod rows;
 mod schedules;
 mod unattended;
+mod voice;
 pub mod widgets;
 
 use crate::api::Client;
@@ -160,6 +161,7 @@ pub struct SettingsView {
     unatt: unattended::State,
     gh: reviews::State,
     app: app::State,
+    voice: voice::State,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -269,6 +271,7 @@ impl SettingsView {
             unatt: Default::default(),
             gh: Default::default(),
             app: Default::default(),
+            voice: Default::default(),
         }
     }
 

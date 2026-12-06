@@ -1,0 +1,124 @@
+// The microphone on Linux: the sound server's simple recording API
+// (libpulse-simple, which PipeWire also provides), loaded at run time.
+//
+// Loading it rather than linking it means building needs no audio
+// development package, and a machine without a sound server still starts the
+// app: the mic just says it found no microphone. The server is asked for
+// exactly what the recogniser takes (16 kHz mono 16-bit), so it does the
+// resampling, and for 50 ms fragments, so a read returns promptly and a
+// release is noticed within one.
+
+use super::VoiceError;
+use super::audio::{CHUNK_BYTES, Chunk, RATE, Sink};
+use libloading::{Library, Symbol};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
+
+#[repr(C)]
+struct SampleSpec {
+    format: c_int,
+    rate: u32,
+    channels: u8,
+}
+
+#[repr(C)]
+struct BufferAttr {
+    maxlength: u32,
+    tlength: u32,
+    prebuf: u32,
+    minreq: u32,
+    fragsize: u32,
+}
+
+const SAMPLE_S16LE: c_int = 3;
+const STREAM_RECORD: c_int = 2;
+
+type New = unsafe extern "C" fn(
+    *const c_char,
+    *const c_char,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const SampleSpec,
+    *const c_void,
+    *const BufferAttr,
+    *mut c_int,
+) -> *mut c_void;
+type Read = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int;
+type Free = unsafe extern "C" fn(*mut c_void);
+type StrError = unsafe extern "C" fn(c_int) -> *const c_char;
+
+pub fn run(stop: Arc<AtomicBool>, ready: SyncSender<Result<Receiver<Chunk>, VoiceError>>) {
+    // SAFETY: loading a system library by its soname; its initialisers are
+    // the sound server client's own.
+    let lib = match unsafe { Library::new("libpulse-simple.so.0") } {
+        Ok(l) => l,
+        Err(_) => {
+            let _ = ready.send(Err(VoiceError::NoMic("no sound server to record from (libpulse-simple is not installed)".into())));
+            return;
+        }
+    };
+    // SAFETY: the signatures match <pulse/simple.h> and <pulse/error.h>.
+    let syms: Result<(Symbol<New>, Symbol<Read>, Symbol<Free>), _> =
+        unsafe { (|| Ok::<_, libloading::Error>((lib.get(b"pa_simple_new\0")?, lib.get(b"pa_simple_read\0")?, lib.get(b"pa_simple_free\0")?)))() };
+    let Ok((new, read, free)) = syms else {
+        let _ = ready.send(Err(VoiceError::NoMic("the sound server's recording library is incomplete".into())));
+        return;
+    };
+    let strerror: Option<Symbol<StrError>> = unsafe { lib.get(b"pa_strerror\0").ok() };
+    let describe = |code: c_int| -> String {
+        match &strerror {
+            // SAFETY: pa_strerror returns a static string or null.
+            Some(f) => unsafe {
+                let p = f(code);
+                if p.is_null() { format!("error {code}") } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            },
+            None => format!("error {code}"),
+        }
+    };
+
+    let spec = SampleSpec { format: SAMPLE_S16LE, rate: RATE, channels: 1 };
+    let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: CHUNK_BYTES as u32 };
+    let mut code: c_int = 0;
+    // SAFETY: every pointer is valid for the call; null picks the defaults.
+    let handle = unsafe {
+        new(
+            std::ptr::null(),
+            c"kunai".as_ptr(),
+            STREAM_RECORD,
+            std::ptr::null(),
+            c"voice input".as_ptr(),
+            &spec,
+            std::ptr::null(),
+            &attr,
+            &mut code,
+        )
+    };
+    if handle.is_null() {
+        let _ = ready.send(Err(VoiceError::NoMic(format!("could not open the microphone: {}", describe(code)))));
+        return;
+    }
+    let (mut sink, chunks) = Sink::new(RATE, 1);
+    if ready.send(Ok(chunks)).is_ok() {
+        let mut raw = vec![0u8; CHUNK_BYTES];
+        let mut samples = vec![0f32; CHUNK_BYTES / 2];
+        while !stop.load(Ordering::SeqCst) {
+            // SAFETY: `raw` is CHUNK_BYTES long; the call fills exactly that.
+            if unsafe { read(handle, raw.as_mut_ptr().cast(), raw.len(), &mut code) } < 0 {
+                eprintln!("kunai: microphone: {}", describe(code));
+                break;
+            }
+            for (s, b) in samples.iter_mut().zip(raw.chunks_exact(2)) {
+                *s = i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.;
+            }
+            if !sink.push(&samples) {
+                break;
+            }
+        }
+        sink.flush();
+    }
+    // SAFETY: the handle came from pa_simple_new and is freed once.
+    unsafe { free(handle) };
+}

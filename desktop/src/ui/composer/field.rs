@@ -30,6 +30,8 @@ pub struct Field {
     pub scroll_y: Pixels,
     /// x to aim for when moving up or down through lines of different length.
     pub goal_x: Option<Pixels>,
+    /// Words still being recognised while the mic is held, drawn quieter.
+    pub interim: Option<Range<usize>>,
 }
 
 pub struct FieldLayout {
@@ -195,6 +197,7 @@ impl Field {
         self.reversed = false;
         self.marked = None;
         self.goal_x = None;
+        self.interim = None;
     }
 
     pub fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -263,6 +266,7 @@ pub struct FieldElement {
     pub placeholder_color: Hsla,
     pub cursor_color: Hsla,
     pub selection_color: Hsla,
+    pub interim_color: Hsla,
 }
 
 pub struct FieldPrepaint {
@@ -271,13 +275,13 @@ pub struct FieldPrepaint {
     cursor: Option<PaintQuad>,
 }
 
-fn text_runs(content: &str, marked: Option<Range<usize>>, font: &Font, color: Hsla) -> impl Fn(Range<usize>) -> Vec<TextRun> {
+fn text_runs(content: &str, marked: Option<Range<usize>>, interim: Option<(Range<usize>, Hsla)>, font: &Font, color: Hsla) -> impl Fn(Range<usize>) -> Vec<TextRun> {
     let len = content.len();
     let font = font.clone();
     move |r: Range<usize>| {
         let base = TextRun { len: 0, font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
         let mut cuts = vec![r.start, r.end];
-        if let Some(m) = &marked {
+        for m in marked.iter().chain(interim.as_ref().map(|i| &i.0)) {
             cuts.push(m.start.clamp(r.start, r.end));
             cuts.push(m.end.clamp(r.start, r.end));
         }
@@ -290,6 +294,12 @@ fn text_runs(content: &str, marked: Option<Range<usize>>, font: &Font, color: Hs
                 continue;
             }
             let mut run = TextRun { len: b - a, ..base.clone() };
+            if let Some((i, c)) = &interim
+                && a >= i.start
+                && b <= i.end
+            {
+                run.color = *c;
+            }
             if marked.as_ref().is_some_and(|m| a >= m.start && b <= m.end) {
                 run.underline = Some(UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false });
             }
@@ -331,7 +341,7 @@ impl Element for FieldElement {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let layout = shape(&text, text_runs(&text, None, &font, color), font_size, line_height, width, window);
+            let layout = shape(&text, text_runs(&text, None, None, &font, color), font_size, line_height, width, window);
             let rows = layout.rows.clamp(1, MAX_LINES);
             size(width.unwrap_or(px(0.)), line_height * rows as f32)
         });
@@ -355,7 +365,8 @@ impl Element for FieldElement {
             (field.content.clone(), self.color)
         };
         let marked = if placeholder { None } else { field.marked.clone() };
-        let layout = shape(&text, text_runs(&text, marked, &self.font, color), self.font_size, self.line_height, Some(bounds.size.width), window);
+        let interim = if placeholder { None } else { field.interim.clone().filter(|r| r.end <= text.len()).map(|r| (r, self.interim_color)) };
+        let layout = shape(&text, text_runs(&text, marked, interim, &self.font, color), self.font_size, self.line_height, Some(bounds.size.width), window);
         let lh = self.line_height;
 
         // Keep the cursor's row inside the visible rows.

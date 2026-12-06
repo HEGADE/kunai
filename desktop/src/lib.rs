@@ -19,3 +19,4 @@ pub mod model;
 pub mod remote;
 pub mod theme;
 pub mod ui;
+pub mod voice;
