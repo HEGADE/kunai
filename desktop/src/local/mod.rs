@@ -151,12 +151,13 @@ pub fn paths() -> Option<Paths> {
     Some(Paths { home, uid: system::uid(), server_bin: bundled_server() })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn test_paths() -> Paths {
     Paths { home: PathBuf::from("/Users/me"), uid: 501, server_bin: Some(PathBuf::from("/Applications/kunai.app/Contents/MacOS/kunai-server")) }
 }
 
-#[cfg(test)]
+// Written in a Mac's paths, which is the only place this runs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

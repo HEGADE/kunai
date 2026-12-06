@@ -349,7 +349,8 @@ impl Mac {
     }
 }
 
-#[cfg(test)]
+// Written in a Mac's paths and shell, which is the only place this runs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
