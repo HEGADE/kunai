@@ -17,9 +17,9 @@ package server
 // and a login it reports dead refuses the switch while the session is still
 // running where it was.
 //
-// Only a login that is DEAD refuses. A network blip, or a provider served by
-// the sidecar or its own endpoint, lets the switch go ahead: refusing then
-// would send somebody to sign in to a login that is fine.
+// Only a login that is MISSING or DEAD refuses. A network blip, or a provider
+// with an endpoint of its own, lets the switch go ahead: refusing then would
+// send somebody to sign in to a login that is fine.
 
 import (
 	"context"
@@ -39,22 +39,35 @@ var (
 	}
 )
 
-// providerLoginRefusal is the sentence to refuse a switch onto provider name
-// with, or "" to let it go ahead.
+// providerLoginRefusal is the sentence to refuse starting or moving a session
+// onto provider name with, or "" to let it go ahead.
 func (s *Server) providerLoginRefusal(ctx context.Context, name string) string {
+	p := s.providerNamed(name)
+	if p == nil || !baseURLIsLocalOrEmpty(p.BaseURL) {
+		return "" // a Claude account, or a provider with an endpoint of its own
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	model := providerDisplayModel(*p)
 	switch {
-	case s.providerUsesNativeGrok(name):
-		path, _ := s.nativeGrok.tokenPath()
+	case isGrokModel(model):
+		path, ok := s.nativeGrok.tokenPath()
+		if !ok {
+			return "There is no Grok login on " + hostLabel() + ". Sign in to Grok in Settings, Providers, then retry."
+		}
 		if err := grokTokenAt(ctx, path); grokSignedOut(err) {
-			return "The " + name + " login on " + hostLabel() + " has expired, so this session stays where it is. Run `grok` on " + hostLabel() + " to sign in again, then retry."
+			return "The " + name + " login on " + hostLabel() + " has expired. Sign in to Grok again in Settings, Providers, then retry."
 		}
-	case s.providerUsesNative(name):
-		path, owns, _ := s.nativeCodex.codexTokenPath()
+	case isCodexModel(model):
+		path, owns, ok := codexLoginFile(s.cfg.DataDir)
+		if !ok {
+			return "There is no Codex login on " + hostLabel() + ". Sign in to Codex in Settings, Providers, then retry."
+		}
 		if err := codexTokenAt(ctx, path, owns); codexSignedOut(err) {
-			return "The " + name + " login on " + hostLabel() + " has expired, so this session stays where it is. Sign in to Codex again in Settings → Providers, then retry."
+			return "The " + name + " login on " + hostLabel() + " has expired. Sign in to Codex again in Settings, Providers, then retry."
 		}
+	default:
+		return "kunai cannot run " + model + " on its own. Give " + name + " its own endpoint and key in Settings, Providers."
 	}
 	return ""
 }

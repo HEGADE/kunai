@@ -14,29 +14,24 @@
     cancelProviderLogin,
   } from '../lib/api'
 
-  // Add a non-Claude model (Codex/Grok/Kimi) with no terminal and no config:
-  // pick a provider, sign in once in the browser, pick a model. The only human
-  // step is the OAuth authorize, bridged exactly like a Claude account login.
-  //
-  // What kunai does with that login is deliberately NOT said on screen, because
-  // there is no longer one answer: Codex and Grok go through kunai's own
-  // in-process proxy (default on), while Kimi still needs the downloaded
-  // CLIProxyAPI sidecar, as does either of the others if its login is missing.
-  // The lede used to promise a local CLIProxyAPI, which stopped being true for
-  // the two providers anybody actually picks -- and was an implementation
-  // detail either way.
+  // Add a non-Claude model (Codex or Grok) with no terminal and no config: pick
+  // a provider, sign in once in the browser, pick a model. kunai runs both on a
+  // proxy of its own, so there is nothing to download. The sign-ins differ in
+  // one way the screen has to follow: Codex lands on a callback URL that may
+  // need pasting back, while Grok is approved on xAI's own page and kunai hears
+  // about it by itself (`approve` on the start answer), so there is nothing to
+  // paste and the step only waits.
   // A section of Settings. The machine comes from there, so two pickers can
   // never disagree about which machine is on screen.
   let { machineId }: { machineId: string } = $props()
   const base = $derived(app.baseForMachine(machineId))
   const machine = $derived(app.machines.find((m) => m.id === machineId) ?? null)
 
-  // Provider kinds kunai can sign into. `pfx` filters the sidecar's model list
+  // Provider kinds kunai can sign into. `pfx` filters the signed-in model list
   // down to this provider's own models for the model picker.
   const TYPES = [
     { id: 'codex', name: 'Codex', hint: 'OpenAI / ChatGPT', pfx: ['gpt', 'codex', 'o1', 'o3', 'o4'] },
     { id: 'xai', name: 'Grok', hint: 'xAI', pfx: ['grok'] },
-    { id: 'kimi', name: 'Kimi', hint: 'Moonshot', pfx: ['kimi', 'moonshot'] },
   ]
 
   let providers = $state<Provider[]>([])
@@ -63,6 +58,10 @@
   let loginId = $state('')
   let url = $state('')
   let code = $state('')
+  // A Grok sign-in: approved on xAI's page, nothing pasted back. userCode is
+  // what that page asks for, in case the link did not carry it.
+  let approve = $state(false)
+  let userCode = $state('')
   let busy = $state(false)
   let flowError = $state('')
   let models = $state<string[]>([])
@@ -97,6 +96,8 @@
     loginId = ''
     url = ''
     code = ''
+    approve = false
+    userCode = ''
     busy = false
     flowError = ''
     models = []
@@ -161,6 +162,11 @@
         if (res.done) {
           stopPolling()
           loginId = '' // consumed server-side; don't cancel on reset
+          if (res.error) {
+            // Declined, expired or cancelled: say so where the wait was.
+            flowError = res.error
+            return
+          }
           await toModelStep()
         }
       } catch {
@@ -180,6 +186,8 @@
       const res = await startProviderLogin(base, t.id)
       loginId = res.login_id
       url = res.url
+      approve = !!res.approve
+      userCode = res.code ?? ''
       step = 'link'
     } catch (e) {
       flowError = (e as Error).message
@@ -235,7 +243,7 @@
     flowError = ''
     step = 'saving'
     try {
-      // Blank base_url/token: kunai points this at its managed sidecar.
+      // Blank base_url/token: kunai runs it on its own proxy.
       await saveProvider(base, {
         name: uniqueName(picked?.name ?? 'Provider'),
         base_url: '',
@@ -308,7 +316,7 @@
           </span>
           <span class="st-k">
             <span class="st-name">Add provider</span>
-            <span class="st-sub-text">Sign in to Codex, Grok or Kimi, or paste a GLM key</span>
+            <span class="st-sub-text">Sign in to Codex or Grok, or paste a GLM key</span>
           </span>
         </button>
       {/if}
@@ -369,6 +377,24 @@
           <button class="primary" disabled={busy || (!editing && !apiKey.trim())} onclick={saveKeyed}>
             {busy ? 'Saving…' : editing ? 'Save' : 'Add provider'}
           </button>
+        </div>
+      {:else if step === 'link' && approve}
+        <div class="fhead"><span class="fstep">Sign in to {picked?.name}</span></div>
+        <p class="lead">Open the sign-in page and approve kunai. This step moves on by itself once you have.</p>
+        {#if userCode}
+          <p class="subtle">If the page asks for a code, it is <span class="ucode mono">{userCode}</span>.</p>
+        {/if}
+        <a class="cta" href={url} target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6" /><path d="M15 3h6v6" /><path d="M10 14L21 3" /></svg>
+          Open the sign-in page
+        </a>
+        {#if flowError}
+          <p class="flowerr">{flowError}</p>
+        {:else}
+          <p class="subtle">Waiting for you to approve…</p>
+        {/if}
+        <div class="actions">
+          <button class="ghost" onclick={reset}>{flowError ? 'Close' : 'Cancel'}</button>
         </div>
       {:else if step === 'link'}
         <div class="fhead"><span class="fstep">Sign in to {picked?.name}</span></div>
@@ -573,6 +599,10 @@
     font-size: 13px;
     line-height: 1.55;
     color: var(--text-3);
+  }
+  .ucode {
+    color: var(--text);
+    letter-spacing: 0.06em;
   }
   .subtle {
     margin: 0;

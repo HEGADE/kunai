@@ -236,6 +236,7 @@ func (f *LoginFlow) save(tok TokenFile, account string) error {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		return err
 	}
+	Forget(path) // a manager that read an earlier login at this path reads this one
 	f.mu.Lock()
 	f.saved = path
 	f.mu.Unlock()

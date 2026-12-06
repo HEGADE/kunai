@@ -410,10 +410,9 @@ export function setCLIs(base: string, clis: CLIProfile[]): Promise<CLIProfile[]>
 }
 
 // getProviders / saveProvider / removeProvider manage a machine's proxy-backed
-// model sources (Codex/Grok/Kimi). Machine-local, like clis; saving one upserts
-// by name and creates its config dir server-side. Which proxy serves one is the
-// server's business: kunai's own in-process proxy for Codex and Grok, the
-// downloaded sidecar for Kimi or for a login that is missing.
+// model sources (Codex, Grok, GLM). Machine-local, like clis; saving one upserts
+// by name and creates its config dir server-side. Codex and Grok run on kunai's
+// own proxy; GLM on its own endpoint.
 export function getProviders(base: string): Promise<Provider[]> {
   return fetch(at(base, '/api/providers')).then((r) => json<Provider[]>(r))
 }
@@ -448,26 +447,37 @@ export function setProviderModel(base: string, id: string, model: string): Promi
   }).then((r) => json<Meta>(r))
 }
 
-// The models the managed sidecar can currently serve (after a provider login),
-// so the UI offers real model strings instead of asking the owner to type them.
+// The models a provider can run (with no cli, every family this machine is
+// signed in to), so the UI offers real model strings instead of asking for them.
 export function getProviderModels(base: string, cli = ''): Promise<string[]> {
   const q = cli ? `?cli=${encodeURIComponent(cli)}` : ''
   return fetch(at(base, `/api/providers/models${q}`)).then((r) => json<string[]>(r))
 }
 
-// In-app provider login: authorize a Codex/Grok/Kimi account into the managed
-// sidecar. start returns the OAuth URL; the owner opens it and pastes the
-// callback back (or a local browser completes it, which status reports).
+// In-app provider sign-in (Codex or Grok). start returns the page to open; a
+// Codex sign-in may need its callback URL pasted back (finish), and either one
+// can end on its own, which status reports.
 export function startProviderLogin(
   base: string,
   provider: string,
-): Promise<{ login_id: string; url: string }> {
+): Promise<ProviderLoginStart> {
   return fetch(at(base, '/api/providers/login/start'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider }),
-  }).then((r) => json<{ login_id: string; url: string }>(r))
+  }).then((r) => json<ProviderLoginStart>(r))
 }
+
+// A provider sign-in that has begun. `approve` means it is finished on the
+// provider's own page and there is nothing to paste back (Grok); `code` is
+// what that page asks for.
+export interface ProviderLoginStart {
+  login_id: string
+  url: string
+  code?: string
+  approve?: boolean
+}
+
 export function finishProviderLogin(
   base: string,
   loginId: string,

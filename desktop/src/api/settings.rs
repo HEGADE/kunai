@@ -312,6 +312,10 @@ pub struct AccountInfo {
 pub struct LoginStart {
     pub login_id: String,
     pub url: String,
+    /// The code the provider's page asks for (a Grok sign-in).
+    pub code: String,
+    /// Finished on the provider's own page: there is nothing to paste back.
+    pub approve: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

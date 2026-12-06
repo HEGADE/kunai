@@ -15,8 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -51,19 +49,15 @@ type grokCent struct {
 // a refresh that PERSISTS the rotated one keeps it alive. The proxy already does
 // exactly that (internal/cliproxy/grok), so this now shares it rather than
 // keeping a second, read-only view of the same file.
-func grokToken(ctx context.Context) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(home, ".grok", "auth.json")
-	if _, err := os.Stat(path); err != nil {
+func grokToken(ctx context.Context, dataDir string) (string, error) {
+	path, ok := grokLoginFile(dataDir)
+	if !ok {
 		return "", errNoGrokLogin
 	}
 	return grok.Token(ctx, path)
 }
 
-var errNoGrokLogin = errors.New("no Grok login found (~/.grok/auth.json); run `grok` to sign in")
+var errNoGrokLogin = errors.New("no Grok login on this machine; sign in to Grok in Settings, Providers")
 
 // grokReason turns a failure into the sentence a person can act on. The token
 // manager already produces an actionable message for a login that cannot be
@@ -73,7 +67,7 @@ func grokReason(err error) string {
 		return ""
 	}
 	if msg := err.Error(); strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403") {
-		return "the Grok login has expired; run `grok` to sign in again"
+		return "the Grok login has expired; sign in to Grok again in Settings, Providers"
 	}
 	return err.Error()
 }
@@ -114,7 +108,7 @@ func fetchGrokBilling(ctx context.Context, token string) (*Usage, error) {
 		// logs, and carrying it in the error too produced the doubled
 		// "grok billing: grok billing: HTTP 401" that ran down the journal.
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("HTTP %d, the grok login is no longer valid (run `grok` to sign in again)", resp.StatusCode)
+			return nil, fmt.Errorf("HTTP %d, the grok login is no longer valid (sign in to Grok again in Settings, Providers)", resp.StatusCode)
 		}
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -149,10 +143,11 @@ const grokMonthSecs = 30 * 24 * 60 * 60
 // failure for the same period so a dead login is asked about once a minute rather
 // than once per caller. See usagefail.go.
 type grokUsageCache struct {
-	mu   sync.Mutex
-	u    *Usage
-	exp  time.Time
-	fail usageFailure
+	dataDir string // where an in-app Grok login lives
+	mu      sync.Mutex
+	u       *Usage
+	exp     time.Time
+	fail    usageFailure
 	// free records that the last poll SUCCEEDED and found no credit limit, which
 	// is the free tier rather than a fault. The two produce the same empty result
 	// and must not produce the same sentence: one is "sign in again", the other is
@@ -170,7 +165,7 @@ func (c *grokUsageCache) get(ctx context.Context) *Usage {
 	if c.fail.holding(now) {
 		return nil // already asked recently and was refused
 	}
-	token, err := grokToken(ctx)
+	token, err := grokToken(ctx, c.dataDir)
 	if err != nil {
 		if abandoned(ctx) {
 			return nil // the caller went away; not a fault, and not worth remembering

@@ -49,3 +49,18 @@ func managerFor(path string, owns bool) *tokenManager {
 func Credentials(ctx context.Context, path string, owns bool) (access, account string, err error) {
 	return managerFor(path, owns).creds(ctx)
 }
+
+// Forget makes the manager for path read the file again on its next call, so a
+// login just written over it replaces the one it had cached. The proxy and the
+// quota reader hold the same manager, so both see the new login at once.
+func Forget(path string) {
+	mgrMu.Lock()
+	m := mgrs[path]
+	mgrMu.Unlock()
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.load = false
+	m.mu.Unlock()
+}

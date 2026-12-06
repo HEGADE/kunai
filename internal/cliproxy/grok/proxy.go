@@ -85,7 +85,7 @@ var timeNow = time.Now
 // (normally ~/.grok/auth.json).
 func NewProxy(tokenPath string) *Proxy {
 	return &Proxy{
-		tokens:  newTokenManager(tokenPath),
+		tokens:  managerFor(tokenPath), // shared with the quota reader: xAI revokes the old refresh token on each rotation
 		baseURL: defaultGrokBaseURL,
 		client:  &http.Client{Timeout: 10 * time.Minute},
 	}

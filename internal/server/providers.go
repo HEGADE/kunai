@@ -14,8 +14,9 @@ import (
 )
 
 // baseURLIsLocalOrEmpty reports whether a provider base_url is unset or points at a
-// loopback address (the managed sidecar). Both mean the native proxy may take over;
-// a non-loopback host is treated as a deliberate external override and left alone.
+// loopback address (what the sidecar kunai used to run saved there). Both mean
+// kunai's own proxy serves it; a non-loopback host is a deliberate endpoint of the
+// provider's own and is left alone.
 func baseURLIsLocalOrEmpty(raw string) bool {
 	if strings.TrimSpace(raw) == "" {
 		return true
@@ -31,9 +32,10 @@ func baseURLIsLocalOrEmpty(raw string) bool {
 	return false
 }
 
-// A Provider is a proxy-backed model source: another model (Codex, Grok, Kimi,
-// ...) reached by pointing the ordinary `claude` agent at a local CLIProxyAPI
-// (https://github.com/router-for-me/CLIProxyAPI) instead of Anthropic. The agent
+// A Provider is a proxy-backed model source: another model (Codex, Grok, GLM,
+// ...) reached by pointing the ordinary `claude` agent at an endpoint that speaks
+// the Anthropic Messages API instead of at Anthropic: kunai's own translating
+// proxy for Codex and Grok, or the provider's own endpoint (GLM). The agent
 // itself is unchanged -- tools, permissions, file edits and bash all still run
 // through the CLI -- only the model behind it changes. A Provider compiles down
 // to a CLIProfile whose Env carries the proxy address, token, and per-slot model
@@ -41,9 +43,9 @@ func baseURLIsLocalOrEmpty(raw string) bool {
 // The only special-casing is skipping the OAuth sign-in and the /usage poll,
 // which only mean something for a real Anthropic subscription.
 type Provider struct {
-	Name    string `json:"name"`     // display name and picker label, e.g. "Kimi K3"
-	BaseURL string `json:"base_url"` // ANTHROPIC_BASE_URL, e.g. http://127.0.0.1:8317
-	Token   string `json:"token"`    // ANTHROPIC_AUTH_TOKEN (the proxy's key; often a dummy)
+	Name    string `json:"name"`     // display name and picker label, e.g. "Codex"
+	BaseURL string `json:"base_url"` // ANTHROPIC_BASE_URL; blank for kunai's own proxy
+	Token   string `json:"token"`    // ANTHROPIC_AUTH_TOKEN (an endpoint's key; blank for kunai's proxy)
 	// Models maps a Claude model slot (opus|sonnet|haiku) to the upstream model
 	// string the proxy routes to. kunai always spawns with --model <slot>, and the
 	// CLI resolves that slot through these env vars, so mapping all three to the
@@ -258,7 +260,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Name = strings.TrimSpace(p.Name)
-	p.BaseURL = strings.TrimSpace(p.BaseURL) // blank = use the managed sidecar
+	p.BaseURL = strings.TrimSpace(p.BaseURL) // blank = kunai's own proxy
 	p.Token = strings.TrimSpace(p.Token)
 	p.Kind = strings.TrimSpace(p.Kind)
 	if p.Name == "" {
@@ -288,11 +290,6 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		_ = os.MkdirAll(dir, 0o700)
 	}
 	s.providers.save(p)
-	// A provider that relies on the managed sidecar needs it running. One the
-	// native proxies serve (a Codex or Grok login on disk) does not.
-	if s.providerNeedsSidecar(p) {
-		go s.ensureCLIProxy()
-	}
 	writeJSON(w, http.StatusOK, viewOf(p))
 }
 
@@ -353,7 +350,6 @@ func (s *Server) handleSetProviderModel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.pinProviderModel(p, model)
-	s.ensureCLIProxyReady(p.Name)
 	prof := s.providerProfile(*p)
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
@@ -376,8 +372,8 @@ func (s *Server) providerList() []Provider {
 }
 
 // isProviderName reports whether the given CLI name is a proxy provider (as
-// opposed to a real Claude account), so the create/switch paths know to make
-// the sidecar ready first.
+// opposed to a real Claude account), so the create/switch paths know to check
+// its login rather than a Claude one.
 func (s *Server) isProviderName(name string) bool {
 	return s.providerNamed(name) != nil
 }
@@ -411,54 +407,82 @@ func (s *Server) logRoute(name, to string) {
 	}
 }
 
-// providerProfile compiles a provider to a runnable profile, defaulting the proxy
-// address and token to the managed sidecar when the provider left them blank
-// (the zero-config path: the owner picks only a model, kunai supplies the proxy).
+// providerProfile compiles a provider to a runnable profile. A provider with an
+// endpoint of its own (GLM, or any base_url that is not loopback) runs on it as
+// given. Every other one runs on kunai's own proxy for its model: Codex or Grok.
+// A loopback base_url counts as "none": it is what the sidecar kunai used to run
+// saved on a provider, and that address is dead.
+//
+// A provider kunai cannot serve (no endpoint, and a model it has no translator
+// for) is pointed at a proxy that answers every request with why, so the first
+// turn says so at once instead of `claude` going looking for a Claude login in
+// the provider's empty config folder.
 func (s *Server) providerProfile(p Provider) CLIProfile {
-	ctx := s.baseCtx
-	if ctx == nil {
-		ctx = context.Background()
+	if !baseURLIsLocalOrEmpty(p.BaseURL) {
+		return p.profile(s.cfg.DataDir)
 	}
 	model := providerDisplayModel(p)
-	// The native in-process proxy takes precedence over an empty OR loopback
-	// base_url: the CLIProxyAPI sidecar is the legacy fallback, and it hangs for
-	// minutes on a 429 with a cryptic "credentials cooling down" message, so a
-	// native-capable model must go native whenever its login is present -- even if a
-	// stale sidecar base_url was saved on the provider (which used to route around
-	// native entirely). A genuine external base_url is honored as an explicit
-	// override. Native still needs a bound port before its URL is baked, or the
-	// session spawns pointing nowhere.
-	if s.nativeCodex != nil && isCodexModel(model) && baseURLIsLocalOrEmpty(p.BaseURL) {
-		if err := s.nativeCodex.start(ctx); err != nil {
-			log.Printf("native codex: %v (falling back to sidecar)", err)
-		} else if base := s.nativeCodex.BaseURL(); base != "" {
-			p.BaseURL = base
-			p.Token = s.nativeCodex.APIKey()
-			s.logRoute(p.Name, "native codex proxy ("+model+")")
-			return p.profile(s.cfg.DataDir)
-		}
+	var px *localProxy
+	route := ""
+	switch {
+	case isCodexModel(model):
+		px, route = s.localCodex(), "codex proxy"
+	case isGrokModel(model):
+		px, route = s.localGrok(), "grok proxy"
+	default:
+		px, route = s.localNowhere(), "no endpoint"
 	}
-	if s.nativeGrok != nil && isGrokModel(model) && baseURLIsLocalOrEmpty(p.BaseURL) {
-		if err := s.nativeGrok.start(ctx); err != nil {
-			log.Printf("native grok: %v (falling back to sidecar)", err)
-		} else if base := s.nativeGrok.BaseURL(); base != "" {
-			p.BaseURL = base
-			p.Token = s.nativeGrok.APIKey()
-			s.logRoute(p.Name, "native grok proxy ("+model+")")
-			return p.profile(s.cfg.DataDir)
-		}
+	p.BaseURL, p.Token = "", ""
+	if px != nil {
+		p.BaseURL, p.Token = px.BaseURL(), px.APIKey()
 	}
-	if p.BaseURL == "" && s.cliproxy != nil {
-		s.logRoute(p.Name, "CLIProxyAPI sidecar ("+model+")")
-		// Reaching here means the sidecar is the proxy for this session (either a
-		// plain sidecar provider, or a native provider whose login was missing so it
-		// degraded). Make sure the sidecar has a bound port before baking its URL, or
-		// the session would spawn with an empty base URL and reply with nothing.
-		s.ensureCLIProxyReady(p.Name)
-		p.BaseURL = s.cliproxy.BaseURL()
-	}
-	if p.Token == "" && s.cliproxy != nil {
-		p.Token = s.cliproxy.APIKey()
-	}
+	s.logRoute(p.Name, route+" ("+model+")")
 	return p.profile(s.cfg.DataDir)
+}
+
+// localCodex is the running Codex proxy, started on first use.
+func (s *Server) localCodex() *localProxy {
+	if s.nativeCodex == nil {
+		return nil
+	}
+	if err := s.nativeCodex.start(s.lifetime()); err != nil {
+		log.Printf("codex proxy: %v", err)
+	}
+	return &s.nativeCodex.localProxy
+}
+
+// localGrok is the running Grok proxy, started on first use.
+func (s *Server) localGrok() *localProxy {
+	if s.nativeGrok == nil {
+		return nil
+	}
+	if err := s.nativeGrok.start(s.lifetime()); err != nil {
+		log.Printf("grok proxy: %v", err)
+	}
+	return &s.nativeGrok.localProxy
+}
+
+// localNowhere answers for a provider kunai has no proxy for.
+func (s *Server) localNowhere() *localProxy {
+	s.routeMu.Lock()
+	if s.nowhere == nil {
+		s.nowhere = &localProxy{
+			find:   func() (string, bool, bool) { return "", false, false },
+			signIn: "kunai cannot run this model on its own. Give the provider its own endpoint and key in Settings, Providers.",
+		}
+	}
+	px := s.nowhere
+	s.routeMu.Unlock()
+	if err := px.start(s.lifetime(), "provider"); err != nil {
+		log.Printf("provider proxy: %v", err)
+	}
+	return px
+}
+
+// lifetime is the server's own context, for things that run as long as it does.
+func (s *Server) lifetime() context.Context {
+	if s.baseCtx != nil {
+		return s.baseCtx
+	}
+	return context.Background()
 }

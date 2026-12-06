@@ -1,11 +1,9 @@
-// Providers: a non-Claude model (Codex, Grok, Kimi) behind the same agent,
-// added with no terminal and no config: pick a provider, sign in once in the
-// browser, pick a model. The only human step is the authorize page, bridged
-// exactly like a Claude account login, and finished hands-free when the
-// browser is on this machine.
-//
-// What kunai does with the login (its own proxy, or the downloaded sidecar) is
-// deliberately not said: it is the server's business and has changed before.
+// Providers: a non-Claude model (Codex or Grok) behind the same agent, added
+// with no terminal and no config: pick a provider, sign in once in the
+// browser, pick a model. A Codex sign-in ends on a callback, finished
+// hands-free when the browser is on this machine and pasted back otherwise; a
+// Grok sign-in is approved on xAI's own page and kunai hears about it by
+// itself, so there is nothing to paste and the row only waits (`approve`).
 //
 // GLM (z.ai) is the other shape: no sign-in, only an API key pasted into a
 // masked field and a model per slot. The server says which kinds take a key
@@ -39,10 +37,9 @@ struct Kind {
     pfx: &'static [&'static str],
 }
 
-const KINDS: [Kind; 3] = [
+const KINDS: [Kind; 2] = [
     Kind { id: "codex", provider_kind: "codex", name: "Codex", pfx: &["gpt", "codex", "o1", "o3", "o4"] },
     Kind { id: "xai", provider_kind: "grok", name: "Grok", pfx: &["grok"] },
-    Kind { id: "kimi", provider_kind: "kimi", name: "Kimi", pfx: &["kimi", "moonshot"] },
 ];
 
 /// Which kind a flow is about: one signed into (an index of KINDS) or one
@@ -77,6 +74,10 @@ pub struct State {
     login_id: String,
     login_api: Option<Api>,
     url: String,
+    /// A sign-in finished on the provider's page (Grok): nothing to paste.
+    approve: bool,
+    /// The code that page asks for.
+    user_code: String,
     busy: bool,
     flow_error: Option<String>,
     models: Vec<String>,
@@ -224,6 +225,8 @@ impl SettingsView {
         p.login_id.clear();
         p.login_api = None;
         p.url.clear();
+        p.approve = false;
+        p.user_code.clear();
         p.busy = false;
         p.flow_error = None;
         p.models.clear();
@@ -268,6 +271,8 @@ impl SettingsView {
                     }
                     this.prov.login_id = s.login_id;
                     this.prov.url = s.url;
+                    this.prov.approve = s.approve;
+                    this.prov.user_code = s.code;
                     this.prov.login_api = Some(api);
                     this.prov.step = Step::Link;
                 }
@@ -313,10 +318,19 @@ impl SettingsView {
         let (epoch, id) = (self.prov.epoch, self.prov.login_id.clone());
         self.spawn(cx, move || api.fetch::<LoginStatus>(&req::provider_login_status(&id)), move |this, res, cx| {
             this.prov.polling = false;
-            if epoch == this.prov.epoch && this.prov.step == Step::Link && res.is_ok_and(|s| s.done) {
-                this.prov.login_id.clear(); // consumed on the server
-                this.enter_model_step(cx);
+            let Ok(s) = res else { return };
+            if epoch != this.prov.epoch || this.prov.step != Step::Link || !s.done {
+                return;
             }
+            this.prov.login_id.clear(); // consumed on the server
+            if !s.error.is_empty() {
+                // Declined, expired or cancelled on the provider's page.
+                let name = this.prov.picked.map(|i| KINDS[i].name).unwrap_or("the provider");
+                this.reset_provider_flow(cx);
+                fail(cx, format!("Could not sign in to {name}"), anyhow::anyhow!(s.error));
+                return;
+            }
+            this.enter_model_step(cx);
         });
     }
 

@@ -224,7 +224,7 @@
     app.machines.find((m) => m.id === app.activeMachineId)?.stats?.provider_models?.[chat.cli] ?? '',
   )
   // The provider model chip is a live picker: it lists the provider's own models
-  // (the sidecar's list, filtered to this model's family) and respawns the
+  // (filtered to this model's family) and respawns the
   // session on the pick, so a bad default (e.g. a model the account can't use)
   // is recoverable in one tap.
   let pmOpen = $state(false)

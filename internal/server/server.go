@@ -79,13 +79,6 @@ type Config struct {
 	TelegramToken   string
 	TelegramAllowed []int64 // Telegram user ids permitted to drive kunai
 	TelegramDetail  bool    // let tool inputs and outputs leave the machine
-	// NativeCodex routes a Codex provider through kunai's own in-process proxy
-	// (internal/cliproxy/codex) instead of the CLIProxyAPI sidecar. Opt-in
-	// (KUNAI_NATIVE_CODEX=1) while it is proven out; login still uses the sidecar.
-	NativeCodex bool
-	// NativeGrok routes a Grok provider through kunai's own in-process proxy
-	// (internal/cliproxy/grok), reading the grok CLI login. Opt-in (KUNAI_NATIVE_GROK=1).
-	NativeGrok bool
 	// TSNetHostname is the device name for kunai's own tailnet node, empty for
 	// the default (kunai-<machine>). Used by the Settings switch, which can
 	// start a node at runtime.
@@ -113,33 +106,33 @@ type Server struct {
 	uploadsDir string
 	// images is where a picture the agent drew lands, and its presence is what
 	// turns image generation on. Nil when there is no data dir.
-	images        *imageSink
-	machines      *machineStore
-	disco         discoveryCache
-	awake         awake.Keeper             // opt-in keep-awake while locked/idle
-	lid           lidKeeper                // opt-in, privileged: keep working with the lid shut
-	sched         *schedule.Scheduler      // runs prompts at a time / after quota reset
-	guardian      *guardian                // whole-machine thermal safety net
-	clis          []CLIProfile             // named Claude CLIs (accounts) a session can run on
-	clisMu        sync.RWMutex             // guards clis, which the Accounts settings edit live
-	providers     *providerStore           // proxy-backed model sources (Codex/Grok/Kimi via CLIProxyAPI)
-	cliproxy      *cliproxyManager         // the managed CLIProxyAPI sidecar (nil without a data dir)
-	nativeCodex   *nativeCodexManager      // kunai's own in-process Codex proxy (opt-in, replaces the sidecar for Codex)
-	nativeGrok    *nativeGrokManager       // kunai's own in-process Grok proxy (opt-in, replaces the sidecar for Grok)
-	nativeLogin   *nativeCodexLoginManager // native Codex OAuth login (no sidecar), when NativeCodex is on
-	cliproxyLogin *cliproxyLoginManager    // in-app provider (Codex/Grok/Kimi) login flows
-	baseCtx       context.Context          // server lifetime, for starting the sidecar on a runtime provider add
-	usage         *usageCache              // the default account's subscription quota windows
-	codexUC       *codexUsageCache         // a Codex provider's ChatGPT quota (read from OpenAI's usage endpoint)
-	grokUC        *grokUsageCache          // a Grok provider's xAI credit-billing quota
-	sessionMeta   *sessionMetaStore        // per-session pins and renames (nil without a data dir)
-	login         *loginManager            // in-app account login flows (nil without a data dir)
-	checkpoints   *checkpointManager       // per-turn git snapshots for undo/revert
-	failover      *failoverController      // opt-in: roll a walled session onto another account
-	modelVers     modelVersionCache        // newest model version per family, read from the claude binary
-	worktrees     *worktreeStore           // git worktrees, so several agents share one repo safely
-	fleet         *fleetHub                // pushes the session list to clients instead of them polling for it
-	usageStats    *usagestats.Collector    // what every session cost, read back out of the transcripts
+	images      *imageSink
+	machines    *machineStore
+	disco       discoveryCache
+	awake       awake.Keeper             // opt-in keep-awake while locked/idle
+	lid         lidKeeper                // opt-in, privileged: keep working with the lid shut
+	sched       *schedule.Scheduler      // runs prompts at a time / after quota reset
+	guardian    *guardian                // whole-machine thermal safety net
+	clis        []CLIProfile             // named Claude CLIs (accounts) a session can run on
+	clisMu      sync.RWMutex             // guards clis, which the Accounts settings edit live
+	providers   *providerStore           // proxy-backed model sources (Codex, Grok, GLM)
+	nativeCodex *nativeCodexManager      // kunai's own Codex proxy, a loopback port in this process
+	nativeGrok  *nativeGrokManager       // kunai's own Grok proxy, likewise
+	nowhere     *localProxy              // answers for a provider kunai cannot serve (guarded by routeMu)
+	codexLogin  *nativeCodexLoginManager // Codex sign-ins from the app
+	grokLogin   *grokLoginManager        // Grok sign-ins from the app
+	baseCtx     context.Context          // server lifetime, for the provider proxies started on first use
+	usage       *usageCache              // the default account's subscription quota windows
+	codexUC     *codexUsageCache         // a Codex provider's ChatGPT quota (read from OpenAI's usage endpoint)
+	grokUC      *grokUsageCache          // a Grok provider's xAI credit-billing quota
+	sessionMeta *sessionMetaStore        // per-session pins and renames (nil without a data dir)
+	login       *loginManager            // in-app account login flows (nil without a data dir)
+	checkpoints *checkpointManager       // per-turn git snapshots for undo/revert
+	failover    *failoverController      // opt-in: roll a walled session onto another account
+	modelVers   modelVersionCache        // newest model version per family, read from the claude binary
+	worktrees   *worktreeStore           // git worktrees, so several agents share one repo safely
+	fleet       *fleetHub                // pushes the session list to clients instead of them polling for it
+	usageStats  *usagestats.Collector    // what every session cost, read back out of the transcripts
 	// Pull-request review. gh is built lazily from the credentials on disk, and
 	// prReviews binds a review session to the pull request and COMMIT it is a
 	// review of, which the transcript cannot say and posting cannot do without.
@@ -233,7 +226,6 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	// Providers must exist before the first resolveCLI call below (the login
 	// manager resolves the default binary), since resolveCLI now consults them.
 	s.providers = newProviderStore(filepath.Join(cfg.DataDir, "providers.json"))
-	s.cliproxy = newCLIProxyManager(cfg.DataDir)
 	// Somewhere for a picture the agent draws to land, and the switch that turns
 	// drawing on: the proxy offers the image tool only once it has a saver, so
 	// the capability is gated on being able to deliver the result rather than on
@@ -242,16 +234,12 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	if s.images != nil {
 		codex.SetImageSaver(s.images)
 	}
-	if cfg.NativeCodex {
-		s.nativeCodex = newNativeCodexManager(cfg.DataDir)
-		s.nativeLogin = newNativeCodexLoginManager(cfg.DataDir)
-	}
-	if cfg.NativeGrok {
-		s.nativeGrok = newNativeGrokManager(cfg.DataDir)
-	}
-	s.cliproxyLogin = newCLIProxyLoginManager(s.cliproxy)
+	s.nativeCodex = newNativeCodexManager(cfg.DataDir)
+	s.nativeGrok = newNativeGrokManager(cfg.DataDir)
+	s.codexLogin = newNativeCodexLoginManager(cfg.DataDir)
+	s.grokLogin = newGrokLoginManager(cfg.DataDir)
 	s.codexUC = &codexUsageCache{}
-	s.grokUC = &grokUsageCache{}
+	s.grokUC = &grokUsageCache{dataDir: cfg.DataDir}
 	s.reviewCfg = newReviewConfigStore(cfg.DataDir)
 	s.failover = newFailoverController(s)
 	s.failover.load()            // re-apply the persisted opt-in on boot (default off)
@@ -482,7 +470,7 @@ func (s *Server) routes() *http.ServeMux {
 
 // Run starts the HTTP(S) server and blocks until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
-	s.baseCtx = ctx // so a provider added at runtime can start the sidecar
+	s.baseCtx = ctx // the provider proxies live as long as the server does
 	// The /kunai terminal-handoff command, kept in step with this binary. Written
 	// here rather than by install.sh so a self-update is enough to get it.
 	writeHandoffCommand(s.cfg.DataDir, s.cfg.PublicURL)
@@ -524,27 +512,6 @@ func (s *Server) Run(ctx context.Context) error {
 	// Give back the tools of any session whose share ended without anybody
 	// revoking it, which is what happens every time a link simply runs out.
 	go s.reconcileShares(ctx)
-	// Boot the managed CLIProxyAPI sidecar if any providers are configured, so
-	// their sessions have a proxy to reach. Downloading/verifying happens inside.
-	if s.cliproxy != nil && s.anyProviderNeedsSidecar() {
-		go s.ensureCLIProxy()
-	}
-	// Start the native Codex proxy too when enabled, so a Codex provider session
-	// created right after boot finds it ready.
-	if s.nativeCodex != nil {
-		go func() {
-			if err := s.nativeCodex.start(s.baseCtx); err != nil {
-				log.Printf("native codex: %v", err)
-			}
-		}()
-	}
-	if s.nativeGrok != nil {
-		go func() {
-			if err := s.nativeGrok.start(s.baseCtx); err != nil {
-				log.Printf("native grok: %v", err)
-			}
-		}()
-	}
 	go s.sched.Run(ctx) // fire scheduled jobs while the server is up
 	// The guardian wakes the phone the same way a finished turn does; push may
 	// have been set after New, so wire the notifier here at launch.
@@ -703,10 +670,16 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	// Session start blocks on the CLI init handshake; give it room.
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	// A provider session's base_url comes from the managed sidecar, which may
-	// still be starting; wait for it to have a real address before we bake the
-	// env, or claude would spawn with no proxy to reach.
-	s.ensureCLIProxyReady(req.CLI)
+	// A provider with no working login is refused here, while nothing has
+	// started: a session that spawns anyway answers its first prompt with an
+	// error that reads like the model's, which is no way to learn you are
+	// signed out.
+	if s.isProviderName(req.CLI) {
+		if why := s.providerLoginRefusal(ctx, req.CLI); why != "" {
+			writeErr(w, http.StatusConflict, why)
+			return
+		}
+	}
 	// Pin the provider's model before the profile is compiled, since the model is
 	// carried in the spawn env: chosen after resolveCLI it would be saved for next
 	// time but not applied to the session that asked for it.

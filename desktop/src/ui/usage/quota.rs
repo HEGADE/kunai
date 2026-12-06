@@ -69,13 +69,13 @@ pub(crate) fn trouble_of(u: &Usage) -> Trouble {
     let out = ["sign in again", "could not be refreshed", "has expired", "no longer valid", "not signed in", "logged out"];
     if out.iter().any(|s| l.contains(s)) {
         let fix = if l.contains("grok") {
-            "run grok on that machine to sign in"
+            "sign in to Grok again from Providers"
         } else if l.contains("codex") {
             "sign in to Codex again from Providers"
         } else {
             "sign in again from Accounts"
         };
-        // The cause only: the tail ("-- run grok ... to sign in again") is
+        // The cause only: the tail ("-- sign in again to Grok ...") is
         // what the fix already says.
         let detail = raw.split(" -- ").next().unwrap_or(&raw).to_string();
         return Trouble { status: "Signed out".into(), fix: fix.into(), detail };
@@ -480,7 +480,7 @@ pub(super) fn fixture(now: i64) -> Vec<Quota> {
             "Grok",
             Brand::Xai,
             signed_out(
-                "run grok on linux to sign in",
+                "sign in to Grok again from Providers",
                 "grok login could not be refreshed (Invalid or unknown refresh token)",
             ),
         ),
@@ -522,7 +522,7 @@ mod tests {
         let old = |s: &str| trouble_of(&Usage { unavailable: s.into(), ..Default::default() });
         let g = old("grok login could not be refreshed (Invalid or unknown refresh token) -- run `grok` on this machine to sign in again");
         assert_eq!(g.status, "Signed out");
-        assert!(g.fix.contains("grok"));
+        assert!(g.fix.contains("Grok"));
         assert!(g.detail.contains("Invalid or unknown refresh token"));
         let p = old("no usage in CLI output");
         assert_ne!(p.status, "no usage in CLI output");

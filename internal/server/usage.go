@@ -463,7 +463,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			switch {
 			case s.grokUC.signedOut():
-				t := providerTrouble(s.grokUC.reason(), true, "run grok on "+hostLabel()+" to sign in")
+				t := providerTrouble(s.grokUC.reason(), true, "sign in to Grok again from Providers")
 				trouble = &t
 			case s.grokUC.freeTier():
 				trouble = &usageTrouble{Status: troubleNoQuota, Detail: s.grokUC.reason()}
