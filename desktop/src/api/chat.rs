@@ -136,6 +136,14 @@ pub struct ChatState {
     pub effort: String,
     /// The permission mode, as the server last reported it.
     pub mode: String,
+    /// The account or provider the session runs on, as its own hello says. The
+    /// session list says it too, but a cycle late: a poll fetched before an
+    /// account switch and read after it put the old name back on the button.
+    pub cli: String,
+    /// Auto-failover is looking for an account with headroom.
+    pub failover: bool,
+    /// Why the last failover stopped without moving the session.
+    pub failover_note: String,
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
@@ -177,6 +185,9 @@ impl ChatState {
             model: String::new(),
             effort: String::new(),
             mode: String::new(),
+            cli: String::new(),
+            failover: false,
+            failover_note: String::new(),
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
@@ -374,6 +385,15 @@ impl ChatState {
                 if !ev.mode.is_empty() {
                     self.mode = ev.mode;
                 }
+                if !ev.cli.is_empty() {
+                    self.cli = ev.cli;
+                }
+                // Assigned, not guarded: an attach mid-decision has to light the
+                // line, and an attach after one has to clear it.
+                self.failover = ev.failover_state == "deciding";
+                if self.failover {
+                    self.failover_note.clear();
+                }
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
@@ -502,6 +522,16 @@ impl ChatState {
             "state" => {
                 if !ev.state.is_empty() {
                     self.set_state(ev.state, now_ms);
+                }
+            }
+            "failover" => {
+                self.failover = ev.failover_state == "deciding";
+                if self.failover {
+                    self.failover_note.clear();
+                } else if !ev.message.is_empty() {
+                    // A stand-down (moved by hand) carries no message, and
+                    // inventing one would explain a thing the person just did.
+                    self.failover_note = ev.message;
                 }
             }
             "error" => {
@@ -761,6 +791,11 @@ impl ChatState {
             error: self.error.clone().map(|e| (self.error_seq, e)),
             cwd: self.cwd.clone(),
             server: None,
+            failover: if self.failover {
+                Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()))
+            } else {
+                (!self.failover_note.is_empty()).then(|| (false, self.failover_note.clone()))
+            },
         }
     }
 
@@ -1561,6 +1596,32 @@ mod tests {
             Block::Diff(d) => assert_eq!((d.added, d.removed, d.lines.len()), (1, 1, 3)),
             b => panic!("{b:?}"),
         }
+    }
+
+    // The account comes from the session's own hello, which a respawn resends;
+    // the polled list said it a cycle late and put the old name back.
+    #[test]
+    fn the_account_is_what_the_newest_hello_says() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","epoch":"a","state":"idle","cli":"Claude"}"#), 0);
+        assert_eq!(c.cli, "Claude");
+        c.apply(ev(r#"{"t":"hello","epoch":"b","state":"starting","cli":"work","high_seq":0}"#), 0);
+        assert_eq!(c.cli, "work");
+    }
+
+    // A failover says it is looking, then either moves the session (a new hello
+    // clears the line) or says why it stayed; a stand-down says nothing.
+    #[test]
+    fn a_failover_is_said_while_it_decides_and_why_it_stayed() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","state":"idle","failover_state":"deciding"}"#), 0);
+        assert!(matches!(c.conversation(0, &HashMap::new()).failover, Some((true, _))));
+        c.apply(ev(r#"{"t":"failover","message":"No other account has headroom, so this session stays put."}"#), 0);
+        let f = c.conversation(0, &HashMap::new()).failover.unwrap();
+        assert_eq!(f, (false, "No other account has headroom, so this session stays put.".to_string()));
+        c.apply(ev(r#"{"t":"failover","failover_state":"deciding"}"#), 0);
+        c.apply(ev(r#"{"t":"failover"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).failover.is_none());
     }
 
     // A picture queued with no words drew an empty dashed bubble: the queue

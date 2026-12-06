@@ -98,6 +98,8 @@ type Config struct {
 
 // Server wires the manager, config, and embedded PWA into an http.Handler.
 type Server struct {
+	// moves serialises the account moves of each session; see moveSession.
+	moves session.IDLocks
 	// funnelStatusFn reads the current Funnel config. A field so the bind-conflict
 	// diagnosis can be tested without a tailnet; nil means ask tailscale for real.
 	funnelStatusFn func(gatePort int) funnelState

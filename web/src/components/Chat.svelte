@@ -948,8 +948,17 @@
           </div>
           {#if accounts.length > 1}
             <div class="modewrap">
-              <button class="seg" class:open={accountOpen} onclick={() => (accountOpen = !accountOpen)} title="Claude account (restarts the session)">
-                <span class="segtext">{chat.cli || accounts[0]}</span>
+              <!-- While a move is under way the pill names where it is going, so
+                   a pick that takes a second or two reads as happening rather
+                   than as ignored. -->
+              <button
+                class="seg"
+                class:open={accountOpen}
+                class:moving={!!app.movingTo}
+                onclick={() => (accountOpen = !accountOpen)}
+                title={app.movingTo ? `Moving to ${app.movingTo}…` : 'Claude account (restarts the session)'}
+              >
+                <span class="segtext">{app.movingTo ? `${app.movingTo}…` : chat.cli || accounts[0]}</span>
               </button>
               {#if accountOpen}
                 <button class="mode-scrim" onclick={() => (accountOpen = false)} aria-label="Close"></button>
@@ -1678,6 +1687,22 @@
   .seg.on {
     color: var(--text);
     font-weight: 550;
+  }
+  /* An account move under way: the destination, breathing, until the new
+     session's hello names it for real. */
+  .seg.moving {
+    color: var(--text);
+    animation: moving 1.4s ease-in-out infinite;
+  }
+  @keyframes moving {
+    50% {
+      opacity: 0.55;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .seg.moving {
+      animation: none;
+    }
   }
   /* A provider's model chip reads as data (mono), and its dropdown lists that
      provider's own models. */

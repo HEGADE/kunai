@@ -174,6 +174,9 @@ pub struct Shell {
     expanded: std::collections::HashSet<String>,
     /// Quota per account, read when the account menu opens.
     quotas: HashMap<String, Usage>,
+    /// The account move under way, if any (account.rs).
+    account_move: Option<account::Moving>,
+    move_seq: u64,
     /// Why the server cannot be reached, while it cannot.
     offline: Option<String>,
     /// Fixture mode's sidebar rows; None when talking to a server.
@@ -273,6 +276,8 @@ impl Shell {
             folded: crate::config::load().collapsed.into_iter().collect(),
             expanded: Default::default(),
             quotas: HashMap::new(),
+            account_move: None,
+            move_seq: 0,
             offline: None,
             fixture_rows: None,
             open: None,
@@ -387,7 +392,6 @@ impl Shell {
         self.selected = Some("s1".into());
         self.screen = Screen::Session;
         self.stats.hostname = "linux".into();
-        self.stats.clis = vec!["Claude".into(), "work".into(), "Codex".into()];
         self.machines = vec![
             net::Machine { id: "linux".into(), label: "linux".into(), url: String::new(), is_self: true },
             net::Machine { id: "mac".into(), label: "mac".into(), url: "https://mac.example.ts.net:8443".into(), is_self: false },
@@ -400,6 +404,7 @@ impl Shell {
         let (running, model_label, effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
         self.composer.update(cx, |c, cx| c.set_state(running, model_label, effort, cx));
+        self.fixture_composer(cx);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -644,8 +649,8 @@ impl Shell {
             open.chat.effort.clone(),
             open.chat.mode.clone(),
         );
-        let account = self.live.iter().find(|m| m.id == open_id).map(|m| m.cli.clone()).unwrap_or_default();
-        let account = if account.is_empty() { self.default_account() } else { account };
+        let account = self.session_account(&open_id);
+        let moving = self.moving_to(&open_id);
         let mut choices = Choices {
             groups: self.model_groups(&account, cx),
             brand: self.brand_for(&account),
@@ -655,6 +660,9 @@ impl Shell {
             placeholder: "",
             new_session: false,
             provider: false,
+            accounts: self.account_choices(),
+            moving: moving.is_some(),
+            account: moving.unwrap_or(account),
         };
         // On a provider the chip reads the real upstream model (gpt-5.5), not
         // the Claude slot it was spawned under, and the menu switches it.
@@ -681,7 +689,9 @@ impl Shell {
     /// (provider, the model it serves) when the session runs on a provider:
     /// told apart by the provider->model map alone, already in /api/stats.
     fn provider_of(&self, id: &str) -> Option<(String, String)> {
-        let cli = self.live.iter().find(|m| m.id == id).map(|m| m.cli.clone())?;
+        // The session's own hello first: the polled list runs a cycle late, and
+        // right after a move onto a provider it still names the old account.
+        let cli = self.session_account(id);
         let model = self.stats.provider_models.get(&cli)?.clone();
         Some((cli, model))
     }
@@ -844,6 +854,9 @@ impl Shell {
             placeholder: "Describe a task\u{2026}",
             new_session: true,
             provider: false,
+            accounts: self.account_choices(),
+            account: account.clone(),
+            moving: false,
         };
         // Uploads from the new-session box go to the machine it starts on.
         let server = self.client_of(&self.target.clone()).map(|c| c.base().to_string());
@@ -902,8 +915,18 @@ impl Shell {
                 }
                 self.push_conversation(cx);
             }
-            ComposerEvent::SetMode(m) => self.send(Command::set_mode(m.clone())),
+            ComposerEvent::SetMode(m) => {
+                self.send(Command::set_mode(m.clone()));
+                // Not set locally: the server can refuse a mode (Yolo on a shared
+                // session), and the button must never claim a mode the session is
+                // not in. The broadcast that follows is what moves it.
+            }
             ComposerEvent::SetEffort(e) => self.set_effort(e.clone(), cx),
+            ComposerEvent::SetAccount(name) => self.choose_account(name.clone(), cx),
+            ComposerEvent::AccountsOpened => {
+                let id = self.open.as_ref().map(|o| o.id.clone());
+                self.refresh_quotas(id, cx)
+            }
             ComposerEvent::SendWith { text, attachments } => {
                 self.send(Command::prompt_with(text.trim(), attachments.clone()))
             }
@@ -1109,6 +1132,18 @@ impl Shell {
             }
             ComposerEvent::SetEffort(e) => return self.home_pick(|h| h.effort = e.clone(), cx),
             ComposerEvent::SetMode(m) => return self.home_pick(|h| h.mode = m.clone(), cx),
+            // Where the new session will start; its model follows the account.
+            ComposerEvent::SetAccount(name) => {
+                let name = name.clone();
+                return self.home_pick(
+                    move |h| {
+                        h.cli = name;
+                        h.provider_model.clear();
+                    },
+                    cx,
+                );
+            }
+            ComposerEvent::AccountsOpened => return self.refresh_quotas(None, cx),
             ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
             // The new-session box has no loop to stop.
             ComposerEvent::StopLoop | ComposerEvent::Stop => return,
@@ -1321,40 +1356,6 @@ impl Shell {
 
     /// Moves the open session to another account, or picks the account a new
     /// session starts on.
-    fn choose_account(&mut self, name: String, cx: &mut Context<Self>) {
-        let live_open = self.screen == Screen::Session
-            && self.open.as_ref().is_some_and(|o| self.live.iter().any(|m| m.id == o.id));
-        if !live_open {
-            self.home.cli = name.clone();
-            toast::info(cx, format!("New sessions start on {name}"), None);
-            return cx.notify();
-        }
-        let Some(id) = self.open.as_ref().map(|o| o.id.clone()) else { return };
-        if self.live.iter().any(|m| m.id == id && (m.cli == name || (m.cli.is_empty() && self.stats.clis.first() == Some(&name)))) {
-            return;
-        }
-        toast::info(cx, format!("Moving to {name}\u{2026}"), Some("The new account re-reads the conversation once.".into()));
-        self.call_for(&id.clone(), cx, { let n = name.clone(); move |c| c.set_account(&id, &n) }, move |this, res, cx| match res {
-            Ok(meta) => {
-                if let Some(m) = this.live.iter_mut().find(|m| m.id == meta.id) {
-                    m.cli = name.clone();
-                }
-                this.reattach(cx);
-                toast::success(cx, format!("Now on {name}"), None);
-                this.kick();
-            }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                let msg = if msg.contains("not found") || msg.contains("no such session") {
-                    "This session has ended, so there is nothing to switch. Reopen it from Recent to carry on.".to_string()
-                } else {
-                    msg
-                };
-                toast::error(cx, format!("Could not move to {name}"), Some(msg));
-            }
-        });
-    }
-
     // --- derived ---
 
     /// The sidebar, by the web's rules (see api::sidebar).
@@ -1470,8 +1471,7 @@ impl Shell {
             .then(|| self.open.as_ref().and_then(|o| self.live.iter().find(|m| m.id == o.id)))
             .flatten();
         match session {
-            Some(m) if !m.cli.is_empty() => m.cli.clone(),
-            Some(_) => default,
+            Some(m) => self.session_account(&m.id),
             None if !self.home.cli.is_empty() => self.home.cli.clone(),
             None => self.usage.as_ref().map(|u| u.cli.clone()).filter(|c| !c.is_empty()).unwrap_or(default),
         }

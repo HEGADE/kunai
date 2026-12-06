@@ -602,14 +602,7 @@ impl Shell {
         let x = if self.collapsed { super::rail::RAIL_W + 6. } else { 10. };
         self.set_overlay(Overlay::Account { at: point(px(x), px(h - 64.)) }, cx);
         // Each account's quota, read now (the server caches them a minute).
-        for cli in self.stats.clis.clone() {
-            let name = cli.clone();
-            self.call(cx, move |c| c.usage_for(&cli), move |this, res, _| {
-                if let Ok(u) = res {
-                    this.quotas.insert(name, u);
-                }
-            });
-        }
+        self.refresh_quotas(None, cx);
         // The fleet may have grown since start.
         self.refresh_machines(cx);
     }

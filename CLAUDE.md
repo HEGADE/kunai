@@ -1851,6 +1851,46 @@ Behavioral invariants that were bugs before (do not regress):
   because two quota percentages are never exactly equal. `sameBrain` now takes any
   Claude account above `sameBrainFloor` ahead of any provider, so moving accounts
   at a wall changes the bill and not the agent.
+- **One account move of a session at a time** (`moveSession`,
+  `internal/server/accountswitch.go`). A move is read-the-account, copy the
+  transcript, close, respawn, and both a person and auto-failover ask for moves;
+  they used to run side by side. That was the "I change the account and
+  sometimes it won't change" report, and the service log had it: two switches of
+  one session in the same second, one or both failing with `stat
+  <id>.jsonl.tmp: no such file or directory`, because every copy to one
+  destination staged through the same `.tmp` and began by deleting it as a
+  leftover. Reproduced by two simultaneous `POST /account` calls on a session
+  with a long transcript (both failed, the session stayed put). Four rules now
+  hold, each pinned by a test: moves of one session are serialised and the
+  session is re-read from the manager INSIDE that lock, so a move that waited
+  copies from the account the session is on now rather than one it has left
+  (`TestAMoveCopiesFromWhereTheSessionIsNow`); failover's `movedByHand` is asked
+  under that lock (`still`), so a pick landing while failover copies the
+  transcript can no longer be overridden by it; a failover already under way for
+  a session makes the next one for the same wall stand aside (`begin`/`end`;
+  one wall can end two turns); and `copyFile` stages through a temp name of its
+  own. Underneath, `Manager.restart` is serialised per id (`IDLocks`) and
+  `Create` checks and claims an id in one critical section, since two respawns
+  could both pass the old check and leave a second CLI running that nothing
+  could close. The web pill says where a move is going while it happens
+  (`app.movingTo`, kept with its tab and a generation, so another tab never
+  shows it and an earlier pick finishing never clears a later one), and a
+  connection swap superseded by a newer one is dropped rather than installed
+  over it (`swapGen`). Measured against the build before this, with a 61MB
+  transcript: two simultaneous switches answered one 200 and one 400 `session
+  <id> not live` every time; after it, both answer 200 and land in turn.
+- **A switch onto a provider whose login is dead is refused before the session
+  is touched** (`providerLoginRefusal`, `providerpreflight.go`), the provider
+  counterpart of the Claude account's `authOK` check. Without it the failure
+  was quiet: on a machine whose Grok refresh token had been revoked, the switch
+  answered 200 in 27ms, the pill named Grok, and the first prompt came back
+  eight seconds later as `API Error: 400 grok auth: ...`, which reads like a
+  model error, with a second switch (another full re-read) the only way back.
+  It asks the native proxies' own token code, the same call a turn makes, and
+  refuses (409, with how to sign in again) only when that code reports the
+  login DEAD: a network blip, or a provider on the sidecar or its own
+  endpoint, lets the switch go ahead, because refusing then sends somebody to
+  sign in to a login that is fine.
 - The thermal guardian (`internal/server/guardian.go`) is a whole-machine safety
   net for unattended work, not a loop feature: a loop or a session a phone walked
   away from can pin the CPU for hours, and with the lid shut that cooks a laptop.
@@ -2393,7 +2433,29 @@ workspace and is not part of the Go build or the release workflow yet.
 - **The composer** is the "C1 Quiet" box (only the text; one Stop/Send button)
   with C4's in-chat pieces: running agents as a card in the conversation and
   queued prompts as dashed bubbles. Editing a queued prompt takes it back out
-  of the queue into the box, so only the edited text is sent.
+  of the queue into the box, so only the edited text is sent. Its bar carries
+  the web composer's controls, designed in Calm (`ui/composer/bar.rs`, menus
+  in `menu.rs`): + and the permission mode on the left, the mode always named
+  by its word (Auto, Edits, Yolo) since it decides whether the next send stops
+  to ask; the account, the model with its effort, and Send on the right. They
+  drive the same calls the web does: `set_permission_mode` on the socket (not
+  set locally, since the server can refuse Yolo on a shared session), `POST
+  /effort`, and `POST /account`. The account button shows only with more than
+  one account or provider, and its menu opens with the web's words ("Switches
+  the account and resumes here...") and asks for every account's quota as it
+  opens, so each row carries a short bar and its percentage, or "Signed out"
+  for a login that cannot take the session, before anybody picks it. While a
+  move runs the button names where it is going ("Grok..."), as the web's pill
+  does, and only the newest pick clears it. The account shown, and whether the
+  session is on a provider, come from the session's own hello
+  (`ChatState.cli`) before the polled list, which runs a cycle late and put
+  the old name back after a switch. Yolo is worn by the box itself (`YOLO_INK`
+  on the border, the caret and the typed text), and its row has the web's
+  longer explanation behind an info mark. Auto-failover's "finding an account
+  with headroom" line sits above the box, as the web's banner does. `--fixture`
+  fills the bar and every menu (`fixture_composer`; `KUNAI_FIXTURE_MODE` and
+  `KUNAI_FIXTURE_MOVING` set the mode and a move under way) so all of it can be
+  screenshot without a server.
 - **A question** (AskUserQuestion, `ui/conversation/question/`) is a white
   card edge to edge with the composer, options as numbered rows (checkboxes
   for multi-select), Other as one more row that opens into a field. The

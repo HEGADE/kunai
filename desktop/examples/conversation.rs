@@ -12,6 +12,9 @@
 //   --question-multi   one that allows several answers
 //   --question-steps   three questions in one ask, the second multi-select
 //   --mode M       the permission mode the composer shows (default auto)
+//   --account A    the account the composer shows (default Shobit, of five)
+//   --failover     auto-failover is looking for an account (the line above)
+//   --moving       an account move to --account is under way
 //   --text "..."   pre-fill the composer ("\n" for a new line)
 //   --scroll N     scroll up N pixels after the first frame
 //   --stream       stream a new reply in through set_conversation
@@ -260,6 +263,11 @@ fn main() {
     let scroll = value("--scroll").and_then(|s| s.parse::<f32>().ok());
     let keys = value("--keys").unwrap_or_default();
     let mode = value("--mode").unwrap_or_else(|| "auto".into());
+    let account = value("--account").unwrap_or_else(|| "Shobit".into());
+    let moving = has("--moving");
+    if has("--failover") {
+        conv.failover = Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()));
+    }
     let stream = has("--stream");
     if stream {
         conv.turns.push(Turn {
@@ -289,9 +297,12 @@ fn main() {
                     }
                     v
                 });
+                let conv_for_box = conv.clone();
                 let composer = cx.new(|cx| {
                     let mut c = Composer::new();
                     c.set_state(running, model_label, effort, cx);
+                    // The meter and the failover line, as the shell feeds them.
+                    c.set_conversation_state(&conv_for_box, cx);
                     c.set_choices(
                         kunai_desktop::ui::composer::Choices {
                             groups: vec![kunai_desktop::ui::composer::ModelGroup {
@@ -311,6 +322,27 @@ fn main() {
                             placeholder: "",
                             provider: false,
                             new_session: false,
+                            accounts: {
+                                use kunai_desktop::ui::brand::Brand;
+                                use kunai_desktop::ui::composer::AccountChoice;
+                                [
+                                    ("Claude", Brand::Claude, Some(41.), None),
+                                    ("work", Brand::Claude, Some(12.), None),
+                                    ("Shobit", Brand::Claude, Some(93.), None),
+                                    ("Grok", Brand::Xai, None, Some("Signed out")),
+                                    ("Codex", Brand::OpenAi, Some(64.), None),
+                                ]
+                                .iter()
+                                .map(|(n, b, used, status)| AccountChoice {
+                                    name: n.to_string(),
+                                    brand: *b,
+                                    used: *used,
+                                    status: status.map(String::from),
+                                })
+                                .collect()
+                            },
+                            account: account.clone(),
+                            moving,
                         },
                         cx,
                     );

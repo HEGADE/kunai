@@ -414,3 +414,55 @@ impl Composer {
             .into_any_element()
     }
 }
+
+impl Composer {
+    /// Auto-failover's line above the box. A failover takes seconds (deciding
+    /// where to go means reading each account's quota), and without a word for
+    /// them the account button sat on the walled account saying nothing, which
+    /// reads as a failover that never fired. Same words as the web's banner.
+    /// Once it stops without moving the session, the line says why until it is
+    /// dismissed or the next one starts.
+    pub(super) fn render_failover(&self, deciding: bool, text: String, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !deciding && self.failover_dismissed.as_deref() == Some(text.as_str()) {
+            return None;
+        }
+        let t = theme::calm();
+        let dismiss = text.clone();
+        Some(
+            div()
+                .w_full()
+                .max_w(px(720.))
+                .mb(px(8.))
+                .px(px(14.))
+                .py(px(8.))
+                .rounded(px(14.))
+                .border_1()
+                .border_color(t.line)
+                .bg(t.box_bg)
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .child(div().size(px(7.)).flex_none().rounded_full().bg(if deciding { t.ask } else { t.text3 }))
+                .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(t.text2).child(text))
+                .when(!deciding, |d| {
+                    d.child(
+                        div()
+                            .id("failover-dismiss")
+                            .size(px(24.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::calm().sunk))
+                            .child(svg().path(icon("x")).size(px(13.)).text_color(t.text3))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.failover_dismissed = Some(dismiss.clone());
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
