@@ -695,16 +695,18 @@ impl Shell {
         );
         let account = self.session_account(&open_id);
         let moving = self.moving_to(&open_id);
+        // Everything in this bar is about the session's own machine.
+        let on = self.machine_of(&open_id);
         let mut choices = Choices {
-            groups: self.model_groups(&account, cx),
-            brand: self.brand_for(&account),
+            groups: self.model_groups(&account, &on, cx),
+            brand: self.brand_on(&on, &account),
             model: family,
             effort: open_effort,
             mode: open_mode,
             placeholder: "",
             new_session: false,
             provider: false,
-            accounts: self.account_choices(),
+            accounts: self.account_choices(&on),
             moving: moving.is_some(),
             account: moving.unwrap_or(account),
         };
@@ -738,7 +740,7 @@ impl Shell {
         // The session's own hello first: the polled list runs a cycle late, and
         // right after a move onto a provider it still names the old account.
         let cli = self.session_account(id);
-        let model = self.stats.provider_models.get(&cli)?.clone();
+        let model = self.stats_on(&self.machine_of(id)).provider_models.get(&cli)?.clone();
         Some((cli, model))
     }
 
@@ -758,60 +760,75 @@ impl Shell {
     /// Into the poller's copy too: every session poll re-adopts that copy as
     /// the frame's stats, and until the next (slower) stats poll it still
     /// named the old model, so the button flipped back to it a second later.
-    fn note_provider_model(&mut self, provider: &str, model: &str) {
-        self.stats.provider_models.insert(provider.to_string(), model.to_string());
-        if let Some(s) = self.lists.get_mut(&self.target).and_then(|l| l.stats.as_mut()) {
+    /// On the machine that saved it, which for a session is the session's.
+    fn note_provider_model(&mut self, machine: &str, provider: &str, model: &str) {
+        if machine == self.target {
+            self.stats.provider_models.insert(provider.to_string(), model.to_string());
+        }
+        if let Some(s) = self.lists.get_mut(machine).and_then(|l| l.stats.as_mut()) {
             s.provider_models.insert(provider.to_string(), model.to_string());
         }
     }
 
     /// The brand of an account or provider, by what the server says it is.
     pub(super) fn brand_for(&self, cli: &str) -> Brand {
+        self.brand_on(&self.target.clone(), cli)
+    }
+
+    /// The brand of an account as `machine` describes it: two machines can
+    /// give one name to different things.
+    pub(super) fn brand_on(&self, machine: &str, cli: &str) -> Brand {
+        let stats = self.stats_on(machine);
         brand::brand_of(
             cli,
-            self.stats.provider_kinds.get(cli).map(String::as_str),
-            self.stats.provider_models.get(cli).map(String::as_str),
+            stats.provider_kinds.get(cli).map(String::as_str),
+            stats.provider_models.get(cli).map(String::as_str),
         )
     }
 
     /// The account a session runs on when it names none: the machine's first.
     fn default_account(&self) -> String {
-        self.stats.clis.first().cloned().unwrap_or_default()
+        self.default_account_on(&self.target.clone())
+    }
+
+    fn default_account_on(&self, machine: &str) -> String {
+        self.stats_on(machine).clis.first().cloned().unwrap_or_default()
     }
 
     /// The first Claude account, as opposed to a provider: where a Claude
     /// model picked from a provider session's menu moves it.
-    fn claude_account(&self) -> String {
-        self.stats.clis.iter().find(|c| !self.stats.provider_models.contains_key(*c)).cloned().unwrap_or_default()
+    fn claude_account(&self, machine: &str) -> String {
+        let stats = self.stats_on(machine);
+        stats.clis.iter().find(|c| !stats.provider_models.contains_key(*c)).cloned().unwrap_or_default()
     }
 
     /// The model menu, one group per provider the machine has configured, the
     /// session's own (`on`) first. Claude lists its families; a provider lists
     /// the models it serves, asked once per provider.
-    fn model_groups(&mut self, on: &str, cx: &mut Context<Self>) -> Vec<ModelGroup> {
-        let on_provider = self.stats.provider_models.contains_key(on);
+    fn model_groups(&mut self, on: &str, machine: &str, cx: &mut Context<Self>) -> Vec<ModelGroup> {
+        let stats = self.stats_on(machine).clone();
+        let on_provider = stats.provider_models.contains_key(on);
         let mut groups = vec![ModelGroup {
             brand: Brand::Claude,
             title: "Claude".into(),
-            account: self.claude_account(),
+            account: self.claude_account(machine),
             models: self.model_choices(),
             current: !on_provider,
         }];
         // In the server's own order (accounts then providers), then any the
         // list leaves out, so the menu does not reshuffle between polls.
-        let mut providers: Vec<String> =
-            self.stats.clis.iter().filter(|c| self.stats.provider_models.contains_key(*c)).cloned().collect();
-        let mut rest: Vec<String> = self.stats.provider_models.keys().filter(|k| !providers.contains(k)).cloned().collect();
+        let mut providers: Vec<String> = stats.clis.iter().filter(|c| stats.provider_models.contains_key(*c)).cloned().collect();
+        let mut rest: Vec<String> = stats.provider_models.keys().filter(|k| !providers.contains(k)).cloned().collect();
         rest.sort();
         providers.extend(rest);
         for p in providers {
-            let current = self.stats.provider_models.get(&p).cloned().unwrap_or_default();
+            let current = stats.provider_models.get(&p).cloned().unwrap_or_default();
             let served = self.provider_served.get(&p).cloned();
             if served.is_none() {
                 self.fetch_provider_models(&p, cx);
             }
             let models = net::provider_model_choices(&current, &served.unwrap_or_default()).into_iter().map(|m| (m.clone(), m)).collect();
-            groups.push(ModelGroup { brand: self.brand_for(&p), title: p.clone(), account: p.clone(), models, current: p == on });
+            groups.push(ModelGroup { brand: self.brand_on(machine, &p), title: p.clone(), account: p.clone(), models, current: p == on });
         }
         groups.sort_by_key(|g| !g.current);
         groups
@@ -834,7 +851,8 @@ impl Shell {
         if account.is_empty() {
             return toast::error(cx, "No Claude account on this machine", None);
         }
-        let to_provider = self.stats.provider_models.contains_key(&account);
+        let machine = self.machine_of(&id);
+        let to_provider = self.stats_on(&machine).provider_models.contains_key(&account);
         toast::info(cx, format!("Moving to {account}\u{2026}"), Some("The session restarts there; the conversation carries on.".into()));
         let send = (account.clone(), model.clone());
         self.call_for(&id.clone(), cx, move |c| c.set_account_model(&id, &send.0, &send.1), move |this, res, cx| match res {
@@ -845,7 +863,7 @@ impl Shell {
                 // The provider now runs the model picked (the server saved it),
                 // so the button reads it before the next stats poll.
                 if to_provider {
-                    this.note_provider_model(&account, &model);
+                    this.note_provider_model(&machine, &account, &model);
                 }
                 this.reattach(cx);
                 let label = if to_provider { model.clone() } else { crate::api::chat::model_label(&model, &this.stats.model_versions) };
@@ -865,10 +883,11 @@ impl Shell {
             return;
         }
         toast::info(cx, format!("Switching to {model}\u{2026}"), Some("The session restarts on the new model; the conversation carries on.".into()));
+        let machine = self.machine_of(&id);
         self.call_for(&id.clone(), cx, { let m = model.clone(); move |c| c.set_provider_model(&id, &m) }, move |this, res, cx| match res {
             Ok(meta) => {
                 if !meta.cli.is_empty() {
-                    this.note_provider_model(&meta.cli, &model);
+                    this.note_provider_model(&machine, &meta.cli, &model);
                 }
                 this.reattach(cx);
                 toast::success(cx, format!("Now on {model}"), None);
@@ -892,7 +911,7 @@ impl Shell {
         let mut effort = crate::ui::composer::effort_label(&self.home.effort);
         let account = if self.home.cli.is_empty() { self.default_account() } else { self.home.cli.clone() };
         let mut choices = Choices {
-            groups: self.model_groups(&account, cx),
+            groups: self.model_groups(&account, &self.target.clone(), cx),
             brand: self.brand_for(&account),
             model: self.home.model.clone(),
             effort: self.home.effort.clone(),
@@ -900,7 +919,7 @@ impl Shell {
             placeholder: "Describe a task\u{2026}",
             new_session: true,
             provider: false,
-            accounts: self.account_choices(),
+            accounts: self.account_choices(&self.target.clone()),
             account: account.clone(),
             moving: false,
         };

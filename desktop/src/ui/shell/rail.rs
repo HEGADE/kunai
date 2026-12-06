@@ -137,7 +137,7 @@ impl Shell {
     /// A click opens the account card, as the open sidebar's footer does.
     fn rail_account(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let account = self.current_account();
-        let mark = crate::ui::brand::mark(self.brand_for(&account), 16.);
+        let mark = crate::ui::brand::mark(self.brand_on(&self.menu_machine(), &account), 16.);
         let session = self.session_quota(&account);
         let note: Option<SharedString> = session.map(|p| format!("{}% of 5h", p.round() as i64).into());
         let title: SharedString = account.into();
