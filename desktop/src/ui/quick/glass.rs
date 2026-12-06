@@ -33,16 +33,6 @@ pub(super) fn soft() -> Rgba {
     rgb(0x5e594f)
 }
 
-/// A running session's clock.
-pub(super) fn run() -> Rgba {
-    rgb(0x3b6fe0)
-}
-
-/// A session waiting for you.
-pub(super) fn ask() -> Rgba {
-    rgb(0xc95a33)
-}
-
 /// The card itself: see the top of this file for the two strengths.
 pub(super) fn card(glass: bool) -> Rgba {
     if glass { rgba(0xfbf9f6b8) } else { rgba(0xfbf9f6f0) }

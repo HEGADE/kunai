@@ -66,28 +66,13 @@ impl QuickPanel {
         }
     }
 
-    /// What the keys will do, named for the selected row or the opened
-    /// session. The first is what Enter does.
+    /// What the keys will do to the selected row. The first is what Enter
+    /// does. An opened session names its own actions under its reply field.
     fn footer_actions(&self) -> Vec<(String, String)> {
-        let p = primary();
         let enter = "\u{21b5}".to_string();
-        let in_app = format!("{p}\u{21b5}");
+        let in_app = format!("{}\u{21b5}", primary());
         match &self.mode {
-            Mode::Detail(_) => {
-                let f = self.focus.as_ref();
-                let mut v = Vec::new();
-                if f.is_some_and(|f| f.ask.is_some()) {
-                    v.push(("Allow".into(), format!("{p}Y")));
-                    v.push(("Deny".into(), format!("{p}N")));
-                } else {
-                    v.push(("Send".into(), enter));
-                    if f.is_some_and(|f| f.state == Some(SessionState::Running)) {
-                        v.push(("Stop".into(), format!("{p}.")));
-                    }
-                }
-                v.push(("Open in kunai".into(), in_app));
-                v
-            }
+            Mode::Detail(_) => Vec::new(),
             Mode::List => match self.items().get(self.sel) {
                 Some(Item::Session(_)) => vec![("Open".into(), enter), ("Open in kunai".into(), in_app)],
                 Some(Item::Recent(_)) => vec![("Resume in kunai".into(), enter)],
@@ -97,8 +82,12 @@ impl QuickPanel {
         }
     }
 
-    /// The footer: a hairline over a lighter band, the keys at the far end.
-    fn render_footer(&self) -> AnyElement {
+    /// The list's footer: a hairline over a lighter band, the keys at the far
+    /// end. An opened session has none.
+    fn render_footer(&self) -> Option<AnyElement> {
+        if self.mode != Mode::List {
+            return None;
+        }
         let actions = self.footer_actions().into_iter().enumerate().map(|(i, (label, keys))| {
             div()
                 .flex()
@@ -128,6 +117,7 @@ impl QuickPanel {
             .text_color(glass::soft())
             .children(actions)
             .into_any_element()
+            .into()
     }
 }
 
@@ -164,7 +154,7 @@ impl Render for QuickPanel {
             .flex()
             .flex_col()
             .child(content)
-            .child(self.render_footer())
+            .children(self.render_footer())
             .with_animation(ElementId::NamedInteger("quick-in".into(), self.shown), motion::arrive(motion::SETTLE), |d, p| {
                 d.opacity(p).relative().top(px(-motion::travel::DROP * (1. - p)))
             });
