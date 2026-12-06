@@ -26,7 +26,7 @@ pub(super) const SELECTED: u32 = 0xfdfcfa;
 /// The open sidebar's width.
 pub(super) const SIDEBAR_W: f32 = 268.;
 /// The account card at the foot of the sidebar, and its hover.
-const CARD: u32 = 0xfaf8f5;
+pub(super) const CARD: u32 = 0xfaf8f5;
 const CARD_HOVER: u32 = 0xfdfcfa;
 
 impl Shell {
@@ -163,6 +163,7 @@ impl Shell {
             .child(header)
             .child(nav)
             .child(list)
+            .children(self.update_pill(cx))
             .child(self.account(cx))
             .into_any_element()
     }

@@ -54,6 +54,12 @@ pub fn start(cx: &mut App) {
         Ok(t) => super::install::cleanup(&t.plan),
         Err(why) => eprintln!("kunai: this copy does not update itself: {why}"),
     }
+    // KUNAI_DESKTOP_UPDATE_PREVIEW=<build> shows the "Update ready" state
+    // without a release, for screenshots; nothing is checked or installed.
+    if let Some(b) = std::env::var("KUNAI_DESKTOP_UPDATE_PREVIEW").ok().filter(|b| !b.is_empty()) {
+        cx.set_global(Updater { phase: Phase::Ready(b), target, last_checked: Some(SystemTime::now()), error: None, last_ask: Some(Instant::now()) });
+        return;
+    }
     cx.set_global(Updater { phase: Phase::Idle, target, last_checked: None, error: None, last_ask: None });
     cx.spawn(async move |cx: &mut AsyncApp| {
         cx.background_executor().timer(FIRST).await;

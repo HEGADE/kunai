@@ -227,7 +227,7 @@ pub fn run() {
         }
         // The app's own updates (src/update/): not over the fixture, which
         // is a picture of the app rather than the app.
-        if !opts_fixture {
+        if !opts_fixture || std::env::var_os("KUNAI_DESKTOP_UPDATE_PREVIEW").is_some() {
             crate::update::start(cx);
         }
         if let Some(script) = DRIVE.get() {
