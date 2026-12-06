@@ -12,12 +12,16 @@
 //   kunai -addr 127.0.0.1:8898 -data /tmp/kunai-acct-data
 //   KUNAI_ACCOUNTS=Claude,work,Shobit node web/tests/accountswitch.spec.mjs
 //
-// It spends one short model turn on the first account.
+// It spends one short model turn on the first account. With
+// KUNAI_DEAD_PROVIDER=Grok (a provider whose login is known to be dead here) it
+// also checks that a move there is refused and the session stays put.
 
 import { chromium } from 'playwright'
 
 const ORIGIN = process.env.KUNAI_ORIGIN || 'http://127.0.0.1:8898'
 const [FIRST, SECOND, THIRD] = (process.env.KUNAI_ACCOUNTS || 'Claude,work,Shobit').split(',')
+// Optional: a provider whose login is known to be dead on this machine.
+const DEAD = process.env.KUNAI_DEAD_PROVIDER || ''
 
 const created = await (
   await fetch(`${ORIGIN}/api/sessions`, {
@@ -70,6 +74,24 @@ try {
     throw new Error(`a switch failed: ${await page.locator('.actionbar .etext').innerText()}`)
   }
   console.log(`ok: two quick picks landed on ${THIRD}, and the pill said so while it moved`)
+
+  // A provider whose login is dead must refuse the move and say so, leaving the
+  // session where it was. It used to answer 200, move the session onto a
+  // provider that could not answer, and leave the first prompt to come back as
+  // an API error.
+  if (DEAD) {
+    await pick(DEAD)
+    const err = page.locator('.actionbar .etext')
+    await err.waitFor({ timeout: 30000 })
+    const said = await err.innerText()
+    if (!/sign in again/i.test(said)) throw new Error(`the refusal read "${said}", want how to sign in again`)
+    await page.waitForTimeout(300)
+    const now = (await pill.innerText()).trim()
+    if (now !== THIRD || (await serverCli()) !== THIRD) {
+      throw new Error(`after a refused move the pill reads "${now}" and the server "${await serverCli()}", want ${THIRD}`)
+    }
+    console.log(`ok: a move to ${DEAD} was refused with "${said}", and the session stayed on ${THIRD}`)
+  }
 } finally {
   await browser.close()
   await fetch(`${ORIGIN}/api/sessions/${id}`, { method: 'DELETE' })

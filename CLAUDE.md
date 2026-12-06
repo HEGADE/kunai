@@ -1879,6 +1879,18 @@ Behavioral invariants that were bugs before (do not regress):
   over it (`swapGen`). Measured against the build before this, with a 61MB
   transcript: two simultaneous switches answered one 200 and one 400 `session
   <id> not live` every time; after it, both answer 200 and land in turn.
+- **A switch onto a provider whose login is dead is refused before the session
+  is touched** (`providerLoginRefusal`, `providerpreflight.go`), the provider
+  counterpart of the Claude account's `authOK` check. Without it the failure
+  was quiet: on a machine whose Grok refresh token had been revoked, the switch
+  answered 200 in 27ms, the pill named Grok, and the first prompt came back
+  eight seconds later as `API Error: 400 grok auth: ...`, which reads like a
+  model error, with a second switch (another full re-read) the only way back.
+  It asks the native proxies' own token code, the same call a turn makes, and
+  refuses (409, with how to sign in again) only when that code reports the
+  login DEAD: a network blip, or a provider on the sidecar or its own
+  endpoint, lets the switch go ahead, because refusing then sends somebody to
+  sign in to a login that is fine.
 - The thermal guardian (`internal/server/guardian.go`) is a whole-machine safety
   net for unattended work, not a loop feature: a loop or a session a phone walked
   away from can pin the CPU for hours, and with the lid shut that cooks a laptop.

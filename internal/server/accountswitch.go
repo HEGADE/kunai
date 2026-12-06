@@ -75,7 +75,7 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolved strictly: the name IS the request here, so an unknown one has to
 	// say so. resolveCLI would hand back the default account, which then compares
-	// equal to a session already on the default and answers "already on it" —
+	// equal to a session already on the default and answers "already on it":
 	// success, with nothing done. See lookupCLI.
 	target, known := s.lookupCLI(req.Name)
 	if !known {
@@ -101,6 +101,12 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 	// is the whole auth -- so the sign-in preflight does not apply to it.
 	if !isProxyProfile(target) && !authOK(target.Bin, target.configDir()) {
 		writeErr(w, http.StatusConflict, "The "+target.Name+" account is signed out. Choose Sign in again next to it in Settings → Accounts, then retry.")
+		return
+	}
+	// A provider's login is checked the same way, through the native proxy's own
+	// token code; see providerpreflight.go.
+	if why := s.providerLoginRefusal(r.Context(), target.Name); why != "" {
+		writeErr(w, http.StatusConflict, why)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
