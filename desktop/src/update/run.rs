@@ -123,7 +123,6 @@ fn install_in(t: &Target, l: &Latest, dir: &Path) -> Result<()> {
     let name = install::payload_name(t.os);
     let payload = install::find_payload(&unpacked, name).ok_or_else(|| anyhow!("the download does not hold {name}"))?;
     install::stage(&payload, &t.plan)?;
-    #[cfg(target_os = "macos")]
     if let Plan::Bundle { app, staged, .. } = &t.plan
         && let Err(e) = verify::check_mac_app(staged, app)
     {

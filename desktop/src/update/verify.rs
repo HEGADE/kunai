@@ -64,8 +64,10 @@ pub fn team_id(report: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+// The two below only mean anything on a Mac, but are compiled everywhere so
+// a change to them cannot break the Mac build unseen.
+
 /// The Team ID an app or program is signed by, asked of the system.
-#[cfg(target_os = "macos")]
 pub fn signed_team(p: &Path) -> Option<String> {
     let out = std::process::Command::new("/usr/bin/codesign").args(["-dv", "--verbose=2"]).arg(p).output().ok()?;
     team_id(&String::from_utf8_lossy(&out.stderr))
@@ -74,7 +76,6 @@ pub fn signed_team(p: &Path) -> Option<String> {
 /// A downloaded app may replace the running one only if its signature holds
 /// all the way down and was made by the same team. The running app's team is
 /// read from the running app, so nothing here names one.
-#[cfg(target_os = "macos")]
 pub fn check_mac_app(new_app: &Path, running_app: &Path) -> Result<()> {
     let Some(ours) = signed_team(running_app) else {
         return Err(refused("this copy of kunai is not signed by a developer, so it cannot check an update; install the next one by hand"));
