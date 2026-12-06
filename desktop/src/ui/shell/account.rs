@@ -378,8 +378,11 @@ impl Shell {
             self.quotas.insert(cli.into(), Usage { session: window(used), cli: cli.into(), ..Default::default() });
         }
         self.quotas.insert("Grok".into(), Usage { status: "Signed out".into(), cli: "Grok".into(), ..Default::default() });
-        let account = "work".to_string();
-        let choices = Choices {
+        // KUNAI_FIXTURE_ACCOUNT puts the bar on another account ("Codex"),
+        // so a provider's own model menu can be screenshot too.
+        let account = std::env::var("KUNAI_FIXTURE_ACCOUNT").unwrap_or_else(|_| "work".into());
+        let label = self.stats.provider_models.get(&account).cloned();
+        let mut choices = Choices {
             groups: self.model_groups(&account, &self.target.clone(), cx),
             brand: self.brand_for(&account),
             model: "opus".into(),
@@ -392,6 +395,15 @@ impl Shell {
             account,
             moving: std::env::var_os("KUNAI_FIXTURE_MOVING").is_some(),
         };
-        self.composer.update(cx, |c, cx| c.set_choices(choices, cx));
+        if let Some(runs) = label.clone() {
+            choices.model = runs;
+            choices.provider = true;
+        }
+        self.composer.update(cx, |c, cx| {
+            if let Some(label) = label {
+                c.set_state(true, label, None, cx);
+            }
+            c.set_choices(choices, cx)
+        });
     }
 }

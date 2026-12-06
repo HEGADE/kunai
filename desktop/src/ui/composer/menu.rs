@@ -69,8 +69,8 @@ impl Composer {
                     cx.notify();
                 }))
         };
-        // Scrolls rather than running off the window once a machine has
-        // several providers' models in it.
+        // Scrolls rather than running off the window once a provider serves a
+        // long list of models.
         let mut list = div()
             .id("composer-menu")
             .max_h(px(560.))
@@ -91,8 +91,9 @@ impl Composer {
             }));
         match which {
             Menu::Model => {
-                // One provider: the menu reads as it always has. Several: a
-                // group each, headed by its mark, the session's own first.
+                // The shell sends only the session's own account, so this is
+                // one group and reads as a plain list. Several would each be
+                // headed by their mark.
                 let single = self.choices.groups.len() <= 1;
                 for (gi, g) in self.choices.groups.iter().enumerate() {
                     if gi > 0 {
@@ -110,10 +111,7 @@ impl Composer {
                                 .pt(px(8.))
                                 .pb(px(4.))
                                 .child(brand::mark(g.brand, 14.))
-                                .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(g.title.clone()))
-                                .when(!g.current && !self.choices.new_session, |d| {
-                                    d.child(div().text_size(px(11.5)).text_color(t.text3).child("switches the session"))
-                                }),
+                                .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(g.title.clone())),
                         );
                     }
                     for (id, label) in &g.models {
