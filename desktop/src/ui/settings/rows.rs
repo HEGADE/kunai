@@ -1,15 +1,27 @@
 // The pieces every tab of the Settings panel is built from, in the panel's
 // neutral look (look.rs). A tab is a stack of SECTIONS: a small label, then a
-// white rounded GROUP of 40px ROWS. A row is an optional icon column, a label
-// that never wraps, and the fixed right-hand COLUMN where its value, status,
-// drop-down, link or switch sits, so every right-hand thing in the panel
-// lines up on the same two edges.
+// white rounded GROUP of 44px ROWS. A row is an optional icon column, a label
+// that never wraps, and its right-hand CLUSTER (`col`).
+//
+// The cluster is the one layout rule every row follows: what the row shows
+// (a value or a status) and AT MOST ONE action beside it, right-aligned as one
+// unit that ends on the row inset, the action always last and ACTION_GAP from
+// the value. A fixed-width column was tried first and failed both ways at the
+// panel's 400pt: too narrow for a value plus its action (the action was
+// pushed past the edge or the value cut to make room), too wide for a lone
+// status (a machine's name was cut while the column beside it sat half
+// empty). The cluster takes what it needs and the label keeps the rest; when
+// both are long they give way together, the label never below LABEL_MIN, and
+// the value ellipsizes, never the action. A row with more to offer than one
+// action puts the rest behind `more` (a menu), and a longer action is a
+// `secondary` button with its explanation in the note under the group.
 //
 // A FLOW (adding an account, setting a PIN, a new schedule) happens inside its
 // group as extra rows at the same scale: `flow_row` is the light row an input
 // or a wait sits in.
 
 use super::look::{self, look};
+pub use super::rowactions::{danger_link, idle_link, keycap, link, more, secondary};
 use crate::assets::icon;
 use crate::theme;
 use crate::ui::motion;
@@ -101,20 +113,36 @@ pub fn icon_cell(el: impl IntoElement) -> Div {
     div().w(px(look::ICON_W)).flex_none().flex().items_center().child(el)
 }
 
-/// A row's label: takes the room, never wraps.
+/// A row's label: its natural width and whatever room the cluster leaves,
+/// never wrapping, never below LABEL_MIN.
 pub fn label(text: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.into())
+    div()
+        .flex_auto()
+        .min_w(px(look::LABEL_MIN))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text.into())
 }
 
-/// The fixed right-hand column.
+/// A row's right-hand cluster: its value, then at most one action, ending on
+/// the row inset. An action wrapped in `ml_auto` (the older spelling) lands
+/// in the same place.
 pub fn col() -> Div {
-    div().w(px(look::COL_W)).flex_none().pl(px(look::COL_TEXT)).flex().items_center().gap(px(8.)).overflow_hidden()
+    div()
+        .ml_auto()
+        .min_w_0()
+        .pl(px(look::LABEL_GAP))
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(look::ACTION_GAP))
+        .overflow_hidden()
 }
 
-/// The column of a row whose only control is a switch: no fixed width, so
-/// the label keeps the room, and the switch ends on the same right edge.
+/// The cluster of a row whose only control is a switch.
 pub fn switch_col(s: impl IntoElement) -> Div {
-    div().flex_none().pl(px(look::INSET)).flex().items_center().child(s)
+    col().flex_none().child(s)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,12 +164,17 @@ pub fn dot(kind: Dot) -> Div {
     div().flex_none().size(px(look::DOT)).rounded_full().bg(c)
 }
 
-/// A status in the column: a dot, 8px, a short word.
-pub fn status(kind: Dot, word: impl Into<SharedString>) -> [AnyElement; 2] {
-    [dot(kind).into_any_element(), value(word).into_any_element()]
+/// A status in the cluster: a dot, 6px, a short word, as one value.
+pub fn status(kind: Dot, word: impl Into<SharedString>) -> Div {
+    div().min_w_0().flex().items_center().gap(px(6.)).child(dot(kind)).child(value(word))
 }
 
-/// Secondary text: a value in the column.
+/// A value that is busy: a spinner and what it is doing.
+pub fn busy(id: impl Into<ElementId>, word: impl Into<SharedString>) -> Div {
+    div().min_w_0().flex().items_center().gap(px(6.)).child(spinner(id)).child(value(word))
+}
+
+/// Secondary text: a value in the cluster.
 pub fn value(text: impl Into<SharedString>) -> Div {
     let l = look();
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(l.text2).child(text.into())
@@ -152,35 +185,11 @@ pub fn quiet(text: impl Into<SharedString>) -> Div {
     value(text).text_color(look().text3)
 }
 
+/// A value set in mono (a version, a key, an address). Cut in the MIDDLE when
+/// it does not fit, since its start and its end both carry meaning: a version
+/// keeps its number and its build, a key its last four.
 pub fn mono(text: impl Into<SharedString>) -> Div {
-    value(text).font_family(theme::MONO).text_size(px(11.5))
-}
-
-/// A blue text link. In a column it is pushed to the right end with `ml_auto`.
-pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
-    let l = look();
-    div()
-        .id(id.into())
-        .flex_none()
-        .whitespace_nowrap()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(l.accent)
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.75))
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .child(text.into())
-}
-
-/// A link that removes something: red.
-pub fn danger_link(id: impl Into<ElementId>, text: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
-    link(id, text, on_click).text_color(look().danger)
-}
-
-/// A link that is not available right now: grey, no click.
-pub fn idle_link(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let l = look();
-    div().id(id.into()).flex_none().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(l.text3).child(text.into())
+    value(text).font_family(theme::MONO).text_size(px(11.5)).text_ellipsis_middle()
 }
 
 /// The switch: blue when on. The knob glides on a spring.
@@ -212,9 +221,8 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool, on_click: impl 
     s.into_any_element()
 }
 
-/// A drop-down in the column: its box starts COL_TEXT left of the column's
-/// text edge so its text lands on that edge, and it ends on the column's
-/// right edge, so every drop-down in the panel is the same width.
+/// A drop-down in the cluster: COL_W wide, so every drop-down in the panel
+/// is the same size and ends on the row inset.
 pub fn dropdown(id: impl Into<ElementId>, value: impl Into<SharedString>, open: bool, enabled: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let l = look();
     let mut d = div()
@@ -337,7 +345,8 @@ pub fn menu(
     deferred(if right { place.right_0() } else { place.left_0() }.child(list)).priority(2)
 }
 
-/// The one footnote line under a group, with an optional link at its right.
+/// The footnote under a group: text, and at most one short action at its
+/// right. Anything more belongs in the section's header, beside "+ Add".
 pub fn note(text: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
     let l = look();
     div()

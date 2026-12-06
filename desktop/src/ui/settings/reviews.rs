@@ -140,17 +140,17 @@ impl SettingsView {
         let check = app.check.clone().unwrap_or_default();
         let installed = !check.orgs.is_empty();
         let status = if self.gh.checking {
-            vec![rows::quiet("Checking\u{2026}").into_any_element()]
+            rows::quiet("Checking\u{2026}").into_any_element()
         } else if !app.configured {
-            rows::status(Dot::Off, "No App yet").into()
+            rows::status(Dot::Off, "No App yet").into_any_element()
         } else if !app.error.is_empty() {
-            rows::status(Dot::Bad, "Not working").into()
+            rows::status(Dot::Bad, "Not working").into_any_element()
         } else if installed {
-            rows::status(Dot::On, "Working").into()
+            rows::status(Dot::On, "Working").into_any_element()
         } else {
-            rows::status(Dot::Warn, "Not installed").into()
+            rows::status(Dot::Warn, "Not installed").into_any_element()
         };
-        let mut status_col = rows::col().children(status);
+        let mut status_col = rows::col().child(status);
         if app.configured {
             status_col = status_col.child(div().ml_auto().child(if busy {
                 rows::idle_link("app-remove", "Remove").into_any_element()

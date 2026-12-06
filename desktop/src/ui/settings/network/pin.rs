@@ -156,7 +156,7 @@ impl SettingsView {
         } else {
             rows::status(Dot::Warn, "No address")
         };
-        group = group.child(rows::row(true).child(rows::label("Devices on this Wi-Fi")).child(rows::col().children(access)));
+        group = group.child(rows::row(true).child(rows::label("Devices on this Wi-Fi")).child(rows::col().child(access)));
         let editing = n.editing;
         let mut pin_col = rows::col().child(if p.set { rows::value("Set") } else { rows::quiet("Not set") });
         if !editing {

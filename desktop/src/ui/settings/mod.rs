@@ -41,6 +41,7 @@ mod network;
 mod panel;
 mod providers;
 mod reviews;
+mod rowactions;
 mod rows;
 mod schedules;
 mod unattended;

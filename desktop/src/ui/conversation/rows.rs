@@ -13,6 +13,9 @@ pub(super) enum RowKind {
     Divider(usize),
     User(usize),
     Block { turn: usize, block: usize, first: bool },
+    /// A turn's changed files, blocks `from..to` (all diffs, adjacent), as one
+    /// list rather than a card each (changes.rs).
+    Changes { turn: usize, from: usize, to: usize, first: bool },
     Footer(usize),
     /// The model's reasoning while it streams.
     Thinking,
@@ -43,6 +46,7 @@ pub(super) fn row_identity(c: &Conversation, kind: RowKind) -> Option<u64> {
         RowKind::Divider(i) => hash_of(|h| (1u8, turn_key(i)).hash(h)),
         RowKind::User(i) => hash_of(|h| (2u8, turn_key(i)).hash(h)),
         RowKind::Block { turn, block, .. } => hash_of(|h| (3u8, turn_key(turn), block).hash(h)),
+        RowKind::Changes { turn, from, .. } => hash_of(|h| (10u8, turn_key(turn), from).hash(h)),
         RowKind::Footer(i) => hash_of(|h| (4u8, turn_key(i)).hash(h)),
         RowKind::Thinking => hash_of(|h| 5u8.hash(h)),
         RowKind::Live { .. } => hash_of(|h| 6u8.hash(h)),
@@ -101,6 +105,8 @@ pub(super) fn kind_tag(k: &RowKind) -> u8 {
         RowKind::Queued(_) => 11,
         RowKind::Permission => 12,
         RowKind::End => 13,
+        RowKind::Changes { first: true, .. } => 14,
+        RowKind::Changes { first: false, .. } => 15,
     }
 }
 
@@ -129,11 +135,28 @@ pub(super) fn build_rows(c: &Conversation) -> Vec<Row> {
         if let Some(u) = &turn.user {
             rows.push(row(RowKind::User(ti), &|h| (&u.text, &u.attachments).hash(h)));
         }
-        for (bi, b) in turn.blocks.iter().enumerate() {
+        let mut bi = 0;
+        while bi < turn.blocks.len() {
+            // The files a turn changed come as a run of diffs: one row for
+            // the run, so they read as one list.
+            let to = bi + turn.blocks[bi..].iter().take_while(|b| matches!(b, Block::Diff(_))).count();
+            if to > bi {
+                let run = &turn.blocks[bi..to];
+                rows.push(row(RowKind::Changes { turn: ti, from: bi, to, first: bi == 0 }, &|h| {
+                    turn.key.hash(h);
+                    for b in run {
+                        block_sig(b, h);
+                    }
+                }));
+                bi = to;
+                continue;
+            }
+            let b = &turn.blocks[bi];
             rows.push(row(RowKind::Block { turn: ti, block: bi, first: bi == 0 }, &|h| {
                 turn.key.hash(h);
                 block_sig(b, h)
             }));
+            bi += 1;
         }
         if let Some(f) = &turn.footer {
             rows.push(row(RowKind::Footer(ti), &|h| (turn.key, f, turn.seq).hash(h)));

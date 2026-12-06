@@ -322,10 +322,10 @@ impl Composer {
         })
     }
 
-    /// The line above the box: how to stop while listening, or what went
-    /// wrong and the way to fix it.
-    /// While the mic is held: how to stop, inside the box's own bar, so it
-    /// never sits over the conversation above.
+    /// While the mic is held: how to stop, on the left of the voice bar
+    /// (bar.rs), so it never sits over the conversation above. It lines up
+    /// with the text above it, and on a narrow window it is clipped rather
+    /// than pushing the waveform and the mic out of the box.
     pub(super) fn render_voice_hint(&self) -> Option<AnyElement> {
         if !self.voice.held {
             return None;
@@ -345,6 +345,10 @@ impl Composer {
         let what = if self.voice.by == By::Key { "Release the keys to stop" } else { "Release to stop" };
         Some(
             div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .pl(px(10.))
                 .flex()
                 .items_center()
                 .gap(px(4.))

@@ -156,7 +156,7 @@ impl SettingsView {
             rows::row(true)
                 .child(rows::icon_cell(ico("chat-circle-text", 15., l.text2)))
                 .child(rows::label("Bot"))
-                .child(rows::col().children(status).child(div().ml_auto().child(action))),
+                .child(rows::col().child(status).child(div().ml_auto().child(action))),
         );
         if open {
             let can = !mine && !self.text(&self.inputs.channel_token, cx).trim().is_empty();
@@ -230,7 +230,7 @@ impl SettingsView {
                     .child(avatar(""))
                     .child(div().flex_none().mr(px(8.)).font_family(crate::theme::MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(r.code.clone()))
                     .child(rows::label(who(&r.name, &r.username, "")).text_color(l.text2))
-                    .child(rows::col().children(rows::status(Dot::Warn, "Waiting")).child(div().ml_auto().child(approve)))
+                    .child(rows::col().child(rows::status(Dot::Warn, "Waiting")).child(div().ml_auto().child(approve)))
                     .children(menu)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx))),
             );
@@ -251,7 +251,7 @@ impl SettingsView {
                 rows::row(first)
                     .child(avatar(&name))
                     .child(rows::label(name.clone()))
-                    .child(rows::col().children(rows::status(Dot::On, "Approved")).child(div().ml_auto().child(remove))),
+                    .child(rows::col().child(rows::status(Dot::On, "Approved")).child(div().ml_auto().child(remove))),
             );
             first = false;
         }
