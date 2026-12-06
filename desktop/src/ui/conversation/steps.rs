@@ -1,5 +1,5 @@
 // A reply's blocks: prose, groups of tool steps with each step's detail and
-// output, and file diffs (drawn by diffcard.rs).
+// output, and file diffs (drawn by changes.rs and diffcard.rs).
 
 use super::*;
 
@@ -23,7 +23,9 @@ impl ConversationView {
             }
             Block::Thinking(s) => thinking(s, &self.sel, ix, t),
             Block::Steps { summary, steps } => self.render_steps(ix, tkey, block, summary, steps, t, window, cx),
-            Block::Diff(d) => self.render_diff(ix, tkey, d, t, window, cx),
+            // A run of diffs is its own row (RowKind::Changes); one reaching
+            // here is drawn the same way, as a list of one.
+            Block::Diff(_) => self.render_changes(ix, turn, block..block + 1, t, window, cx),
         }
     }
 
