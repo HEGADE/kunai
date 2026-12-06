@@ -25,7 +25,7 @@ pub struct State {
     /// The newest version on this machine's channel, once asked.
     latest: Option<String>,
     version_asked: bool,
-    version_error: Option<String>,
+    pub(super) version_error: Option<String>,
     /// Per machine id: download progress (negative while unknown, 1 once
     /// restarting) for an update in flight.
     updating: HashMap<String, f32>,
@@ -234,7 +234,7 @@ impl SettingsView {
     }
 
     /// Asks again which version is newest, and says what that means here.
-    fn check_version(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn check_version(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.machines.iter().find(|m| m.info.is_self).and_then(|m| m.stats.clone()) else { return };
         self.mach.version_asked = true;
         let channel = s.channel.clone();
@@ -254,7 +254,7 @@ impl SettingsView {
     }
 
     /// The Update link for a machine that is behind, or its progress.
-    fn update_link(&self, i: usize, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn update_link(&self, i: usize, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.machines.iter().find(|m| m.info.id == id)?;
         let busy = self.mach.updating.contains_key(id);
         if !busy && !self.outdated(m.stats.as_ref()) {
@@ -368,26 +368,6 @@ impl SettingsView {
         }));
         let actions = div().flex().items_center().gap(px(16.)).child(find.text_size(px(look::LABEL))).child(add);
         rows::section("Machines", Some(actions.into_any_element()), div().flex().flex_col().child(group).child(note)).into_any_element()
-    }
-
-    /// About: the kunai this app was started against, and checking for a
-    /// newer one.
-    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let me = self.machines.iter().position(|m| m.info.is_self);
-        let stats = me.and_then(|i| self.machines[i].stats.clone());
-        let version = stats.as_ref().map(|s| if s.channel.is_empty() { s.kunai_version.clone() } else { format!("{} {}", s.channel, s.kunai_version) }).unwrap_or_else(|| "\u{2014}".into());
-        let id = me.map(|i| self.machines[i].info.id.clone()).unwrap_or_default();
-        let link = match me.and_then(|i| self.update_link(i, &id, cx)) {
-            Some(update) => update,
-            None if stats.is_some() => rows::link("check-version", "Check", cx.listener(|this, _, _, cx| this.check_version(cx))).into_any_element(),
-            None => rows::idle_link("check-version", "Check").into_any_element(),
-        };
-        let group = rows::group().child(rows::row(true).child(rows::label("Version")).child(rows::col().child(rows::mono(version)).child(link)));
-        let mut body = div().flex().flex_col().child(group);
-        if let Some(e) = &self.mach.version_error {
-            body = body.child(rows::bad_note(e.clone()));
-        }
-        rows::section("About", None, body).into_any_element()
     }
 }
 

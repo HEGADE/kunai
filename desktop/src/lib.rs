@@ -20,5 +20,6 @@ pub mod perf;
 pub mod remote;
 pub mod theme;
 pub mod ui;
+pub mod update;
 pub mod userdirs;
 pub mod voice;

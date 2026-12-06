@@ -22,6 +22,7 @@ mod net;
 mod overlay;
 mod share;
 mod sidebar;
+mod updatepill;
 pub mod toast;
 mod topbar;
 mod worktree;
@@ -256,6 +257,15 @@ impl Shell {
             // The server setup sheet (taking over an earlier install) floats
             // over every screen the same way.
             cx.observe_global::<crate::ui::serversetup::Sheet>(|_, cx| cx.notify()),
+            // The app's own update: the sidebar offers the restart.
+            cx.observe_global::<crate::update::Updater>(|_, cx| cx.notify()),
+            // Coming back to the window is when a release is most worth
+            // knowing about; the updater keeps it to once a minute.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    crate::update::on_activate(cx);
+                }
+            }),
         ];
         input::bind_keys(cx);
         let focus = cx.focus_handle();

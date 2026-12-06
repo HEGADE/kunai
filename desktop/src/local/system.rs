@@ -53,7 +53,7 @@ pub fn answers_as_app(url: &str, secs: u32) -> bool {
     }
 }
 
-fn launchctl(args: &[&str]) -> Result<(), String> {
+pub fn launchctl(args: &[&str]) -> Result<(), String> {
     let out = Command::new(LAUNCHCTL).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         return Ok(());

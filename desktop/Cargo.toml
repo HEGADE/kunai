@@ -36,6 +36,9 @@ unicode-segmentation = "1.10"
 # Calendar days in the local time zone, for the Usage screen (already in the
 # tree through GPUI).
 jiff = "0.2"
+# The self-updater checks a download against the release's sha256 (already
+# in the tree through GPUI).
+sha2 = "0.10"
 global-hotkey = "0.11"
 # "Add a machine": installing kunai on another machine over SSH. A pure-Rust
 # client, so a password works and nothing depends on the system's ssh or on a

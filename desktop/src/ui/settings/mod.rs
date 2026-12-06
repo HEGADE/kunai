@@ -31,6 +31,7 @@
 // The one-line text field is the app's own (ui/shell/input).
 
 mod accounts;
+mod about;
 mod app;
 mod channels;
 pub mod clock;

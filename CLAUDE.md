@@ -2760,6 +2760,13 @@ workspace and is not part of the Go build or the release workflow yet.
   is never decoration, never loops, and asks for frames only while it moves
   (an idle window still redraws about once in 30 seconds). It honours the
   system's reduced-motion setting and `KUNAI_REDUCE_MOTION=1`.
+- **The app updates itself** (`desktop/src/update/`, `desktop/README.md`
+  "Updates"): a stamped release build checks its channel at start, on focus
+  (at most once a minute) and every 15 minutes, never through GitHub's API
+  (the `/releases/latest` redirect and `kunai-desktop-checksums.txt`, which
+  names each asset's sha256 and build), verifies, and swaps itself in by
+  rename. `desktop/scripts/desktop-version.sh` is the one rule for the stamp;
+  `mac-publish.sh` and CI's mac job share every publish step.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app.
 
