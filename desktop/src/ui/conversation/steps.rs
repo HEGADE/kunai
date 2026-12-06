@@ -168,7 +168,7 @@ impl ConversationView {
         let lines: Vec<&str> = if out.text.is_empty() { Vec::new() } else { out.text.split('\n').collect() };
         let full = self.full_output.contains(&k);
         let clamped = !full && lines.len() > tools::OUTPUT_LINES;
-        let shown = if clamped { lines[..tools::OUTPUT_LINES].join("\n") } else { out.text.clone() };
+        let shown = if clamped { lines[..tools::OUTPUT_LINES].join("\n") } else { out.text.to_string() };
         let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(tools::output_bar(out, lines.len(), t));
         if let Some(path) = &out.image {
             col = col.child(self.picture(path, path, true, window, cx));

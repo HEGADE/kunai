@@ -104,6 +104,7 @@ pub const TRAFFIC_Y: f32 = 20.;
 
 pub fn run() {
     let opts = parse_args();
+    crate::perf::start();
     let opts_fixture = opts.fixture;
     let server_is_default = opts.server == DEFAULT_SERVER;
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {

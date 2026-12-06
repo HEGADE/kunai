@@ -215,9 +215,15 @@ pub struct Shell {
     home: HomeState,
     overlay: Option<Overlay>,
     poll_task: Option<Task<()>>,
+    /// Seconds the clock task has counted (see `tick`).
+    ticks: u64,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
+
+/// With no clock on screen the frame is repainted this often (seconds), for
+/// what changes by the minute.
+const SLOW_BEAT: u64 = 30;
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -309,6 +315,7 @@ impl Shell {
             },
             overlay: None,
             poll_task: None,
+            ticks: 0,
             _subscriptions: subscriptions,
             _tasks: Vec::new(),
         };
@@ -416,7 +423,23 @@ impl Shell {
         toast::expire(cx);
         self.poll_previews(false, cx);
         self.push_quick(cx);
-        cx.notify();
+        // The frame itself only changes with time while a clock is on it.
+        // Repainting it every second regardless redrew the whole window once
+        // a second with nothing running, which is most of the day. The slow
+        // beat keeps the minute-grained notes ("3m ago", a snooze waking) true.
+        self.ticks += 1;
+        if self.clock_showing() || self.ticks.is_multiple_of(SLOW_BEAT) {
+            cx.notify();
+        }
+    }
+
+    /// Whether anything the frame draws counts time: a running turn's clock
+    /// in the sidebar, or an overlay (an agent's trace, a schedule's "in 3h").
+    fn clock_showing(&self) -> bool {
+        let busy = |state: &str| matches!(state, "running" | "awaiting_permission");
+        self.overlay.is_some()
+            || self.live.iter().any(|m| busy(&m.state) || m.running_agents > 0)
+            || self.open.iter().chain(self.parked.iter()).any(|o| o.chat.ticking())
     }
 
     fn kick(&self) {
@@ -635,7 +658,9 @@ impl Shell {
         self.probe_worktree(false, cx);
         self.poll_previews(false, cx);
         let Some(open) = self.open.as_ref() else { return };
+        let built = std::time::Instant::now();
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        crate::perf::since(crate::perf::Counter::BuildMicros, built);
         // Pictures, checkpoints and uploads go to the session's own server.
         let server = self.session_client(&open.id).map(|c| c.base().to_string());
         conv.server = server.clone();
@@ -683,7 +708,9 @@ impl Shell {
             c.set_server(server, cx);
             c.set_conversation_state(&conv, cx);
         });
+        let handed = std::time::Instant::now();
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
+        crate::perf::since(crate::perf::Counter::SetMicros, handed);
     }
 
     /// (provider, the model it serves) when the session runs on a provider:
@@ -1609,6 +1636,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
         let side_bg = gpui::rgb(SIDE_BG);
         // Open or folded, the sidebar runs the full height (its top holds the

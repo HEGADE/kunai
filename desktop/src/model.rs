@@ -237,7 +237,9 @@ pub struct Todo {
 /// A tool's output (the web's ResultView). Capped at 24 KB by the server.
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct StepOutput {
-    pub text: String,
+    /// Shared rather than owned: a long session holds thousands of these, and
+    /// the finished turns are cloned into every view model (see chat/turns.rs).
+    pub text: Arc<str>,
     pub is_error: bool,
     pub truncated: bool,
     /// The tool returned a picture: the file it read, served by the session's

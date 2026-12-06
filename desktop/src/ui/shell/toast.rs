@@ -95,7 +95,11 @@ pub fn dismiss(cx: &mut App, id: u64) {
 
 /// Drops the toasts whose time is up. True when something went.
 pub fn expire(cx: &mut App) -> bool {
-    cx.default_global::<Toasts>().expire()
+    // Looked at first: taking the global mutably tells every observer it
+    // changed, and the shell repaints the window on that, so asking once a
+    // second redrew it once a second with no toast on screen at all.
+    let due = cx.try_global::<Toasts>().is_some_and(|q| q.items.iter().any(|t| t.kind != Kind::Error && t.at.elapsed() >= DWELL));
+    due && cx.default_global::<Toasts>().expire()
 }
 
 /// The toasts, stacked at the top centre, `top` pixels down the window.

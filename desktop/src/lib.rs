@@ -16,6 +16,7 @@ pub mod drive;
 pub mod hotkey;
 pub mod local;
 pub mod model;
+pub mod perf;
 pub mod remote;
 pub mod theme;
 pub mod ui;

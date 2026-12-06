@@ -1135,7 +1135,13 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   `~/.claude/projects/*/<sessionId>.jsonl` transcripts for the Recent list and
   parses them into seed turns on resume (that is why resumed sessions show their old
   conversation and tool outputs: `--resume` alone loads model context but never
-  re-emits messages). Resume seeding is **tail-capped** (`seedTailBytes`,
+  re-emits messages). The Recent scan **remembers each transcript's probe** by
+  size and mtime (`historyprobe.go`), because every client polls `/api/history`
+  and the probe (sixty head lines decoded plus a 128KB tail) only changes when the
+  file does: measured on the real corpus, 50ms and ~37MB allocated per request
+  became 3.8ms and under 1MB. Only the file's own bytes may feed the memo;
+  `projectDir`'s existence check runs on every scan, after it, so a deleted
+  folder still drops out of a heading at once. Resume seeding is **tail-capped** (`seedTailBytes`,
   `transcriptTail`): only the last few MB of the transcript are read, aligned to a
   line start, so resume time stays constant as a session grows. Parsing a 69MB
   transcript in full took ~1.8s of synchronous handler time (two scans) and was
@@ -2471,6 +2477,33 @@ workspace and is not part of the Go build or the release workflow yet.
   reader scrolled up. Markdown is parsed once per text (`pulldown-cmark`) into
   styled runs; the text field is GPUI's `EntityInputHandler` (IME-capable)
   extended to multi-line.
+- **An idle window draws nothing.** In GPUI one `cx.notify()` on the shell
+  repaints the whole window, so anything that notifies on a timer is a
+  standing cost. The shell's one-second tick notifies only while a clock is on
+  screen (`clock_showing`: a running turn or agent anywhere, or an overlay) and
+  otherwise every `SLOW_BEAT` (30s) for the minute-grained notes ("3m ago").
+  A list poll that brings back what it had is not merged and not drawn
+  (`on_lists`, hence `PartialEq` on the wire lists), and `toast::expire` looks
+  before it takes the global mutably, since taking it notifies its observers.
+  The consequence for new code: **a transient state shown by elapsed time (a
+  "Copied" or "Reverted" flash) must schedule its own repaint** with a timer,
+  as `copied` and `revert_done` do; nothing else will take it away. Animations
+  already ask for their own frames. Measured on a
+  150-turn session: idle frames 1.5/s to 0.13/s, idle CPU 89 to 25 ms/s.
+  `KUNAI_DESKTOP_PERF=1` prints per-second render, build and parse counts and
+  private memory (`src/perf.rs`), which is how to check any of this.
+- **A token does not rebuild the session.** `ChatState::conversation` runs for
+  every streamed token, and it used to rebuild every turn (steps, diffs,
+  footers) from the items each time, so a token cost the whole session. The
+  finished turns are now kept (`api/chat/turns.rs`, `TurnCache`), keyed on
+  `ChatState::version`, which `apply` bumps for every event except `delta`,
+  `thinking` and `agents` (the only ones that leave the items and tool results
+  alone). The rule that keeps this correct: **anything that changes `items` or
+  `tool_results` outside `apply` must bump `version`**, as `prepend_older`
+  does; a test rebuilds from scratch after every event and compares. A step's
+  output is an `Arc<str>` because the kept turns are still cloned into each
+  view model. Measured on a synthetic 300-turn session: 92 ms per token to
+  5.2 ms; the rest is that clone (see the PR for the next step).
 - **Headless development:** `scripts/shot.sh out.png [wait] [args]` runs the
   app on an Xvfb display sized to the window with Vulkan on the NVIDIA GPU and
   screenshots it. There is no input simulator on the Linux box, so the app
