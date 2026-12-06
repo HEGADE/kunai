@@ -121,13 +121,6 @@ Expect rough edges on nightly.
 
 ## The desktop app
 
-<table>
-<tr>
-<td width="50%"><img src="docs/images/desktop-quick-panel.png" alt="The quick panel over the desktop: sessions that need you or are working, then recent ones to resume" /></td>
-<td width="50%"><img src="docs/images/desktop-quick-ask.png" alt="A session opened in the quick panel, asking to run a git push, with Allow and Deny" /></td>
-</tr>
-</table>
-
 `desktop/` is a native client written in Rust on [GPUI](https://www.gpui.rs/),
 in its own calm design: a cream canvas, a borderless sidebar and replies set in
 a serif. It speaks the same API as the phone, so the server stays the source of
@@ -205,10 +198,6 @@ same code.
 quota (and Codex's), read from the CLI itself. The Usage page works out what
 your sessions would have cost at API prices, by model, day and machine, across
 every machine at once, computed from the transcripts already on disk.
-
-<p align="center">
-<img src="docs/images/desktop-quota.png" alt="The desktop app's Quota card: 5-hour and weekly windows for each account on each machine, with signed-out accounts saying how to fix it" width="760" />
-</p>
 
 **Several agents, one repository.** Start a session in a git worktree and it
 gets its own checkout and branch, so agents can work on the same codebase at
