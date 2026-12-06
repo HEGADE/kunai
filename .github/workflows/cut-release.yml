@@ -7,17 +7,20 @@ name: cut release
 #   gh workflow run cut-release.yml --repo HEGADE/kunai -f version=v1.19.0
 #   gh workflow run cut-release.yml --repo HEGADE/kunai -f dry_run=true
 #
-# It refuses unless the newest nightly built green, brings main up to nightly
-# through a pull request, tags the version, and starts the builds for that tag:
-# the server for every platform (release.yml) and the desktop app (desktop.yml:
-# Windows, Linux, and the Mac signed and notarized). Installed servers and apps
-# then see the new version on their own.
+# It refuses unless the newest nightly built green, tags nightly's head with
+# the version, and brings main up to nightly through a pull request. The tag
+# push starts the builds by itself: the server for every platform
+# (release.yml) and the desktop app (desktop.yml: Windows, Linux, and the Mac
+# signed and notarized). Installed servers and apps then see the new version
+# on their own.
 #
-# The builds are started explicitly rather than by the tag itself, because a
-# tag made by a workflow's own token starts no other workflow (GitHub's rule,
-# which keeps workflows from setting each other off in loops). The tag ruleset
-# allows this workflow to create v* tags; nobody else but the repository admin
-# can, and only people with write access can run it.
+# The tag is pushed with a deploy key (secret RELEASE_DEPLOY_KEY in the
+# release-cut environment, which only main can use), for two reasons. Release
+# tags are protected, and a personal repository's ruleset cannot exempt the
+# workflow's own token, only a deploy key. And a tag pushed with the
+# workflow's own token would start no other workflow, so the builds would not
+# run. Tagging comes first because it is the step that can be refused: if it
+# is, nothing else has changed.
 
 on:
   workflow_dispatch:
@@ -39,7 +42,6 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  actions: write
 
 concurrency:
   group: cut-release
@@ -48,6 +50,7 @@ concurrency:
 jobs:
   cut:
     runs-on: ubuntu-latest
+    environment: release-cut
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -126,6 +129,29 @@ jobs:
             git log --no-merges --format='- %s' "$LATEST..origin/nightly" | head -80
           } | tee notes.md >>"$GITHUB_STEP_SUMMARY"
 
+      - name: Tag nightly's head
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+          SHA: ${{ steps.nightly.outputs.sha }}
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::no RELEASE_DEPLOY_KEY in the release-cut environment; nothing was changed. See the setup in this workflow's header."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/release_key"
+          install -m 600 /dev/null "$key"
+          printf '%s\n' "$DEPLOY_KEY" >"$key"
+          git config user.name "kunai release"
+          git config user.email "release@users.noreply.github.com"
+          git tag -a "$NEXT" "$SHA" -m "$NEXT"
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+            git push "git@github.com:$REPO.git" "refs/tags/$NEXT"
+          rm -f "$key"
+          echo "Tagged $NEXT at ${SHA:0:7}; the tag push starts the builds" >>"$GITHUB_STEP_SUMMARY"
+
       - name: Bring main up to nightly
         if: ${{ !inputs.dry_run }}
         id: merge
@@ -143,31 +169,16 @@ jobs:
             fi
             gh pr merge "$pr" --repo "$REPO" --merge --subject "Release $NEXT (#$pr)"
           fi
-          git fetch origin main
-          echo "sha=$(git rev-parse origin/main)" >>"$GITHUB_OUTPUT"
+          echo "main now has everything on nightly" >>"$GITHUB_STEP_SUMMARY"
 
-      - name: Tag
-        if: ${{ !inputs.dry_run }}
-        env:
-          NEXT: ${{ steps.version.outputs.next }}
-          SHA: ${{ steps.merge.outputs.sha }}
-        run: |
-          set -euo pipefail
-          obj=$(gh api "repos/$REPO/git/tags" -f tag="$NEXT" -f message="$NEXT" -f object="$SHA" -f type=commit --jq .sha)
-          gh api "repos/$REPO/git/refs" -f ref="refs/tags/$NEXT" -f sha="$obj" >/dev/null
-          echo "Tagged $NEXT at ${SHA:0:7}"
-
-      - name: Start the builds
+      - name: Where it goes
         if: ${{ !inputs.dry_run }}
         env:
           NEXT: ${{ steps.version.outputs.next }}
         run: |
-          set -euo pipefail
-          gh workflow run release.yml --repo "$REPO" --ref "$NEXT" -f tag="$NEXT"
-          gh workflow run desktop.yml --repo "$REPO" --ref "$NEXT"
           {
             echo
-            echo "Tagged and building: https://github.com/$REPO/actions"
+            echo "Building: https://github.com/$REPO/actions"
             echo "The release appears at https://github.com/$REPO/releases/tag/$NEXT when the server build finishes;"
             echo "the desktop builds attach to it as they finish."
           } >>"$GITHUB_STEP_SUMMARY"
