@@ -22,3 +22,18 @@ func TestParseGrokModels_RealShape(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+// A model xAI marks hidden is not offered, the same as in the grok CLI.
+func TestParseGrokModels_SkipsHidden(t *testing.T) {
+	body := []byte(`{"object":"list","data":[
+		{"id":"grok-4.5","hidden":false},
+		{"id":"grok-internal","hidden":true}
+	]}`)
+	got, err := parseGrokModels(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"grok-4.5"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

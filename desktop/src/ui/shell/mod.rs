@@ -745,13 +745,24 @@ impl Shell {
         Some((cli, model))
     }
 
-    /// The models a provider can serve, asked once per provider.
+    /// The models a provider can serve: asked the first time its menu is
+    /// built, and again each time the model menu opens. Asked only once, a
+    /// list read from a server that was about to be updated (the app restarts
+    /// its bundled server a moment after it starts) stayed the old server's
+    /// answer for the life of the app. What is known stays on screen while
+    /// the new answer is on its way.
     fn fetch_provider_models(&mut self, cli: &str, cx: &mut Context<Self>) {
-        self.provider_served.insert(cli.to_string(), Vec::new());
+        self.provider_served.entry(cli.to_string()).or_default();
         let name = cli.to_string();
         let open_id = self.open.as_ref().map(|o| o.id.clone()).unwrap_or_default();
         self.call_for(&open_id, cx, { let n = name.clone(); move |c| c.provider_models(&n) }, move |this, res, cx| {
-            this.provider_served.insert(name, res.unwrap_or_default());
+            match res {
+                Ok(list) => {
+                    this.provider_served.insert(name, list);
+                }
+                // A failed re-read keeps the list it had rather than emptying it.
+                Err(_) => return,
+            }
             this.push_conversation(cx);
             this.refresh_home_composer(cx);
         });
@@ -796,47 +807,33 @@ impl Shell {
         self.stats_on(machine).clis.first().cloned().unwrap_or_default()
     }
 
-    /// The first Claude account, as opposed to a provider: where a Claude
-    /// model picked from a provider session's menu moves it.
-    fn claude_account(&self, machine: &str) -> String {
-        let stats = self.stats_on(machine);
-        stats.clis.iter().find(|c| !stats.provider_models.contains_key(*c)).cloned().unwrap_or_default()
-    }
-
-    /// The model menu, one group per provider the machine has configured, the
-    /// session's own (`on`) first. Claude lists its families; a provider lists
-    /// the models it serves, asked once per provider.
+    /// The model menu: the models of the account the session (or the
+    /// new-session box) is on, and nobody else's. A Claude account lists the
+    /// Claude families; a provider lists the models it serves, asked once.
+    /// Moving to another account or provider is the account menu's job, so
+    /// the model menu never lists a model that would move the session.
     fn model_groups(&mut self, on: &str, machine: &str, cx: &mut Context<Self>) -> Vec<ModelGroup> {
-        let stats = self.stats_on(machine).clone();
-        let on_provider = stats.provider_models.contains_key(on);
-        let mut groups = vec![ModelGroup {
-            brand: Brand::Claude,
-            title: "Claude".into(),
-            account: self.claude_account(machine),
-            models: self.model_choices(),
-            current: !on_provider,
-        }];
-        // In the server's own order (accounts then providers), then any the
-        // list leaves out, so the menu does not reshuffle between polls.
-        let mut providers: Vec<String> = stats.clis.iter().filter(|c| stats.provider_models.contains_key(*c)).cloned().collect();
-        let mut rest: Vec<String> = stats.provider_models.keys().filter(|k| !providers.contains(k)).cloned().collect();
-        rest.sort();
-        providers.extend(rest);
-        for p in providers {
-            let current = stats.provider_models.get(&p).cloned().unwrap_or_default();
-            let served = self.provider_served.get(&p).cloned();
-            if served.is_none() {
-                self.fetch_provider_models(&p, cx);
-            }
-            let models = net::provider_model_choices(&current, &served.unwrap_or_default()).into_iter().map(|m| (m.clone(), m)).collect();
-            groups.push(ModelGroup { brand: self.brand_on(machine, &p), title: p.clone(), account: p.clone(), models, current: p == on });
+        let Some(current) = self.stats_on(machine).provider_models.get(on).cloned() else {
+            return vec![ModelGroup {
+                brand: Brand::Claude,
+                title: "Claude".into(),
+                account: on.to_string(),
+                models: self.model_choices(),
+                current: true,
+            }];
+        };
+        let served = self.provider_served.get(on).cloned();
+        if served.is_none() {
+            self.fetch_provider_models(on, cx);
         }
-        groups.sort_by_key(|g| !g.current);
-        groups
+        let models = net::provider_model_choices(&current, &served.unwrap_or_default()).into_iter().map(|m| (m.clone(), m)).collect();
+        vec![ModelGroup { brand: self.brand_on(machine, on), title: on.to_string(), account: on.to_string(), models, current: true }]
     }
 
     /// A model from another provider's group: move the session there and run
-    /// that model, in ONE request. As a move followed by a model change, the
+    /// that model, in ONE request. The model menu no longer offers other
+    /// accounts' models (moving is the account menu's job), so nothing emits
+    /// this today; it stays for a menu that groups several again. As a move followed by a model change, the
     /// second step raced the first respawn: a set_model sent on the old socket
     /// was answered by the new process's hello, which named the default tier,
     /// so the button read Opus over a session running Haiku.
@@ -989,6 +986,11 @@ impl Shell {
             }
             ComposerEvent::SetEffort(e) => self.set_effort(e.clone(), cx),
             ComposerEvent::SetAccount(name) => self.choose_account(name.clone(), cx),
+            ComposerEvent::ModelsOpened => {
+                if let Some((provider, _)) = self.open.as_ref().and_then(|o| self.provider_of(&o.id)) {
+                    self.fetch_provider_models(&provider, cx);
+                }
+            }
             ComposerEvent::AccountsOpened => {
                 let id = self.open.as_ref().map(|o| o.id.clone());
                 self.refresh_quotas(id, cx)
@@ -1210,6 +1212,13 @@ impl Shell {
                 );
             }
             ComposerEvent::AccountsOpened => return self.refresh_quotas(None, cx),
+            ComposerEvent::ModelsOpened => {
+                let account = if self.home.cli.is_empty() { self.default_account() } else { self.home.cli.clone() };
+                if self.stats.provider_models.contains_key(&account) {
+                    self.fetch_provider_models(&account, cx);
+                }
+                return;
+            }
             ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
             // The new-session box has no loop to stop.
             ComposerEvent::StopLoop | ComposerEvent::Stop => return,
