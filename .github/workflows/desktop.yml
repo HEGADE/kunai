@@ -3,12 +3,13 @@ name: desktop
 # The desktop app (desktop/, Rust on GPUI) for Windows and Linux. Every push to
 # `nightly` that touches it builds both, tests both, launches both to prove
 # they open, and attaches the builds to the moving `nightly` pre-release that
-# nightly.yml recreates. Other branches that run this only keep the builds as
-# workflow artifacts. Stable releases (v* tags) are never touched.
+# nightly.yml recreates. A run started by hand on another branch only keeps
+# the builds as workflow artifacts. Stable releases (v* tags) are never
+# touched.
 
 on:
   push:
-    branches: [nightly, feat/desktop-windows]
+    branches: [nightly]
     paths:
       - "desktop/**"
       - ".github/workflows/desktop.yml"
