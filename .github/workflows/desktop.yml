@@ -368,9 +368,18 @@ jobs:
             # nightly.yml deletes and recreates the release on every push;
             # uploading before it has been recreated at this commit would
             # land on a release about to be thrown away.
+            # A NEWER release counts too, as the publish step already allows:
+            # a server-only push right after this one recreates the release
+            # at its own commit and starts no desktop build (the path filter),
+            # so waiting for this exact commit waited out the whole half hour
+            # and the app on that push was never published at all.
             for _ in $(seq 1 60); do
               at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
               [ "$at" = "$GITHUB_SHA" ] && exit 0
+              if [ -n "$at" ]; then
+                rel=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$at" --jq .status 2>/dev/null || true)
+                [ "$rel" = ahead ] && exit 0
+              fi
               sleep 30
             done
             echo "::error::the nightly release never reached $GITHUB_SHA (it is at ${at:-nothing}); not uploading onto an older one"
