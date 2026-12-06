@@ -66,7 +66,7 @@ impl Onboarding {
                 let keys = art::keys_of(&crate::config::load().capture_shortcut);
                 let switches = if self.perm_count() > 1 { "Two switches in macOS make it work." } else { "One switch in macOS makes it work." };
                 let words = if keys.is_empty() {
-                    plain("Point at it is off. Turn it on in Settings > This app.")
+                    plain("Point at it is off. Turn it on in Settings > Voice.")
                 } else {
                     art::sentence(&format!("Hold {{keys}}, point, speak. {switches}"), &keys, t.text2)
                 };

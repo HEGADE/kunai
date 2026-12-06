@@ -17,7 +17,6 @@ use gpui::{AnyElement, Context, div, prelude::*};
 
 const PANE_MIC: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 const PANE_SCREEN: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-const PANE_ACCESS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 /// The three permissions as the system last answered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,19 +48,15 @@ fn read() -> Option<Perms> {
     Some(Perms { mic: facts::mic_status(), screen: facts::screen_status().unwrap_or_default(), access: accessibility_trusted() })
 }
 
-/// Whether this app may watch keys pressed in other apps.
+/// Whether this app may watch keys pressed in other apps: the same check
+/// the shortcut watcher and the welcome card make (hotkey/modwatch).
 #[cfg(target_os = "macos")]
-pub fn accessibility_trusted() -> bool {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn AXIsProcessTrusted() -> u8;
-    }
-    // SAFETY: a plain query with no arguments.
-    unsafe { AXIsProcessTrusted() != 0 }
+fn accessibility_trusted() -> bool {
+    crate::hotkey::modwatch::trusted()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn accessibility_trusted() -> bool {
+fn accessibility_trusted() -> bool {
     false
 }
 
@@ -96,7 +91,7 @@ impl SettingsView {
         let pane = match which {
             Which::Mic => PANE_MIC,
             Which::Screen => PANE_SCREEN,
-            Which::Access => PANE_ACCESS,
+            Which::Access => crate::hotkey::modwatch::ACCESSIBILITY_PANE,
         };
         if !ask {
             return cx.open_url(pane);
