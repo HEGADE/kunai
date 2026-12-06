@@ -129,8 +129,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
             libwayland-dev libfontconfig-dev libfreetype-dev \
-            libvulkan1 libvulkan-dev mesa-vulkan-drivers \
-            xvfb imagemagick
+            libvulkan1 libvulkan-dev mesa-vulkan-drivers xvfb
 
       - name: Toolchain
         run: rustup toolchain install
@@ -158,43 +157,80 @@ jobs:
           path: desktop/kunai-desktop-linux-x64.tar.gz
           if-no-files-found: error
 
+      # The two programs the smoke test runs beside the app, for the job
+      # that runs it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smoke-bin-linux
+          path: |
+            desktop/target/release/examples/conversation
+            desktop/target/release/examples/snap
+          if-no-files-found: error
+
+      - name: Test
+        run: xvfb-run -a cargo test --workspace
+
+  linux-smoke:
+    # The proof it launches, on a newer distribution than it was built on
+    # and with only the runtime libraries a desktop already has: the
+    # build's own runner has no development packages to lean on here. Its
+    # software Vulkan is also new enough to draw on a virtual display.
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-x11-0 libxcb1 libwayland-client0 libfontconfig1 libfreetype6 \
+            libvulkan1 mesa-vulkan-drivers vulkan-tools xvfb imagemagick
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: kunai-desktop-linux-x64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: smoke-bin-linux
+          path: bin
+
       - name: Smoke test
         run: |
+          tar -xzf kunai-desktop-linux-x64.tar.gz
+          chmod +x kunai-desktop/kunai-desktop bin/conversation bin/snap
           mkdir -p shots
-          cat > /tmp/smoke.sh <<'EOF'
+          cat > smoke.sh <<'EOF'
           set -eu
+          vulkaninfo --summary > shots/vulkan.txt 2>&1 || true
           launch() {
             "$1" "${@:3}" > "shots/$2.log" 2>&1 &
             pid=$!
             sleep 10
             kill -0 "$pid" || { cat "shots/$2.log"; echo "$2 exited early"; exit 1; }
           }
-          launch target/release/examples/conversation conversation --files
+          launch bin/conversation conversation --files
           import -window root shots/linux-conversation.png
-          target/release/examples/snap 400 300 shots/snap | tee shots/snap.txt
+          bin/snap 400 300 shots/snap | tee shots/snap.txt
           kill "$pid"
-          launch target/release/kunai-desktop app --fixture
+          launch kunai-desktop/kunai-desktop app --fixture
           import -window root shots/linux-app.png
           kill "$pid"
           EOF
-          xvfb-run -a -s "-screen 0 1440x900x24" bash /tmp/smoke.sh
+          xvfb-run -a -s "-screen 0 1440x900x24" bash smoke.sh
           ls -l shots
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke-linux
-          path: desktop/shots
+          path: shots
           if-no-files-found: ignore
-
-      - name: Test
-        run: xvfb-run -a cargo test --workspace
 
   publish:
     # Only the nightly branch publishes, and only once both platforms built
     # and passed their tests.
     if: github.ref == 'refs/heads/nightly'
-    needs: [windows, linux]
+    needs: [windows, linux, linux-smoke]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
