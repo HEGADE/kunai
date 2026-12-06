@@ -1851,6 +1851,34 @@ Behavioral invariants that were bugs before (do not regress):
   because two quota percentages are never exactly equal. `sameBrain` now takes any
   Claude account above `sameBrainFloor` ahead of any provider, so moving accounts
   at a wall changes the bill and not the agent.
+- **One account move of a session at a time** (`moveSession`,
+  `internal/server/accountswitch.go`). A move is read-the-account, copy the
+  transcript, close, respawn, and both a person and auto-failover ask for moves;
+  they used to run side by side. That was the "I change the account and
+  sometimes it won't change" report, and the service log had it: two switches of
+  one session in the same second, one or both failing with `stat
+  <id>.jsonl.tmp: no such file or directory`, because every copy to one
+  destination staged through the same `.tmp` and began by deleting it as a
+  leftover. Reproduced by two simultaneous `POST /account` calls on a session
+  with a long transcript (both failed, the session stayed put). Four rules now
+  hold, each pinned by a test: moves of one session are serialised and the
+  session is re-read from the manager INSIDE that lock, so a move that waited
+  copies from the account the session is on now rather than one it has left
+  (`TestAMoveCopiesFromWhereTheSessionIsNow`); failover's `movedByHand` is asked
+  under that lock (`still`), so a pick landing while failover copies the
+  transcript can no longer be overridden by it; a failover already under way for
+  a session makes the next one for the same wall stand aside (`begin`/`end`;
+  one wall can end two turns); and `copyFile` stages through a temp name of its
+  own. Underneath, `Manager.restart` is serialised per id (`IDLocks`) and
+  `Create` checks and claims an id in one critical section, since two respawns
+  could both pass the old check and leave a second CLI running that nothing
+  could close. The web pill says where a move is going while it happens
+  (`app.movingTo`, kept with its tab and a generation, so another tab never
+  shows it and an earlier pick finishing never clears a later one), and a
+  connection swap superseded by a newer one is dropped rather than installed
+  over it (`swapGen`). Measured against the build before this, with a 61MB
+  transcript: two simultaneous switches answered one 200 and one 400 `session
+  <id> not live` every time; after it, both answer 200 and land in turn.
 - The thermal guardian (`internal/server/guardian.go`) is a whole-machine safety
   net for unattended work, not a loop feature: a loop or a session a phone walked
   away from can pin the CPU for hours, and with the lid shut that cooks a laptop.

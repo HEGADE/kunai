@@ -28,6 +28,11 @@ type Manager struct {
 	// the list to connected clients rather than having them ask for it on a
 	// timer, which is what made a status board up to eight seconds stale.
 	onChange func()
+	// respawning serialises the restarts of one session (effort, account,
+	// tools). Each is close-then-create under the same id, and two of them
+	// interleaved could both pass Create's check and leave two CLI processes
+	// resuming one transcript, the second one orphaned. See restart.
+	respawning IDLocks
 }
 
 func NewManager() *Manager {
@@ -153,13 +158,6 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 		id = newUUID()
 	}
 
-	m.mu.Lock()
-	if _, exists := m.sessions[id]; exists {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("session %s already live", id)
-	}
-	m.mu.Unlock()
-
 	// Resolve the permission mode here, once, so the spawned process and the mode
 	// we report to clients can never disagree.
 	mode := opts.Mode
@@ -197,7 +195,17 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 		s.Seed(opts.Seed)
 	}
 
+	// Checked and claimed in ONE critical section. Checked first and inserted
+	// later, two creates of one id (two respawns racing) both passed the check,
+	// the second insert silently replaced the first, and the first session's CLI
+	// kept running with nothing left that could close it. Nothing above has a
+	// side effect: the process starts below, once the id is ours.
 	m.mu.Lock()
+	if _, exists := m.sessions[id]; exists {
+		m.mu.Unlock()
+		s.Close() // never started; this only ends its event pump
+		return nil, fmt.Errorf("session %s already live", id)
+	}
 	m.sessions[id] = s
 	m.mu.Unlock()
 	// Every later state change on this session is a change to the list too, so it
@@ -373,6 +381,11 @@ func (m *Manager) RestartWithAccountModel(ctx context.Context, id, name, bin str
 // changes the reasoning effort; acct != nil changes the account. Anything not
 // overridden carries over from the old session.
 func (m *Manager) restart(ctx context.Context, id string, ov restartOverride, seedFn func(configDir, cid string) []SeedTurn) (*Session, error) {
+	// One respawn of a session at a time: the second waits, then reads the
+	// session the first one made and respawns THAT, rather than closing a husk
+	// and racing it to Create.
+	unlock := m.respawning.Lock(id)
+	defer unlock()
 	m.mu.Lock()
 	old, ok := m.sessions[id]
 	m.mu.Unlock()
