@@ -33,17 +33,7 @@ func providerAuthDir(dataDir string) string {
 // good.
 func newestLogin(pattern string) string {
 	m, _ := filepath.Glob(pattern)
-	best, bestAt := "", int64(0)
-	for _, p := range m {
-		fi, err := os.Stat(p)
-		if err != nil || fi.IsDir() {
-			continue
-		}
-		if at := fi.ModTime().UnixNano(); best == "" || at > bestAt {
-			best, bestAt = p, at
-		}
-	}
-	return best
+	return newestOf(m)
 }
 
 // codexLoginFile finds the Codex login: the newest one signed in from the app first
