@@ -1,26 +1,42 @@
-// One session opened, on the same glass: a header with the way back, what
-// you asked as a pane on the right, its last reply in the serif, the live
-// line, an ask to answer, and a reply field at the bottom.
+// One session opened. The frosted window stays as the edge, and the session
+// is read off a solid canvas card inside it, so every word is ink on light at
+// the contrast the rest of the app reads at.
+//
+// Top to bottom, in the order it is read: a 44px header (the way back, the
+// title, its project, and its state as the sidebar names a live row), then
+// what you last asked as a short quote (a pasted log is clamped, with a way
+// to see all of it), the reply in the app's reply type at a size that fits a
+// paragraph, the live activity as one quiet line, an ask when there is one
+// (ask.rs), and the reply field. Under the field, only the actions that apply.
 
+use super::ask::{Tone, action_button};
+use super::brief::{clamp_lines, split_live};
 use super::*;
+use crate::ui::conversation::markdown;
 use crate::ui::conversation::spinner::Spinner;
 
-/// The live line in two voices: the verb in words and, when it is running a
-/// command, the command in mono ("Running" + "npm test -- table.spec.ts").
-fn split_live(label: &str) -> (&str, Option<&str>) {
-    for verb in ["Running", "Ran", "Testing", "Tested"] {
-        if let Some(rest) = label.strip_prefix(verb).and_then(|r| r.strip_prefix(' ')) {
-            let rest = rest.trim();
-            if !rest.is_empty() {
-                return (verb, Some(rest));
-            }
-        }
-    }
-    (label, None)
+/// The canvas card's inset from the frosted edge.
+const CARD_INSET: f32 = 8.;
+const DETAIL_HEAD_H: f32 = 44.;
+/// The quote of what you asked: lines shown before "Show all", and how many
+/// characters a line holds at 13px across the card.
+const ASKED_LINES: usize = 3;
+const ASKED_COLS: usize = 92;
+/// The reply, a step under the conversation's 17px so a paragraph fits.
+const REPLY_SIZE: f32 = 15.;
+const REPLY_LINE: f32 = 24.;
+
+/// The composer's soft shadow, so the reply field reads as the same box.
+fn box_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow { color: hsla(40. / 360., 0.33, 0.18, 0.04), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: hsla(40. / 360., 0.33, 0.18, 0.07), offset: point(px(0.), px(4.)), blur_radius: px(14.), spread_radius: px(0.), inset: false },
+    ]
 }
 
 impl QuickPanel {
     pub(super) fn render_detail(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::calm();
         let listed = self.sessions.iter().find(|s| s.id == id).cloned();
         let f = self.focus.clone().unwrap_or_else(|| QuickFocus {
             id: id.to_string(),
@@ -34,160 +50,202 @@ impl QuickPanel {
         // Until the session's own connection answers, the list's start time
         // keeps the clock going rather than blanking it.
         let started = f.started_ms.or(listed.as_ref().and_then(|s| s.started_ms));
-        // (label, colour, set in mono): a clock is a number and reads in
-        // mono, "Needs you" is a word.
-        let status: Option<(String, Rgba, bool)> = match state {
-            SessionState::AwaitingPermission => Some(("Needs you".into(), glass::ask(), false)),
+
+        let card = div()
+            .flex_1()
+            .min_h_0()
+            .m(px(CARD_INSET))
+            .rounded(px(RADIUS - CARD_INSET))
+            .bg(rgba(0xfaf9f6f5))
+            .border_1()
+            .border_color(t.line)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(self.render_detail_header(&f, state, started, cx))
+            .child(div().flex_none().h(px(1.)).bg(t.line))
+            .child(self.render_detail_body(&f, loading, cx))
+            .children(f.ask.clone().map(|a| self.render_ask(a, f.more_asks, cx)))
+            .child(self.render_reply_field(state))
+            .child(self.render_detail_actions(id, state == SessionState::Running, cx));
+        div().flex_1().min_h_0().flex().flex_col().child(card).into_any_element()
+    }
+
+    /// Back, the title and its project, and the state as the sidebar says it.
+    fn render_detail_header(&self, f: &QuickFocus, state: SessionState, started: Option<i64>, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::calm();
+        let status: Option<(String, Rgba, FontWeight)> = match state {
+            SessionState::AwaitingPermission => Some(("Needs you".into(), t.ask, FontWeight::MEDIUM)),
             SessionState::Running => Some((
                 clock::label(started, clock::now()).map(|c| format!("Working {c}")).unwrap_or_else(|| "Working".into()),
-                glass::run(),
-                true,
+                t.run,
+                FontWeight::NORMAL,
             )),
             _ => None,
         };
-        // The caret sits where the list's magnifier does, the square and the
-        // title where a row's do; its hit area reaches past the caret.
-        let header = div()
+        div()
             .flex_none()
-            .h(px(HEADER_H))
-            .pl(px(HEAD_X - 6.))
-            .pr(px(HEAD_X))
+            .h(px(DETAIL_HEAD_H))
+            .pl(px(8.))
+            .pr(px(16.))
             .flex()
             .items_center()
+            .gap(px(8.))
             .child(control(
                 div()
                     .id("quick-back")
                     .flex_none()
-                    .w(px(28.))
-                    .h(px(32.))
-                    .rounded(px(8.))
+                    .size(px(28.))
+                    .rounded(px(7.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(glass::pane()))
+                    .hover(|s| s.bg(theme::calm().sunk))
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
-                    .child(svg().path(icon("caret-left")).size(px(16.)).text_color(glass::quiet())),
+                    .child(svg().path(icon("caret-left")).size(px(15.)).text_color(t.text2)),
             ))
-            .child(
-                crate::ui::shell::tint::status_at(&format!("qd-{id}"), state, SQUARE, 8., 14., 11.)
-                    .ml(px(6.))
-                    .shadow(glass::square_rim()),
-            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .ml(px(12.))
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(glass::ink())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(SharedString::from(f.title.clone())),
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .truncate()
+                            .child(SharedString::from(f.title.clone())),
+                    )
+                    .when_some(f.project.clone().filter(|p| *p != f.title), |d, p| {
+                        d.child(div().flex_none().text_size(px(13.)).text_color(t.text3).child(p))
+                    }),
             )
-            .when_some(status, |d, (label, color, mono)| {
+            .when_some(status, |d, (label, color, weight)| {
                 d.child(
                     div()
                         .flex_none()
-                        .ml(px(12.))
-                        .text_size(px(13.))
-                        .when(mono, |d| d.font_family(theme::MONO).text_size(px(12.5)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.5))
+                        .font_weight(weight)
                         .text_color(color)
+                        .child(div().size(px(6.)).rounded_full().bg(color))
                         .child(label),
                 )
-            });
+            })
+            .into_any_element()
+    }
 
-        // The conversation has the room the reply field leaves, and scrolls in it.
-        let mut body = div().id("quick-body").flex_1().min_h_0().flex().flex_col().gap(px(14.)).px(px(24.)).pt(px(18.)).pb(px(6.)).overflow_y_scroll();
+    /// What you asked, the reply, and the live line, scrolling in the room
+    /// the field leaves.
+    fn render_detail_body(&self, f: &QuickFocus, loading: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::calm();
+        let mut body = div().id("quick-body").flex_1().min_h_0().flex().flex_col().gap(px(14.)).px(px(22.)).pt(px(16.)).pb(px(12.)).overflow_y_scroll();
         if loading {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .text_size(px(13.))
-                    .text_color(glass::soft())
-                    .child(Spinner::new("quick-load", rgba(0x0000001a), glass::quiet()).sized(12.))
-                    .child("Opening\u{2026}"),
-            );
-        } else {
-            if let Some(q) = f.asked.clone() {
-                body = body.child(
-                    div().flex().justify_end().child(
-                        div()
-                            .max_w(px(480.))
-                            .px(px(13.))
-                            .py(px(8.))
-                            .rounded(px(14.))
-                            .bg(glass::pane())
-                            .shadow(glass::pane_shadow())
-                            .text_size(px(13.5))
-                            .line_height(px(16.))
-                            .text_color(glass::ink())
-                            .child(q),
-                    ),
-                );
-            }
-            if !f.reply.is_empty() {
-                body = body.child(
-                    div()
-                        .font_family(theme::SERIF)
-                        .text_size(px(16.5))
-                        .line_height(px(26.))
-                        .text_color(glass::ink())
-                        .child(SharedString::from(f.reply.clone())),
-                );
-            } else if f.asked.is_none() {
-                body = body.child(div().text_size(px(13.5)).text_color(glass::quiet()).child("Nothing said yet."));
-            }
-            // While an ask is waiting, its card says everything the live line would.
-            if let Some(live) = f.live.clone().filter(|_| f.ask.is_none()) {
-                let (verb, command) = split_live(&live);
-                body = body.child(
+            return body
+                .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(9.))
                         .text_size(px(13.))
-                        .text_color(glass::soft())
-                        .child(Spinner::new("quick-live", rgb(0xc9d7f7), glass::run()).sized(12.))
-                        .child(SharedString::from(verb.to_string()))
-                        .when_some(command, |d, c| {
-                            d.child(
-                                div()
-                                    .min_w_0()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(12.))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(c.to_string())),
-                            )
-                        }),
-                );
-            }
+                        .text_color(t.text3)
+                        .child(Spinner::new("quick-load", t.sunk, t.text3).sized(12.))
+                        .child("Opening\u{2026}"),
+                )
+                .into_any_element();
         }
+        if let Some(q) = f.asked.clone() {
+            body = body.child(self.render_asked(&q, cx));
+        }
+        if !f.reply.trim().is_empty() {
+            // The conversation's markdown, set a step smaller. Selection and
+            // copy buttons are the app's job; a picture is named by its alt.
+            let sel: crate::ui::conversation::select::SelHandle = Default::default();
+            let image = |_: &str, alt: &str| div().text_color(theme::calm().text3).child(alt.to_string()).into_any_element();
+            let copy = |_: ElementId, _: String| div().into_any_element();
+            let mcx = markdown::MdCx { scope: 9_000, sel: &sel, image: &image, copy: &copy };
+            body = body.child(markdown::render_sized(&markdown::parse(&f.reply), &mcx, REPLY_SIZE, REPLY_LINE));
+        } else if f.asked.is_none() {
+            body = body.child(div().text_size(px(13.5)).text_color(t.text3).child("Nothing said yet."));
+        }
+        // While an ask is waiting, its card says everything the live line would.
+        if let Some(live) = f.live.clone().filter(|_| f.ask.is_none()) {
+            body = body.child(live_line(&live));
+        }
+        body.into_any_element()
+    }
 
-        let ask = f.ask.clone().map(|a| self.render_ask(a, f.more_asks, cx));
+    /// The last thing you asked, as a quote: a rule down its left, in the
+    /// secondary ink, clamped to a few lines with a quiet way to see it all.
+    fn render_asked(&self, q: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::calm();
+        let open = self.asked_open;
+        let (shown, cut) = if open { (q.trim().to_string(), true) } else { clamp_lines(q, ASKED_LINES, ASKED_COLS) };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pl(px(12.))
+            .border_l_2()
+            .border_color(t.line_strong)
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(t.text2)
+                    .when(!open, |d| d.line_clamp(ASKED_LINES))
+                    .child(SharedString::from(shown)),
+            )
+            .when(cut, |d| {
+                d.child(
+                    div().flex().child(control(
+                        div()
+                            .id("quick-asked-all")
+                            .text_size(px(12.))
+                            .text_color(t.text3)
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme::calm().text))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.asked_open = !this.asked_open;
+                                cx.notify();
+                            }))
+                            .child(if open { "Show less" } else { "Show all" }),
+                    )),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The reply field, in the composer's box: white, a hairline, its soft
+    /// shadow. "Sent" (or "Queued", mid-turn) answers a send for a moment.
+    fn render_reply_field(&self, state: SessionState) -> AnyElement {
+        let t = theme::calm();
         let sent = self.sent_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1600));
-        let composer = control(div())
+        control(div())
             .flex_none()
-            .mx(px(24.))
-            .mt(px(14.))
-            .mb(px(18.))
+            .mx(px(14.))
+            .mt(px(6.))
             .h(px(44.))
-            .px(px(14.))
-            .rounded(px(12.))
-            .bg(glass::pane())
-            .shadow(glass::pane_shadow())
+            .pl(px(14.))
+            .pr(px(10.))
+            .rounded(px(14.))
+            .bg(t.box_bg)
+            .border_1()
+            .border_color(t.line)
+            .shadow(box_shadow())
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(div().flex_1().min_w_0().text_size(px(14.)).text_color(glass::ink()).child(self.reply.clone()))
+            .child(div().flex_1().min_w_0().text_size(px(14.)).text_color(t.text).child(self.reply.clone()))
             .when(sent, |d| {
-                let ok = theme::calm().ok;
+                let ok = t.ok;
                 d.child(
                     div()
                         .flex()
@@ -205,115 +263,65 @@ impl QuickPanel {
                         ))
                         .child(if state == SessionState::Running { "Queued" } else { "Sent" }),
                 )
-            });
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(div().flex_none().h(px(1.)).bg(glass::hairline()))
-            .child(body)
-            .children(ask)
-            .child(composer)
+            })
+            .when(!sent, |d| d.child(glass::kbd("\u{21b5}")))
             .into_any_element()
     }
 
-    /// A permission ask, as a warm pane over the reply field, with its two answers.
-    pub(super) fn render_ask(&mut self, a: QuickAsk, more: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Under the field: Esc to go back on the left; on the right Stop while a
+    /// turn runs, and Open in kunai. Nothing that does not apply is shown.
+    fn render_detail_actions(&self, id: &str, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme::calm();
         let p = primary();
-        let button = |id: &'static str, label: &'static str, keys: String, strong: bool| {
-            control(div().id(id))
-                .h(px(32.))
-                .pl(px(12.))
-                .pr(px(8.))
-                .rounded(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .when(strong, |d| d.bg(theme::calm().accent).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.9)))
-                .when(!strong, |d| d.bg(glass::pane()).shadow(glass::pane_shadow()).text_color(glass::ink()).hover(|s| s.bg(rgb(0xffffff))))
-                .child(label)
-                .child(
-                    div()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
-                        .when(strong, |d| d.text_color(rgb(0xf7d9cd)))
-                        .when(!strong, |d| d.text_color(glass::faint()))
-                        .child(keys),
-                )
-        };
+        let stop_id = id.to_string();
+        let open_id = id.to_string();
         div()
             .flex_none()
-            .mx(px(24.))
-            .mt(px(8.))
-            .p(px(14.))
-            .rounded(px(14.))
-            .bg(rgba(0xfff3e8d9))
-            .shadow(glass::pane_shadow())
+            .h(px(44.))
+            .px(px(14.))
             .flex()
-            .flex_col()
-            .gap(px(10.))
+            .items_center()
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(glass::ask())
-                    .child(svg().path(icon("bell")).size(px(14.)).text_color(glass::ask()))
-                    .child("Needs you")
-                    .child(div().font_weight(FontWeight::NORMAL).font_family(theme::MONO).text_size(px(12.)).text_color(glass::quiet()).child(a.tool.clone()))
-                    .when(more > 0, |d| {
-                        d.child(div().ml_auto().font_weight(FontWeight::NORMAL).text_color(glass::quiet()).child(format!("+{more} more")))
-                    }),
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(t.text3)
+                    .child(glass::kbd("esc"))
+                    .child("Back"),
             )
-            .child(div().text_size(px(14.5)).text_color(glass::ink()).child(a.title.clone()))
-            .when_some(a.detail.clone(), |d, detail| {
+            .child(div().flex_1())
+            .when(running, |d| {
                 d.child(
-                    div()
-                        .px(px(10.))
-                        .py(px(7.))
-                        .rounded(px(9.))
-                        .bg(rgba(0xffffffb3))
-                        .font_family(theme::MONO)
-                        .text_size(px(12.5))
-                        .line_height(px(18.))
-                        .text_color(glass::ink())
-                        .child(detail),
+                    action_button("quick-stop", "Stop", format!("{p}."), Tone::Secondary)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(QuickEvent::Stop(stop_id.clone())))),
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(button("quick-deny", "Deny", format!("{p}N"), false).on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))))
-                    .child(button("quick-allow", "Allow", format!("{p}Y"), true).on_click(cx.listener(|this, _, _, cx| this.answer(true, cx)))),
+                action_button("quick-open", "Open in kunai", format!("{p}\u{21b5}"), Tone::Quiet)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(QuickEvent::OpenInApp(open_id.clone())))),
             )
-            .with_animation(ElementId::Name(format!("ask-{}", a.id).into()), motion::arrive(motion::SETTLE), |d, p| {
-                d.opacity(p).relative().top(px(motion::travel::RISE * (1. - p)))
-            })
             .into_any_element()
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::split_live;
-
-    #[test]
-    fn a_command_is_set_apart_from_its_verb() {
-        assert_eq!(split_live("Running npm test -- table.spec.ts"), ("Running", Some("npm test -- table.spec.ts")));
-        assert_eq!(split_live("Tested go test ./..."), ("Tested", Some("go test ./...")));
-        assert_eq!(split_live("Writing the wrap-around test"), ("Writing the wrap-around test", None));
-        // A verb alone, or one that only starts a longer word, is left whole.
-        assert_eq!(split_live("Running"), ("Running", None));
-        assert_eq!(split_live("Ranking the rows"), ("Ranking the rows", None));
-    }
+/// The live activity as one quiet line: a spinner, the verb, and what it is
+/// acting on in mono, cut in the middle so both ends show.
+fn live_line(label: &str) -> AnyElement {
+    let t = theme::calm();
+    let (verb, target) = split_live(label);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .text_color(t.text2)
+        .child(Spinner::new("quick-live", t.run_soft, t.run).sized(12.))
+        .child(div().flex_none().child(SharedString::from(verb)))
+        .when_some(target, |d, c| {
+            d.child(div().min_w_0().font_family(theme::MONO).text_size(px(12.)).text_color(t.text3).truncate().child(SharedString::from(c)))
+        })
+        .into_any_element()
 }
