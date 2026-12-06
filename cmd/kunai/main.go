@@ -49,8 +49,10 @@ func main() {
 	tgToken := flag.String("telegram-token", os.Getenv("KUNAI_TELEGRAM_TOKEN"), "Telegram bot token (empty disables the bot)")
 	tgAllowed := flag.String("telegram-allow", os.Getenv("KUNAI_TELEGRAM_ALLOW"), "comma-separated Telegram user ids allowed to drive kunai")
 	flag.BoolVar(&cfg.TelegramDetail, "telegram-detail", envBool("KUNAI_TELEGRAM_DETAIL", false), "send tool inputs and outputs to Telegram (file contents and command output leave the machine)")
-	flag.BoolVar(&cfg.NativeCodex, "native-codex", envBool("KUNAI_NATIVE_CODEX", true), "route a Codex provider through kunai's own in-process proxy instead of the CLIProxyAPI sidecar (default on; falls back to the sidecar if the Codex login is missing)")
-	flag.BoolVar(&cfg.NativeGrok, "native-grok", envBool("KUNAI_NATIVE_GROK", true), "route a Grok provider through kunai's own in-process proxy, reading the grok CLI login (default on; falls back to the sidecar if the login is missing)")
+	// Accepted and ignored: Codex and Grok always run on kunai's own proxies now.
+	// Kept so a service file that still passes them does not stop kunai starting.
+	flag.Bool("native-codex", true, "no effect (kept for older service files)")
+	flag.Bool("native-grok", true, "no effect (kept for older service files)")
 	useNode := flag.Bool("tsnet", envBool("KUNAI_TSNET", false), "join your tailnet as a device of its own and serve the app there on 443, with no Tailscale app needed on this machine")
 	nodeName := flag.String("tsnet-hostname", os.Getenv("KUNAI_TSNET_HOSTNAME"), "device name for -tsnet (default kunai-<this machine>)")
 	flag.String(optionsFlag, "", "read startup options from this JSON file ({args, env, log}); a leading ~/ is the home folder. Used by the Mac app's background agent")

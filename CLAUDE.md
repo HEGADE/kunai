@@ -110,14 +110,14 @@ The native-provider work (Codex and Grok in-process proxies, native Codex login,
 Codex/Grok quota) shipped to `main` in **v1.0.0**, was **reverted** as too buggy
 (`main` went Claude-only for v1.0.2), then soaked and hardened on `nightly` and
 **shipped back to `main` in v1.1.0** -- this time on the path a provider session
-actually takes, because the native proxies are now **on by default**
-(`-native-codex`/`-native-grok` default true, falling back to the CLIProxyAPI
-sidecar only if the login is missing). The v1.0.0 bug was that native was off by
-default, so the default path used the unfixed sidecar; every hardening below is on
-by default now. Kimi is not built (no subscription). Providers are default-on but
-inert for a Claude-only user: the sidecar download is skipped when no provider is
-configured (`anyProviderNeedsSidecar`), so a stable install that never adds a
-provider is unaffected by the re-ship.
+actually takes, because the native proxies are now **on by default**. The v1.0.0
+bug was that native was off by default, so the default path used the unfixed
+sidecar; every hardening below is on by default now. The downloaded sidecar has
+since been **removed outright** (see "proxy-backed providers" below): Codex and
+Grok run only on kunai's own proxies, each with its own in-app sign-in, and
+`-native-codex`/`-native-grok` are accepted and ignored so an older service file
+cannot stop kunai starting. Kimi is not built (no subscription). Providers are
+inert for a Claude-only user: a proxy is a loopback port opened on first use.
 
 The re-ship hardens the seam the CLI cannot see, because pointing `claude` at a
 non-Claude backend means the CLI packs context to Claude's window while the upstream
@@ -477,47 +477,71 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   at first paint and **zero** over the next 40 idle seconds, a hover held for six
   seconds without the chart being rebuilt under it, and no refetch at all on
   leave-and-return inside the window.
-- `internal/server/providers.go`, `cliproxy.go`, `cliproxy_login.go`:
-  **proxy-backed providers**, so one machine can run non-Claude models (Codex,
-  Grok, Kimi) without leaving the `claude` agent. The whole idea rests on one
-  fact: kunai keeps driving `claude`; only the model endpoint it calls out to
-  changes. `claude` honours `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` and the
-  per-slot `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, so pointing it at a
-  local CLIProxyAPI (github.com/router-for-me/CLIProxyAPI) that fronts those
-  subscriptions keeps every tool, permission, edit, and bash call intact and
-  swaps only the brain. A `Provider` (name + base_url + token + slot->model map)
-  compiles to a `CLIProfile` whose `Env` carries exactly those vars, so it flows
-  through the *entire* existing session/switch/loop machinery unchanged; the only
-  special-casing is `isProxyProfile` (true when the env has a base URL), which
-  skips the OAuth sign-in preflight and the `/usage` poll (neither means anything
-  for a proxied account). A provider left with a blank base_url points at the
-  **managed sidecar** kunai runs itself (`cliproxyManager`): it downloads a
-  pinned CLIProxyAPI release, verifies it against a hardcoded sha256 (all four
-  platforms pinned; a mismatch is refused), on macOS ad-hoc codesigns it (Apple
-  Silicon kills an unsigned binary on exec, so the same signing is applied to
-  `install.sh`'s prebuilt download and to `update.go`'s self-update), writes a
-  localhost-only config on a free ephemeral port, and supervises the process for
-  the server's lifetime (restart on crash, stop on shutdown). Because the port is
-  assigned asynchronously, `ensureCLIProxyReady` blocks a provider session create
-  (and account-switch-to-a-provider) until the sidecar has a real address, or the
-  baked `ANTHROPIC_BASE_URL` would be empty and the session would hang. Providers
-  default to `session.ProviderPermissionMode` (auto), and `restart()` re-applies
-  it whenever the account is proxy-backed, so a Codex/Grok session starts with the
-  same hands-off safe-command behavior as Claude. The native proxies handle the
-  CLI's non-streaming Bash safety-classifier call correctly; the cost is one
-  extra provider model call for each non-obvious Bash command. `cliproxy_login.go`
-  authorizes a provider from the app: it runs the sidecar's own
-  `-codex-login`/`-xai-login`/`-kimi-login` under
-  `--no-browser`, scrapes the OAuth URL from stdout, and bridges the localhost
-  callback with the same `loopbackTarget`/`codeFromPaste`/`forwardLoopback`
-  helpers the Claude account login uses; the sidecar's file watcher loads the new
-  credential with no restart. The composer shows a provider session's real model
+- `internal/server/providers.go`, `nativeproxy.go`, `providerlogin.go`,
+  `providerlogins.go`: **proxy-backed providers**, so one machine can run
+  non-Claude models (Codex, Grok, GLM) without leaving the `claude` agent. The
+  whole idea rests on one fact: kunai keeps driving `claude`; only the model
+  endpoint it calls out to changes. `claude` honours
+  `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` and the per-slot
+  `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, so pointing it at an endpoint
+  that speaks the Messages API keeps every tool, permission, edit, and bash call
+  intact and swaps only the brain. A `Provider` (name + base_url + token +
+  slot->model map) compiles to a `CLIProfile` whose `Env` carries exactly those
+  vars, so it flows through the *entire* existing session/switch/loop machinery
+  unchanged; the only special-casing is `isProxyProfile` (true when the env has a
+  base URL), which skips the OAuth sign-in preflight and the `/usage` poll.
+  `providerProfile` routes a provider one of three ways and there is no fourth: an
+  endpoint of its own (GLM, or any non-loopback base_url) is used as given; a
+  Codex or Grok model runs on kunai's own proxy for it (`localCodex`/`localGrok`,
+  a loopback port in this process); and anything else is pointed at a proxy that
+  answers every request with why kunai cannot run it. A loopback base_url counts
+  as none, because that is the dead address the old sidecar saved. This replaced
+  a **downloaded sidecar** (a 40MB third-party proxy fetched, checksummed,
+  codesigned and supervised as a child process) that the native proxies had made
+  redundant for sessions while it lived on as a fallback: a model-list request
+  from Settings, or saving any Codex/Grok provider, still started it, so machines
+  whose providers all ran native downloaded and ran it for nothing, and a kunai
+  killed hard left it orphaned on its port.
+  `localProxy` (`nativeproxy.go`) **finds the login on every request** rather
+  than once at start: a sign-in made after kunai started works without a
+  restart (the old proxy kept the first file it found for life), and a provider
+  with no login answers at once with how to sign in, as a non-retryable 400,
+  because `claude` retries anything else for minutes under "Thinking". The
+  lookup is a glob and a stat. `providerlogins.go` is the ONE answer to "which
+  login": the proxy and the quota readers both read it, so they cannot drift
+  (they had: the Grok quota read only `~/.grok/auth.json` and never saw an
+  in-app login). In-app logins live in `<dataDir>/cliproxy/auth`, a historical
+  name kept because renaming it would sign everybody out on update. Order for
+  Grok: `grok-*.json` (kunai's own sign-in, refreshable), `xai-*.json` (the old
+  sidecar sign-in, usable until its token lapses), then the grok CLI's file.
+  **The proxies and the quota readers share one token manager per file**
+  (`managerFor`). The proxies used to build their own, which for Grok is the
+  exact clash its rotation rule forbids: xAI revokes the old refresh token on
+  each refresh, so two managers refreshing one file revoke each other. A fresh
+  sign-in calls `Forget` on that path so the shared manager rereads it.
+  Sign-in from the app (`providerlogin.go`): **Codex** is kunai's PKCE flow
+  (`codex/login.go`, localhost:1455 callback or the pasted callback URL);
+  **Grok** is xAI's device flow (`grok/login.go`): kunai asks auth.x.ai for a
+  code, the person approves it on xAI's page, kunai polls the token endpoint.
+  Nothing comes back through kunai and nothing listens on a port, so it works the
+  same from a phone; the start answer says `approve: true` and carries the code,
+  and both clients show a wait with the code instead of a paste field. The login
+  is saved in the grok CLI's own shape (issuer and client id included) because
+  that is the shape the refresh can use; discovery endpoints off `x.ai` are
+  refused, since the token endpoint is where the secrets go. A provider with no
+  working login, or a model kunai cannot run, is refused at session create and
+  at account switch (`providerLoginRefusal`, 409) while nothing has started.
+  Providers default to `session.ProviderPermissionMode` (auto), and `restart()`
+  re-applies it whenever the account is proxy-backed. The native proxies handle
+  the CLI's non-streaming Bash safety-classifier call correctly; the cost is one
+  extra provider model call for each non-obvious Bash command.
+  The composer shows a provider session's real model
   (from `/api/stats` `provider_models`) and lets you switch it
   (`/api/sessions/{id}/provider-model` updates the mapping and respawns), since
   the Claude-tier picker is meaningless there. `codexusage.go` puts a Codex
   provider's ChatGPT quota on the dashboard, the same two numbers Claude shows:
   the proxy exposes no rate-limit info and there is no `codex /usage` to shell, so
-  kunai reads the account's OAuth token (the managed sidecar's own, else
+  kunai reads the account's OAuth token (the in-app login, else
   `~/.codex/auth.json`) and calls ChatGPT's `wham/usage` backend endpoint, the one
   CodexBar reads. This is the single place kunai reads a login it otherwise only
   shells, and it is read-only, only to show a number.
@@ -549,11 +573,11 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   really is so the label is honest too. Confirmed end to end on Codex (login,
   session, model switch, account switch, and a real 17% quota reading) by an
   automated Playwright pass, which also caught the `send on closed channel`
-  respawn crash fixed in `driver.go`. **Tested for Codex only; Grok and Kimi ride
-  the same path but are unverified.**
+  respawn crash fixed in `driver.go`. **Tested for Codex only; Grok rides the
+  same path.**
 - `internal/cliproxy/codex`, `internal/cliproxy/grok`: the **native provider
-  proxies**, kunai's own in-process replacement for the CLIProxyAPI sidecar, so a
-  Codex or Grok provider needs no 40MB download at all. The whole idea rests on one
+  proxies**, kunai's own in-process replacement for the sidecar it used to
+  download, so a Codex or Grok provider needs no 40MB download at all. The whole idea rests on one
   measured fact: the 40MB sidecar IS the Anthropic<->provider translator matrix, so
   embedding its SDK does not shrink anything (kunai 9.3->37.7MB), but porting only
   the ~1500-LOC claude<->responses translator does (+0.41MB). `codex` ports that
@@ -566,10 +590,8 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   xAI endpoint (`cli-chat-proxy.grok.com`), the grok CLI token (`~/.grok/auth.json`,
   refreshed via its OIDC issuer), and the `xai-grok-cli` headers. `internal/server/
   nativecodex.go`/`nativegrok.go` serve each on a localhost port and `providerProfile`
-  bakes it as the provider's `ANTHROPIC_BASE_URL`; `anyProviderNeedsSidecar` skips the
-  download on boot and create when every provider is native or external. Both are
-  opt-in and off by default (`-native-codex`/`KUNAI_NATIVE_CODEX=1`,
-  `-native-grok`/`KUNAI_NATIVE_GROK=1`). Live-proven against real Codex and real Grok:
+  bakes it as the provider's `ANTHROPIC_BASE_URL`. They are the only path now.
+  Live-proven against real Codex and real Grok:
   single-turn, multi-turn tool use, reasoning-signature replay (Codex accepts the
   replayed signature, so the reference's replay cache is unnecessary here because the
   claude CLI replays reasoning itself), the real `claude` CLI end to end, and a full
@@ -1894,8 +1916,8 @@ Behavioral invariants that were bugs before (do not regress):
   model error, with a second switch (another full re-read) the only way back.
   It asks the native proxies' own token code, the same call a turn makes, and
   refuses (409, with how to sign in again) only when that code reports the
-  login DEAD: a network blip, or a provider on the sidecar or its own
-  endpoint, lets the switch go ahead, because refusing then sends somebody to
+  login MISSING or DEAD (or the model is one kunai cannot run): a network blip,
+  or a provider with an endpoint of its own, lets the switch go ahead, because refusing then sends somebody to
   sign in to a login that is fine.
 - The thermal guardian (`internal/server/guardian.go`) is a whole-machine safety
   net for unattended work, not a loop feature: a loop or a session a phone walked

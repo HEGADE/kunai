@@ -226,7 +226,7 @@ func TestGrokSignedOutClassified(t *testing.T) {
 	}
 	var f usageFailure
 	f.reportLogin(time.Now(), time.Minute, "grok quota", "grok login could not be refreshed (Invalid or unknown refresh token)", true)
-	tr := providerTrouble(f.reason(), f.signedOut(), "run grok on linux to sign in")
+	tr := providerTrouble(f.reason(), f.signedOut(), "sign in to Grok again from Providers")
 	b := tr.body("Grok")
 	if b["status"] != "Signed out" || b["detail"] == nil || !strings.HasPrefix(b["unavailable"].(string), "Signed out") {
 		t.Errorf("body = %v", b)

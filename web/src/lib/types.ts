@@ -67,13 +67,13 @@ export interface CLIProfile {
   dir?: string // the account's Claude config folder (what separates two logins)
 }
 
-// A proxy-backed model source (Codex/Grok/Kimi). It runs the same `claude` agent
-// pointed at a local proxy; only the model behind it changes. Which proxy is the
-// server's choice -- kunai's own for Codex and Grok, the CLIProxyAPI sidecar for
-// Kimi -- and nothing here depends on it. Mirrors the Go Provider struct.
+// A proxy-backed model source (Codex, Grok, GLM). It runs the same `claude`
+// agent pointed at another endpoint; only the model behind it changes: kunai's
+// own proxy for Codex and Grok, the provider's own for GLM. Mirrors the Go
+// Provider struct.
 export interface Provider {
   name: string
-  base_url: string // ANTHROPIC_BASE_URL, e.g. http://127.0.0.1:8317
+  base_url: string // ANTHROPIC_BASE_URL; blank for kunai's own proxy
   // ANTHROPIC_AUTH_TOKEN. Sent when saving, never received: the server answers
   // with has_token instead, so a pasted key does not leave the machine again.
   token?: string

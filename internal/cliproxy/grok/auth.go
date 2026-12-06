@@ -27,9 +27,9 @@ import (
 
 // errGrokReauth is the error returned when the grok login is dead (expired with no
 // working refresh). Its message tells the user the one thing that fixes it, so the
-// app surfaces "run `grok` to sign in again" instead of a bare upstream 401.
+// app surfaces "sign in to Grok again" instead of a bare upstream 401.
 func errGrokReauth(detail string) error {
-	return &reauthError{fmt.Sprintf("%s -- run `grok` on this machine to sign in again", detail)}
+	return &reauthError{fmt.Sprintf("%s -- sign in again to Grok in Settings, Providers", detail)}
 }
 
 // reauthError is a dead login, typed so a caller can say "Signed out" without

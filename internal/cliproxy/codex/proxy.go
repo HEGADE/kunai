@@ -50,7 +50,7 @@ type Proxy struct {
 // dir kunai wrote, false for a shared ~/.codex/auth.json).
 func NewProxy(tokenPath string, owns bool) *Proxy {
 	return &Proxy{
-		tokens:  newTokenManager(tokenPath, owns),
+		tokens:  managerFor(tokenPath, owns), // shared with the quota reader, so two refreshes never race
 		baseURL: defaultCodexBaseURL,
 		client:  &http.Client{Timeout: 10 * time.Minute}, // a turn can be long
 	}

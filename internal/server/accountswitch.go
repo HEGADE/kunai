@@ -83,9 +83,6 @@ func (s *Server) handleSetAccount(w http.ResponseWriter, r *http.Request) {
 			"There is no account or provider called "+req.Name+" on this machine any more. Reload and pick again.")
 		return
 	}
-	if s.isProviderName(req.Name) {
-		s.ensureCLIProxyReady(req.Name) // only if THIS provider needs the sidecar
-	}
 	if strings.EqualFold(target.Name, sess.Meta().CLI) {
 		writeJSON(w, http.StatusOK, sess.Meta()) // already on it
 		return

@@ -38,7 +38,7 @@ func TestProviderLoginRefusal(t *testing.T) {
 			if (why != "") != c.refuse {
 				t.Fatalf("refusal %q, want refused=%v", why, c.refuse)
 			}
-			if c.refuse && !strings.Contains(why, "`grok`") {
+			if c.refuse && !strings.Contains(why, "Sign in to Grok") {
 				t.Fatalf("the refusal %q does not say how to sign in again", why)
 			}
 		})

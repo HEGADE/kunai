@@ -86,7 +86,7 @@ const (
 )
 
 // hostLabel names this machine the way the app does, so a fix read from
-// another machine ("run grok on linux") says where to run it.
+// another machine ("no Grok login on linux") says which machine it means.
 func hostLabel() string {
 	h, _ := os.Hostname()
 	if i := strings.IndexByte(h, '.'); i > 0 {
@@ -202,7 +202,7 @@ func troubleOf(err error) usageTrouble {
 // provider is signed into again.
 func providerTrouble(reason string, signedOut bool, fix string) usageTrouble {
 	if signedOut {
-		// The login errors end in their own "-- run grok ... to sign in again";
+		// The login errors end in their own "-- sign in again to Grok ...";
 		// the fix says that already, so the detail keeps only the cause.
 		if i := strings.Index(reason, " -- "); i > 0 {
 			reason = reason[:i]
