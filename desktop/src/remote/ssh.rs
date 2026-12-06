@@ -16,6 +16,9 @@ use std::time::Duration;
 
 #[derive(Clone)]
 pub enum Auth {
+    /// The keys this computer already has: the ssh agent's, then the
+    /// default files in ~/.ssh, each tried in turn, as `ssh` itself does.
+    Mine,
     /// A private key file, and its passphrase if it has one ("" if not).
     Key { path: PathBuf, passphrase: String },
     Password(String),
@@ -24,6 +27,7 @@ pub enum Auth {
 impl std::fmt::Debug for Auth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Auth::Mine => f.write_str("Mine"),
             Auth::Key { path, .. } => write!(f, "Key({})", path.display()),
             Auth::Password(_) => f.write_str("Password"),
         }
@@ -47,7 +51,7 @@ impl Target {
     pub fn password(&self) -> Option<&str> {
         match &self.auth {
             Auth::Password(p) => Some(p),
-            Auth::Key { .. } => None,
+            Auth::Mine | Auth::Key { .. } => None,
         }
     }
 }
@@ -65,6 +69,9 @@ pub enum ConnectError {
     Rejected(String),
     /// The key file itself is the problem.
     BadKey(String),
+    /// "My keys" was asked for and none of them was accepted (or there were
+    /// none): not a failure, the sheet asks for a password or a key file.
+    NoKeyWorked(String),
 }
 
 impl std::fmt::Display for ConnectError {
@@ -72,7 +79,9 @@ impl std::fmt::Display for ConnectError {
         match self {
             ConnectError::UnknownHost { fingerprint, .. } => write!(f, "this machine's key is new to this app ({fingerprint})"),
             ConnectError::HostKeyChanged { fingerprint, .. } => write!(f, "this machine's key has changed (now {fingerprint})"),
-            ConnectError::Unreachable(s) | ConnectError::Rejected(s) | ConnectError::BadKey(s) => f.write_str(s),
+            ConnectError::Unreachable(s) | ConnectError::Rejected(s) | ConnectError::BadKey(s) | ConnectError::NoKeyWorked(s) => {
+                f.write_str(s)
+            }
         }
     }
 }
@@ -177,7 +186,7 @@ async fn connect(t: &Target, store: &KnownHosts) -> Result<Handle<Handler>, Conn
     // without a round trip.
     let key = match &t.auth {
         Auth::Key { path, passphrase } => Some(load_key(path, passphrase)?),
-        Auth::Password(_) => None,
+        Auth::Mine | Auth::Password(_) => None,
     };
     let config = Arc::new(client::Config {
         inactivity_timeout: Some(Duration::from_secs(600)),
@@ -208,15 +217,14 @@ async fn connect(t: &Target, store: &KnownHosts) -> Result<Handle<Handler>, Conn
         }
     };
     let ok = match (&t.auth, key) {
+        (Auth::Mine, _) => {
+            if !mine(&mut handle, &t.user).await? {
+                return Err(ConnectError::NoKeyWorked(format!("None of your keys opened {}.", t.host)));
+            }
+            true
+        }
         (Auth::Key { .. }, Some(key)) => {
-            // Only an RSA key has a hash to choose, and asking waits on the
-            // server's extension list, which some servers never send.
-            let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.ok().flatten().flatten() } else { None };
-            let res = handle
-                .authenticate_publickey(&t.user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
-                .map_err(|e| ConnectError::Unreachable(e.to_string()))?;
-            if !res.success() {
+            if !with_key(&mut handle, &t.user, key).await? {
                 return Err(ConnectError::Rejected(format!(
                     "{} did not accept this key for {}. Is its public half in ~/.ssh/authorized_keys there?",
                     t.host, t.user
@@ -231,6 +239,53 @@ async fn connect(t: &Target, store: &KnownHosts) -> Result<Handle<Handler>, Conn
         return Err(ConnectError::Rejected(format!("{} did not accept the password for {}.", t.host, t.user)));
     }
     Ok(handle)
+}
+
+/// One private key, offered and signed with.
+async fn with_key(handle: &mut Handle<Handler>, user: &str, key: russh::keys::PrivateKey) -> Result<bool, ConnectError> {
+    // Only an RSA key has a hash to choose, and asking waits on the server's
+    // extension list, which some servers never send.
+    let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.ok().flatten().flatten() } else { None };
+    let res = handle
+        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+        .await
+        .map_err(|e| ConnectError::Unreachable(e.to_string()))?;
+    Ok(res.success())
+}
+
+/// "My keys": every key the ssh agent holds, then the default key files that
+/// open without a passphrase, until one is accepted. A key with a passphrase
+/// is skipped rather than asked about; that is what Key file is for.
+async fn mine(handle: &mut Handle<Handler>, user: &str) -> Result<bool, ConnectError> {
+    #[cfg(unix)]
+    if let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_env().await
+        && let Ok(ids) = agent.request_identities().await
+    {
+        for id in ids {
+            let key = id.public_key().into_owned();
+            let hash = if key.algorithm().is_rsa() { handle.best_supported_rsa_hash().await.ok().flatten().flatten() } else { None };
+            // An agent that declines to sign is one key fewer, not a failure.
+            if let Ok(res) = handle.authenticate_publickey_with(user, key, hash, &mut agent).await
+                && res.success()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    let Some(home) = crate::userdirs::home() else { return Ok(false) };
+    for path in default_key_files(&home) {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(key) = russh::keys::decode_secret_key(&text, None) else { continue };
+        if with_key(handle, user, key).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The private key files `ssh` tries by default, in its order.
+pub fn default_key_files(home: &std::path::Path) -> Vec<PathBuf> {
+    ["id_ed25519", "id_ecdsa", "id_rsa"].iter().map(|n| home.join(".ssh").join(n)).collect()
 }
 
 /// Password sign-in, and keyboard-interactive when the server only takes the
@@ -268,7 +323,7 @@ async fn password(handle: &mut Handle<Handler>, user: &str, pw: &str) -> Result<
 }
 
 fn method_names(m: &[MethodKind]) -> String {
-    let names: Vec<&str> = m.iter().map(|k| <&str>::from(k)).collect();
+    let names: Vec<&str> = m.iter().map(<&str>::from).collect();
     if names.is_empty() { "nothing".into() } else { names.join(", ") }
 }
 
@@ -316,6 +371,14 @@ mod tests {
         assert!(!p.contains("hunter2"));
         let k = format!("{:?}", Auth::Key { path: "/k".into(), passphrase: "s3cret".into() });
         assert!(!k.contains("s3cret"));
+    }
+
+    #[test]
+    fn my_keys_are_the_ones_ssh_tries() {
+        let v = default_key_files(std::path::Path::new("/h"));
+        assert_eq!(v[0], PathBuf::from("/h/.ssh/id_ed25519"));
+        assert_eq!(v.len(), 3);
+        assert_eq!(format!("{:?}", Auth::Mine), "Mine");
     }
 
     #[test]
