@@ -635,7 +635,9 @@ impl Shell {
         self.probe_worktree(false, cx);
         self.poll_previews(false, cx);
         let Some(open) = self.open.as_ref() else { return };
+        let built = std::time::Instant::now();
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        crate::perf::since(crate::perf::Counter::BuildMicros, built);
         // Pictures, checkpoints and uploads go to the session's own server.
         let server = self.session_client(&open.id).map(|c| c.base().to_string());
         conv.server = server.clone();
@@ -683,7 +685,9 @@ impl Shell {
             c.set_server(server, cx);
             c.set_conversation_state(&conv, cx);
         });
+        let handed = std::time::Instant::now();
         self.conversation.update(cx, |v, cx| v.set_conversation(conv, cx));
+        crate::perf::since(crate::perf::Counter::SetMicros, handed);
     }
 
     /// (provider, the model it serves) when the session runs on a provider:
@@ -1609,6 +1613,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
         let side_bg = gpui::rgb(SIDE_BG);
         // Open or folded, the sidebar runs the full height (its top holds the

@@ -604,6 +604,7 @@ impl ChatState {
 
     /// The view model for this session.
     pub fn conversation(&self, now_ms: i64, versions: &HashMap<String, String>) -> Conversation {
+        crate::perf::count(crate::perf::Counter::BuildConversation);
         let running = self.running();
         let mut turns: Vec<Turn> = Vec::new();
         let mut edits: Vec<Vec<(String, Value)>> = Vec::new();

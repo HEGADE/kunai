@@ -176,6 +176,7 @@ impl Builder {
 }
 
 pub fn parse(src: &str) -> Vec<MdBlock> {
+    crate::perf::count(crate::perf::Counter::MarkdownParse);
     let mut b = Builder {
         stack: vec![Container::Root(Vec::new())],
         inline: None,

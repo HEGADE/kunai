@@ -447,6 +447,7 @@ impl ConversationView {
     }
 
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        crate::perf::count(crate::perf::Counter::RowRender);
         let t = theme::calm();
         let Some(row) = self.rows.get(ix).copied() else {
             return div().into_any_element();
@@ -563,6 +564,7 @@ impl Focusable for ConversationView {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::count(crate::perf::Counter::ConversationRender);
         bind_keys(cx);
         let t = theme::calm();
         if let Some(back) = self.focus_back.take()
