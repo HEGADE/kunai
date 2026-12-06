@@ -21,14 +21,19 @@ concurrency:
 jobs:
   nightly:
     runs-on: ubuntu-latest
+    # Shared with desktop.yml's publish job, which uploads to this release:
+    # an upload landing between the download and the delete below would be
+    # lost, so the two never interleave.
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 20
 
@@ -52,6 +57,42 @@ jobs:
           # Recreate the release+tag at this commit so its assets and `name`
           # (the build id) always reflect the newest nightly. The self-updater
           # pulls by fixed URL, so a brief gap during recreate is harmless.
+          # The desktop builds come from desktop.yml, which runs only when
+          # desktop/ changes, so carry the current ones across the recreate
+          # rather than dropping them on every other push.
+          #
+          # No release yet, or one without desktop files, is normal and goes
+          # on. Any other failure (the API or the network) is retried and
+          # then stops the job BEFORE the delete, or the recreated release
+          # would silently lose the desktop builds.
+          mkdir -p carry
+          state=""
+          for attempt in 1 2 3; do
+            if gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt 2> view.err; then
+              state=found; break
+            elif grep -qi 'release not found' view.err; then
+              state=none; break
+            fi
+            cat view.err
+            echo "reading the nightly release failed (attempt $attempt); retrying"
+            sleep 10
+          done
+          if [ -z "$state" ]; then
+            echo "::error::could not read the nightly release; not recreating it"
+            exit 1
+          fi
+          if [ "$state" = found ] && grep -q '^kunai-desktop-' assets.txt; then
+            ok=""
+            for attempt in 1 2 3; do
+              if gh release download nightly --repo "$GITHUB_REPOSITORY" --pattern 'kunai-desktop-*' --dir carry --clobber; then ok=1; break; fi
+              echo "download attempt $attempt failed; retrying"
+              sleep 10
+            done
+            if [ -z "$ok" ]; then
+              echo "::error::could not download the desktop builds to carry across; not recreating the release"
+              exit 1
+            fi
+          fi
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
           gh release create nightly \
             --repo "$GITHUB_REPOSITORY" \
@@ -61,4 +102,5 @@ jobs:
             --notes "Automated nightly build from the \`nightly\` branch. Not a stable release." \
             dist/kunai-linux-amd64 dist/kunai-linux-arm64 \
             dist/kunai-darwin-amd64 dist/kunai-darwin-arm64 \
-            dist/checksums.txt dist/install.sh
+            dist/checksums.txt dist/install.sh \
+            $(ls carry/kunai-desktop-* 2>/dev/null)

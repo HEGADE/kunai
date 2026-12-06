@@ -118,9 +118,13 @@ fn focus(id: &str) -> QuickFocus {
             project: Some("hiring".into()),
             state: Some(SessionState::Running),
             started_ms: Some(now_ms() - 21_000),
-            asked: Some("Paginate the table, 50 a page, keep the filters.".into()),
-            reply: "The table now asks for one page at a time and keeps the filters in the address, so a reload lands on the same page.".into(),
-            live: Some("Running npm test -- table.spec.ts".into()),
+            // A pasted terminal log, to prove it is clamped rather than
+            // taking the panel over.
+            asked: Some("The pagination test fails after the filter change, see below:\n\n$ npm test -- table.spec.ts\n> hiring@0.4.1 test\n> vitest run table.spec.ts\n FAIL  src/table/table.spec.ts > pagination > keeps the filters across pages\nAssertionError: expected 'page=2' to include 'status=open'\n    at src/table/table.spec.ts:88:31\n    at processTicksAndRejections (node:internal/process/task_queues:95:5)\n Test Files  1 failed (1)\n      Tests  1 failed | 23 passed (24)".into()),
+            reply: "The filters were dropped because the page link was built from the **path** alone, so moving to page 2 lost `status=open`. The table now asks for one page at a time and keeps every filter in the address, so a reload lands on the same page with the same rows.\n\nI am running the table suite again before touching the export, which builds its links the same way.".into(),
+            // A long command behind agent set-up, to prove the live line
+            // keeps to one quiet line.
+            live: Some("Running d=/home/ninja/.cargo/git/checkouts/zed-a70e2ad075855582/fff0cda/crates; grep -rn \"on_reopen\" $d/gpui/src/platform/mac/window.rs $d/gpui/src/app.rs".into()),
             ..Default::default()
         },
         _ => QuickFocus {

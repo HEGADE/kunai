@@ -17,7 +17,7 @@ pub mod deepgram;
 pub mod key;
 pub mod mic;
 #[cfg(target_os = "linux")]
-mod pulse;
+pub(crate) mod pulse;
 pub mod session;
 pub mod transcript;
 
@@ -61,6 +61,9 @@ impl VoiceError {
         match self {
             VoiceError::MicDenied | VoiceError::MicSilent if mac => {
                 ("kunai cannot hear the microphone. Allow it in Privacy & Security.".into(), Fix::Privacy)
+            }
+            VoiceError::MicDenied if cfg!(windows) => {
+                ("Windows refused the microphone. Allow desktop apps to use it in Privacy & security.".into(), Fix::Privacy)
             }
             VoiceError::MicDenied => ("The system refused the microphone.".into(), Fix::None),
             VoiceError::MicSilent => ("The microphone sends only silence. Check it is not muted.".into(), Fix::None),

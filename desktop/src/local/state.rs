@@ -75,7 +75,8 @@ pub fn working<'a>(states: impl IntoIterator<Item = &'a str>) -> usize {
     states.into_iter().filter(|s| matches!(*s, "running" | "awaiting_permission")).count()
 }
 
-#[cfg(test)]
+// Written in a Mac's paths, which is the only place this runs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::local::legacy::tests::tailnet;

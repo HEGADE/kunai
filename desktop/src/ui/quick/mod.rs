@@ -22,6 +22,8 @@ use gpui::{
     prelude::*, px, rgb, rgba, svg,
 };
 use std::time::Instant;
+mod ask;
+mod brief;
 mod clock;
 mod detail;
 mod frame;
@@ -201,6 +203,8 @@ pub struct QuickPanel {
     mode_changed: Instant,
     /// A sent reply, to say so for a moment.
     sent_at: Option<Instant>,
+    /// What you asked is shown whole rather than clamped.
+    asked_open: bool,
     /// Whether the one-second beat that moves running clocks is going.
     beating: bool,
     drag: Drag,
@@ -289,6 +293,7 @@ impl QuickPanel {
             shown: 0,
             mode_changed: Instant::now(),
             sent_at: None,
+            asked_open: false,
             beating: false,
             drag: Drag::Idle,
             moved: false,
@@ -429,7 +434,13 @@ impl QuickPanel {
         self.mode_changed = Instant::now();
         self.focus = None;
         self.sent_at = None;
-        self.reply.update(cx, |r, cx| r.set_text("", cx));
+        self.asked_open = false;
+        let to = self.sessions.iter().find(|s| s.id == id).map(|s| s.title.clone()).filter(|t| !t.trim().is_empty());
+        let placeholder = to.map(|t| format!("Reply to {t}")).unwrap_or_else(|| "Reply".into());
+        self.reply.update(cx, |r, cx| {
+            r.set_text("", cx);
+            r.set_placeholder(placeholder, cx);
+        });
         self.reply.update(cx, |r, cx| r.focus(window, cx));
         cx.emit(QuickEvent::Focus(id));
         cx.notify();

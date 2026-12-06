@@ -228,6 +228,7 @@ impl SettingsView {
                 let place = match self.voice.stored {
                     Some(key::Stored::File) => "in a file only you can read",
                     _ if cfg!(target_os = "macos") => "in the Keychain",
+                    _ if cfg!(windows) => "in Credential Manager",
                     _ => "in the system's password store",
                 };
                 rows::note(

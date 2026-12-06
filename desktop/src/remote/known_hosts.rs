@@ -31,14 +31,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("KUNAI_DESKTOP_DATA") {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    if cfg!(target_os = "macos") {
-        return home.join("Library/Application Support/kunai-desktop");
-    }
-    match std::env::var_os("XDG_DATA_HOME") {
-        Some(x) if !x.is_empty() => PathBuf::from(x).join("kunai-desktop"),
-        _ => home.join(".local/share/kunai-desktop"),
-    }
+    crate::userdirs::data_dir().unwrap_or_else(|| std::env::temp_dir().join("kunai-desktop"))
 }
 
 /// How a host is named in the file: a bare name on 22, `[name]:port` otherwise.

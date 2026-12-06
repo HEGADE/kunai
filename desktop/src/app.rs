@@ -2,6 +2,7 @@
 
 use crate::assets::Assets;
 use crate::theme;
+use crate::ui::onboarding::{self, Main};
 use crate::ui::shell::{Options, Shell};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
@@ -17,6 +18,10 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --session ID      open this live session at start
   --sidebar closed  start with the sidebar closed
   --fixture         show the reference screen without a server
+  --onboarding      show the welcome cards first, as a first run does
+  --self-update     check this app's channel for a newer build of the app,
+                    install it if there is one, and exit
+  --version         print the app's version and channel, and exit
   --server-check    say what the app would do about kunai's server on this
                     computer (take over an earlier install, start its own),
                     and exit; changes nothing
@@ -33,9 +38,23 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
 /// not the shell).
 static DRIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The server this run was started against, for Settings to show.
+static SERVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// --onboarding: the welcome deck at start whether or not this is a first run.
+static ONBOARDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn server() -> Option<&'static str> {
+    SERVER.get().map(String::as_str)
+}
+
 fn parse_args() -> Options {
     let mut opts = Options {
-        server: std::env::var("KUNAI_SERVER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SERVER.into()),
+        server: std::env::var("KUNAI_SERVER")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(crate::config::load().server).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| DEFAULT_SERVER.into()),
         fixture: false,
         collapsed: false,
         session: None,
@@ -63,11 +82,17 @@ fn parse_args() -> Options {
             "--session" => opts.session = Some(value("--session")),
             "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
             "--fixture" => opts.fixture = true,
+            "--onboarding" => ONBOARDING.store(true, std::sync::atomic::Ordering::Relaxed),
             "--server-check" => {
                 match crate::local::paths() {
                     Some(p) => print!("{}", crate::local::system::report(&p)),
                     None => eprintln!("kunai: no home folder"),
                 }
+                std::process::exit(0)
+            }
+            "--self-update" => std::process::exit(crate::update::cli()),
+            "--version" => {
+                println!("kunai desktop {} ({})", crate::update::VERSION, crate::update::CHANNEL);
                 std::process::exit(0)
             }
             "--cwd" => opts.cwd = Some(value("--cwd")),
@@ -104,10 +129,15 @@ pub const TRAFFIC_Y: f32 = 20.;
 
 pub fn run() {
     let opts = parse_args();
+    let _ = SERVER.set(opts.server.clone());
     crate::perf::start();
     let opts_fixture = opts.fixture;
     let server_is_default = opts.server == DEFAULT_SERVER;
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+    let app = gpui_platform::application().with_assets(Assets);
+    // Clicking the Dock icon while kunai runs with no window on screen brings
+    // the window back (see `keep_on_close`).
+    app.on_reopen(|cx| show_main_window(cx));
+    app.run(move |cx: &mut App| {
         if let Err(e) = load_fonts(cx) {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
@@ -135,6 +165,7 @@ pub fn run() {
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let deck = welcome_at_start(&opts);
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -147,7 +178,10 @@ pub fn run() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Shell::new(opts, window, cx)),
+            |window, cx| {
+                let shell = cx.new(|cx| Shell::new(opts, window, cx));
+                cx.new(|cx| Main::new(shell, deck, window, cx))
+            },
         )
         .expect("open the main window");
         // The quick panel's shortcut from anywhere on the computer. If the
@@ -161,17 +195,44 @@ pub fn run() {
             let ks: &'static str = Box::leak(ks.into_boxed_str());
             cx.bind_keys([KeyBinding::new(ks, ToggleQuick, None)]);
         }
+        keep_on_close(window, cx);
+        MAIN_WINDOW.with(|m| m.set(Some(window.into())));
         let main = window;
         let installed = crate::hotkey::install(
             &shortcut,
             move |cx| {
-                let _ = main.update(cx, |shell, _, cx| shell.toggle_quick(cx));
+                let _ = main.update(cx, |root, _, cx| root.shell.update(cx, |shell, cx| shell.toggle_quick(cx)));
             },
             cx,
         );
         if let Err(e) = installed {
             eprintln!("kunai: the quick panel shortcut {shortcut} is not available: {e}");
             crate::hotkey::set_error(Some(e));
+        }
+        // "Point at it": held, not pressed, so the shell hears both halves.
+        // Escape while pointing is a shortcut of its own, registered only
+        // while the overlay is up.
+        crate::ui::capture::bind_keys(cx);
+        crate::hotkey::on(crate::hotkey::Slot::Capture, move |pressed, cx| {
+            let _ = main.update(cx, |root, window, cx| {
+                root.shell.update(cx, |shell, cx| {
+                    if pressed {
+                        shell.capture_press(window, cx)
+                    } else {
+                        shell.capture_release(cx)
+                    }
+                })
+            });
+        });
+        crate::hotkey::on(crate::hotkey::Slot::CaptureCancel, move |pressed, cx| {
+            if pressed {
+                let _ = main.update(cx, |root, _, cx| root.shell.update(cx, |shell, cx| shell.capture_cancel(cx)));
+            }
+        });
+        let capture = crate::config::load().capture_shortcut;
+        if let Err(e) = crate::hotkey::set_slot(crate::hotkey::Slot::Capture, &capture) {
+            eprintln!("kunai: the point-at-it shortcut {capture} is not available: {e}");
+            crate::hotkey::set_slot_error(crate::hotkey::Slot::Capture, Some(e));
         }
         // kunai's own server on this Mac: start it, or offer to take over an
         // earlier install. Only from the app bundle, and only against the
@@ -182,9 +243,80 @@ pub fn run() {
         if preview || (!opts_fixture && server_is_default) {
             crate::ui::serversetup::check_on_launch(cx);
         }
+        // The app's own updates (src/update/): not over the fixture, which
+        // is a picture of the app rather than the app.
+        if !opts_fixture || std::env::var_os("KUNAI_DESKTOP_UPDATE_PREVIEW").is_some() {
+            crate::update::start(cx);
+        }
         if let Some(script) = DRIVE.get() {
             crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);
         }
         cx.activate(true);
     });
+}
+
+/// On a Mac the red button closes the window but the app keeps running, so
+/// the Dock icon keeps its dot. Closing kunai's only window used to destroy
+/// it, and clicking the Dock icon then had no window to bring back: the app
+/// looked alive and would not open. The Mac convention is that closing the
+/// main window only puts it away, so the red button (and Cmd+W) now hides the
+/// app instead, and the Dock icon or the quick panel brings the same window
+/// back with everything it was showing. Quitting is still Cmd+Q. Elsewhere,
+/// closing the window still quits, as people expect there.
+fn keep_on_close<V: 'static>(window: gpui::WindowHandle<V>, cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let _ = window.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, |_, cx| {
+            cx.hide();
+            false
+        });
+    });
+}
+
+/// The welcome deck to show at start, if any: a first run (not over the
+/// fixture, which is a picture of the app), or --onboarding. A first run is
+/// marked as started at once, so quitting halfway shows it again next time.
+fn welcome_at_start(opts: &Options) -> Option<onboarding::Options> {
+    let forced = ONBOARDING.load(std::sync::atomic::Ordering::Relaxed);
+    let first = !opts.fixture && crate::config::needs_onboarding();
+    if !forced && !first {
+        return None;
+    }
+    let mut deck = onboarding::Options::new(&opts.server);
+    if first {
+        deck.start_at = crate::config::load().onboarding_card;
+        crate::config::set_onboarded(false);
+    }
+    Some(deck)
+}
+
+/// Settings > This app > Show welcome again: the deck, in front of the shell.
+///
+/// Deferred: the button lives in the main window, so this runs while that
+/// window is handling the click, and updating a window from inside its own
+/// update fails. It failed silently, so the button did nothing at all.
+pub fn show_welcome(cx: &mut App) {
+    cx.defer(|cx| {
+        let Some(w) = MAIN_WINDOW.with(|m| m.get()).and_then(|w| w.downcast::<Main>()) else { return };
+        let server = server().unwrap_or(DEFAULT_SERVER).to_string();
+        if let Err(e) = w.update(cx, |root, window, cx| root.show_deck(onboarding::Options::new(&server), window, cx)) {
+            eprintln!("kunai: could not show the welcome cards: {e:#}");
+        }
+    });
+}
+
+thread_local! {
+    /// The main window, so bringing kunai back shows it rather than whichever
+    /// window happens to be first (the quick panel, say).
+    static MAIN_WINDOW: std::cell::Cell<Option<gpui::AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
+/// Brings kunai to the front with its main window showing.
+fn show_main_window(cx: &mut App) {
+    cx.activate(true);
+    if let Some(w) = MAIN_WINDOW.with(|m| m.get()) {
+        let _ = w.update(cx, |_, window, _| window.activate_window());
+    }
 }

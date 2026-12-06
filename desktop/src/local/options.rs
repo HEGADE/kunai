@@ -103,7 +103,8 @@ pub fn port_of(addr: Option<&str>) -> u16 {
     addr.and_then(|a| a.rsplit_once(':')).and_then(|(_, p)| p.parse().ok()).unwrap_or(PORT)
 }
 
-#[cfg(test)]
+// Written in a Mac's paths and shell, which is the only place this runs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::local::test_paths;

@@ -2659,6 +2659,13 @@ workspace and is not part of the Go build or the release workflow yet.
   models and prices live in `internal/server/glm.go`. A provider's 401/403 ends
   the turn at once (`internal/session/authfail.go`), because the CLI retries a
   401 ten times and a bad key otherwise read as minutes of "Thinking".
+- **One alert** (`ui/alert.rs`): the in-window toasts and the note that
+  floats over other apps after "Point at it" draw the same card, sized
+  before it is drawn (`alert::layout`), because the note's window must be
+  exactly as big as its card: a window larger than the card showed as a black
+  box wherever nothing composites. Where something does (a Mac, Wayland, an
+  X11 compositor owning `_NET_WM_CM_S<n>`) the window is see-through with room
+  for the shadow; elsewhere the window IS the card, square and unshadowed.
 - **The installer image** (`scripts/mac-dmg.sh`, called by `mac-bundle.sh`)
   is a drag-to-Applications window, and Finder is never driven to make it:
   `scripts/dmg-layout.py` writes the volume's `.DS_Store` and the background's
@@ -2753,6 +2760,13 @@ workspace and is not part of the Go build or the release workflow yet.
   is never decoration, never loops, and asks for frames only while it moves
   (an idle window still redraws about once in 30 seconds). It honours the
   system's reduced-motion setting and `KUNAI_REDUCE_MOTION=1`.
+- **The app updates itself** (`desktop/src/update/`, `desktop/README.md`
+  "Updates"): a stamped release build checks its channel at start, on focus
+  (at most once a minute) and every 15 minutes, never through GitHub's API
+  (the `/releases/latest` redirect and `kunai-desktop-checksums.txt`, which
+  names each asset's sha256 and build), verifies, and swaps itself in by
+  rename. `desktop/scripts/desktop-version.sh` is the one rule for the stamp;
+  `mac-publish.sh` and CI's mac job share every publish step.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app.
 

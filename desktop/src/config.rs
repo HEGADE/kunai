@@ -19,6 +19,26 @@ pub struct Config {
     /// The last four characters of the saved voice key, to show which key it
     /// is. The key itself is in the Keychain (src/voice/key.rs), never here.
     pub voice_key_end: String,
+    /// The keys held to point at something on screen and send it ("point
+    /// at it"), spelled like the quick panel's. Empty turns it off.
+    pub capture_shortcut: String,
+    /// The kunai this app reads its machines from, typed in Settings > This
+    /// app. Empty means this computer's own. A --server flag or KUNAI_SERVER
+    /// overrides it for one run.
+    pub server: String,
+    /// Whether the app downloads and installs its own updates (src/update/).
+    /// Check now in Settings still works with it off.
+    pub auto_update: bool,
+    /// Whether the welcome deck (ui/onboarding) has been finished or skipped.
+    /// A file written before the deck existed has no such field and reads as
+    /// true here, since its owner is already using the app; only a computer
+    /// with no file at all (or one the deck marked as started) sees it.
+    pub onboarded: bool,
+    /// The app's few small sounds (the welcome deck's swoosh). Off is silent.
+    pub sounds: bool,
+    /// The welcome card to come back to after the deck restarts the app
+    /// (a Screen Recording grant needs one). 0 once it is finished.
+    pub onboarding_card: usize,
 }
 
 impl Default for Config {
@@ -28,6 +48,12 @@ impl Default for Config {
             collapsed: Vec::new(),
             voice_hold_key: crate::voice::default_hold_key().to_string(),
             voice_key_end: String::new(),
+            capture_shortcut: default_capture_shortcut().to_string(),
+            server: String::new(),
+            auto_update: true,
+            onboarded: true,
+            sounds: true,
+            onboarding_card: 0,
         }
     }
 }
@@ -38,15 +64,15 @@ pub fn default_shortcut() -> &'static str {
     if cfg!(target_os = "macos") { "cmd+shift+space" } else { "ctrl+shift+space" }
 }
 
+/// Option+Shift+Space on a Mac, Alt+Shift+Space elsewhere: beside the
+/// voice key (Option+Space) and the quick panel, and held like the voice key.
+pub fn default_capture_shortcut() -> &'static str {
+    "alt+shift+space"
+}
+
 /// Where the file lives: the platform's place for an app's settings.
 pub fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let dir = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/kunai-desktop")
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("kunai-desktop")
-    };
-    Some(dir.join("config.json"))
+    Some(crate::userdirs::config_dir()?.join("config.json"))
 }
 
 /// The saved settings, or the defaults when there are none. A file that does
@@ -60,6 +86,30 @@ pub fn load() -> Config {
             Config::default()
         }),
         Err(_) => Config::default(),
+    }
+}
+
+/// Whether this computer should see the welcome deck: no settings file yet
+/// (a first run), or one the deck itself marked as started and not finished.
+/// Somebody who already pointed the app at a server is past it either way.
+pub fn needs_onboarding() -> bool {
+    let Some(p) = path() else { return false };
+    if !p.exists() {
+        return true;
+    }
+    let c = load();
+    !c.onboarded && c.server.is_empty()
+}
+
+/// Marks the deck as started (so quitting halfway shows it again) or done.
+pub fn set_onboarded(done: bool) {
+    let mut c = load();
+    c.onboarded = done;
+    if done {
+        c.onboarding_card = 0;
+    }
+    if let Err(e) = save(&c) {
+        eprintln!("kunai: could not save the app's settings: {e}");
     }
 }
 
@@ -83,7 +133,16 @@ mod tests {
     fn a_missing_field_takes_its_default() {
         let c: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(c.quick_shortcut, default_shortcut());
+        assert!(c.auto_update, "updates are on unless turned off");
         let c: Config = serde_json::from_str(r#"{"quick_shortcut":"alt+space"}"#).unwrap();
         assert_eq!(c.quick_shortcut, "alt+space");
+    }
+
+    #[test]
+    fn a_file_from_before_the_welcome_deck_counts_as_onboarded() {
+        let c: Config = serde_json::from_str(r#"{"server":""}"#).unwrap();
+        assert!(c.onboarded && c.sounds);
+        let c: Config = serde_json::from_str(r#"{"onboarded":false}"#).unwrap();
+        assert!(!c.onboarded);
     }
 }

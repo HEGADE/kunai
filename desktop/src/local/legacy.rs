@@ -120,7 +120,8 @@ impl Legacy {
     }
 }
 
-#[cfg(test)]
+// Written in a Mac's paths and shell, which is the only place this runs.
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
     use crate::local::test_paths;

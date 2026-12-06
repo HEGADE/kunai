@@ -61,15 +61,17 @@ impl Shell {
     pub(super) fn session_account(&self, id: &str) -> String {
         let heard = self.tab_session(id).map(|o| o.chat.cli.clone()).filter(|c| !c.is_empty());
         let listed = self.live.iter().find(|m| m.id == id).map(|m| m.cli.clone()).filter(|c| !c.is_empty());
-        heard.or(listed).unwrap_or_else(|| self.default_account())
+        heard.or(listed).unwrap_or_else(|| self.default_account_on(&self.machine_of(id)))
     }
 
-    /// Every account and provider on the machine, for the composer's account
+    /// Every account and provider on `machine`, for the composer's account
     /// menu: its mark, and what is known of its quota (read when the menu
     /// opens), so an account with no room, or a login that is dead, shows as
-    /// such before it is picked.
-    pub(super) fn account_choices(&self) -> Vec<AccountChoice> {
-        self.stats
+    /// such before it is picked. For a session that is the session's machine:
+    /// moving a session only ever moves it between accounts on the machine it
+    /// runs on.
+    pub(super) fn account_choices(&self, machine: &str) -> Vec<AccountChoice> {
+        self.stats_on(machine)
             .clis
             .iter()
             .map(|c| {
@@ -77,7 +79,7 @@ impl Shell {
                 let has_windows = quota.is_some_and(|u| u.session.is_some() || u.weekly.is_some());
                 AccountChoice {
                     name: c.clone(),
-                    brand: self.brand_for(c),
+                    brand: self.brand_on(machine, c),
                     // The shortest window is the one that stops a session first.
                     used: quota.and_then(|u| u.session.as_ref().or(u.weekly.as_ref())).map(|w| w.percent),
                     // Only a state worth stopping for: "no quota published"
@@ -98,7 +100,11 @@ impl Shell {
         if self.fixture_rows.is_some() {
             return; // fixture mode has its own quotas and no server to ask
         }
-        for cli in self.stats.clis.clone() {
+        // The accounts of the machine that is asked, or every name it does not
+        // have is a failed request and every one it has but the target lacks
+        // is never read.
+        let machine = session.as_deref().map(|id| self.machine_of(id)).unwrap_or_else(|| self.target.clone());
+        for cli in self.stats_on(&machine).clis.clone() {
             let name = cli.clone();
             let done = move |this: &mut Self, res: anyhow::Result<Usage>, cx: &mut Context<Self>| {
                 if let Ok(u) = res {
@@ -188,12 +194,16 @@ impl Shell {
         let t = theme::calm();
         let current = self.current_account();
         let in_session = self.screen == Screen::Session && self.open.is_some();
-        let machine = self.machine_label(&self.target);
-        let offline = self.machine_offline(&self.target);
+        // A session's panel is about the machine the session runs on, which
+        // is not always the one the window is pointed at.
+        let scope = if in_session { self.menu_machine() } else { self.target.clone() };
+        let stats = self.stats_on(&scope);
+        let machine = self.machine_label(&scope);
+        let offline = self.machine_offline(&scope);
 
         // Where you are: the machine, the account, and its quota.
         let quota = self.quotas.get(&current);
-        let model = self.stats.provider_models.get(&current).cloned();
+        let model = stats.provider_models.get(&current).cloned();
         let mut here = div()
             .px(px(12.))
             .pt(px(12.))
@@ -225,7 +235,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(crate::ui::brand::mark(self.brand_for(&current), 15.))
+                    .child(crate::ui::brand::mark(self.brand_on(&scope, &current), 15.))
                     .child(div().text_size(px(13.5)).child(current.clone()))
                     .children(model.map(|m| div().font_family(theme::MONO).text_size(px(11.5)).text_color(t.text3).child(m))),
             );
@@ -250,12 +260,12 @@ impl Shell {
         let mut card = panel(320.).p(px(0.)).child(here);
 
         // The other accounts, each with how full its 5-hour window is.
-        let others: Vec<String> = self.stats.clis.iter().filter(|c| **c != current).cloned().collect();
+        let others: Vec<String> = stats.clis.iter().filter(|c| **c != current).cloned().collect();
         if !others.is_empty() {
             card = card.child(sep()).child(label(if in_session { "Move this session to" } else { "New sessions on" }));
             let mut list = div().px(px(4.)).pb(px(4.)).flex().flex_col();
             for (i, cli) in others.into_iter().enumerate() {
-                let right: gpui::AnyElement = match (self.stats.provider_models.get(&cli), self.quotas.get(&cli).and_then(|u| u.session.as_ref())) {
+                let right: gpui::AnyElement = match (stats.provider_models.get(&cli), self.quotas.get(&cli).and_then(|u| u.session.as_ref())) {
                     (_, Some(w)) => div().flex().items_center().gap(px(6.)).child(bar(w.percent, 44.)).into_any_element(),
                     (Some(m), None) => div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(m.clone()).into_any_element(),
                     (None, None) => div().into_any_element(),
@@ -272,7 +282,7 @@ impl Shell {
                         .gap(px(8.))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::calm().sunk))
-                        .child(crate::ui::brand::mark(self.brand_for(&cli), 14.))
+                        .child(crate::ui::brand::mark(self.brand_on(&scope, &cli), 14.))
                         .child(div().flex_1().min_w_0().text_size(px(13.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(cli))
                         .child(right)
                         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
@@ -370,7 +380,7 @@ impl Shell {
         self.quotas.insert("Grok".into(), Usage { status: "Signed out".into(), cli: "Grok".into(), ..Default::default() });
         let account = "work".to_string();
         let choices = Choices {
-            groups: self.model_groups(&account, cx),
+            groups: self.model_groups(&account, &self.target.clone(), cx),
             brand: self.brand_for(&account),
             model: "opus".into(),
             effort: "high".into(),
@@ -378,7 +388,7 @@ impl Shell {
             placeholder: "",
             new_session: false,
             provider: false,
-            accounts: self.account_choices(),
+            accounts: self.account_choices(&self.target.clone()),
             account,
             moving: std::env::var_os("KUNAI_FIXTURE_MOVING").is_some(),
         };

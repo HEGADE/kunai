@@ -8,13 +8,54 @@ use super::rows;
 use super::SettingsView;
 use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, Window, div, prelude::*};
 
+/// Which of the app's own shortcuts a row is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Which {
+    /// Opens the quick panel.
+    Quick,
+    /// Held to point at something on screen and send it.
+    Capture,
+}
+
+impl Which {
+    fn slot(self) -> crate::hotkey::Slot {
+        match self {
+            Which::Quick => crate::hotkey::Slot::Quick,
+            Which::Capture => crate::hotkey::Slot::Capture,
+        }
+    }
+
+    fn saved(self) -> String {
+        let c = crate::config::load();
+        match self {
+            Which::Quick => c.quick_shortcut,
+            Which::Capture => c.capture_shortcut,
+        }
+    }
+
+    fn default(self) -> &'static str {
+        match self {
+            Which::Quick => crate::config::default_shortcut(),
+            Which::Capture => crate::config::default_capture_shortcut(),
+        }
+    }
+
+    fn key(self, s: &'static str) -> String {
+        match self {
+            Which::Quick => s.to_string(),
+            Which::Capture => format!("capture-{s}"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct State {
-    /// Waiting for the person to press the new shortcut.
-    recording: bool,
+    /// Waiting for the person to press the new shortcut, and for which.
+    recording: Option<Which>,
     focus: Option<FocusHandle>,
-    /// Why the last shortcut could not be taken.
-    error: Option<String>,
+    capture_focus: Option<FocusHandle>,
+    /// Why the last shortcut could not be taken, and for which.
+    error: Option<(Which, String)>,
 }
 
 /// A pressed key as the system hotkey service spells it ("ctrl+alt+k"), or
@@ -51,52 +92,75 @@ pub(super) fn shortcut_from(ev: &KeyDownEvent) -> Option<String> {
 
 impl SettingsView {
     /// Registers a new shortcut ("" turns it off) and keeps it for next time.
-    fn take_shortcut(&mut self, shortcut: String, cx: &mut Context<Self>) {
-        match crate::hotkey::set(&shortcut) {
+    fn take_shortcut(&mut self, which: Which, shortcut: String, cx: &mut Context<Self>) {
+        match crate::hotkey::set_slot(which.slot(), &shortcut) {
             Ok(()) => {
                 let mut config = crate::config::load();
-                config.quick_shortcut = shortcut.clone();
-                if let Err(e) = crate::config::save(&config) {
-                    self.app.error = Some(format!("It works now, but could not be saved for next time: {e}"));
-                } else {
-                    self.app.error = None;
+                match which {
+                    Which::Quick => config.quick_shortcut = shortcut.clone(),
+                    Which::Capture => config.capture_shortcut = shortcut.clone(),
                 }
-                crate::hotkey::set_error(None);
-                // Our own windows answer it too (the panel holds the keyboard
-                // while it is open), so bind it there as well.
-                if let Some(ks) = crate::hotkey::as_keystroke(&shortcut) {
+                self.app.error = crate::config::save(&config)
+                    .err()
+                    .map(|e| (which, format!("It works now, but could not be saved for next time: {e}")));
+                crate::hotkey::set_slot_error(which.slot(), None);
+                // Our own windows answer the quick panel's keys too (the
+                // panel holds the keyboard while it is open), so bind it there
+                // as well. Pointing is only ever held, which the system
+                // shortcut reports in full.
+                if which == Which::Quick
+                    && let Some(ks) = crate::hotkey::as_keystroke(&shortcut)
+                {
                     let ks: &'static str = Box::leak(ks.into_boxed_str());
                     cx.bind_keys([gpui::KeyBinding::new(ks, crate::app::ToggleQuick, None)]);
                 }
+                let off = match which {
+                    Which::Quick => "Quick panel shortcut off",
+                    Which::Capture => "Point at it is off",
+                };
                 if shortcut.is_empty() {
-                    crate::ui::shell::toast::success(cx, "Quick panel shortcut off", None);
+                    crate::ui::shell::toast::success(cx, off, None);
                 } else {
                     crate::ui::shell::toast::success(cx, "Shortcut changed", Some(crate::hotkey::display(&shortcut)));
                 }
             }
             Err(e) => {
-                self.app.error = Some(format!("{} is not available: {e}. Another app may already use it.", crate::hotkey::display(&shortcut)));
+                self.app.error =
+                    Some((which, format!("{} is not available: {e}. Another app may already use it.", crate::hotkey::display(&shortcut))));
             }
         }
-        self.app.recording = false;
+        self.app.recording = None;
         cx.notify();
     }
 
     pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![self.render_quick(window, cx), self.render_voice(window, cx), self.render_fleet(window, cx)];
+        let mut out = vec![
+            self.render_shortcut(Which::Quick, window, cx),
+            self.render_shortcut(Which::Capture, window, cx),
+            self.render_voice(window, cx),
+            self.render_server(window, cx),
+            self.render_fleet(window, cx),
+        ];
         out.extend(render_background(cx));
+        out.push(self.render_welcome(cx));
         out.push(self.render_about(cx));
         out
     }
 
-    fn render_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let current = crate::config::load().quick_shortcut;
+    /// One of the app's own shortcuts: what it is (set by pressing it rather
+    /// than by spelling it), and a switch to turn it off and on.
+    fn render_shortcut(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let current = which.saved();
         let on = !current.is_empty();
-        let focus = self.app.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        if self.app.recording {
+        let slot = match which {
+            Which::Quick => &mut self.app.focus,
+            Which::Capture => &mut self.app.capture_focus,
+        };
+        let focus = slot.get_or_insert_with(|| cx.focus_handle()).clone();
+        let recording = self.app.recording == Some(which);
+        if recording {
             focus.focus(window, cx);
         }
-        let recording = self.app.recording;
         let shown = if recording {
             "Press keys\u{2026}".to_string()
         } else if on {
@@ -105,52 +169,67 @@ impl SettingsView {
             "Off".to_string()
         };
         let keycap = rows::keycap(shown, recording);
+        let id = |s: &'static str| gpui::SharedString::from(which.key(s));
         let action = if recording {
-            rows::link("shortcut-cancel", "Cancel", cx.listener(|this, _, _, cx| {
-                this.app.recording = false;
+            rows::link(id("shortcut-cancel"), "Cancel", cx.listener(|this, _, _, cx| {
+                this.app.recording = None;
                 cx.notify();
             }))
         } else {
-            rows::link("shortcut-change", "Change", cx.listener(|this, _, _, cx| {
+            rows::link(id("shortcut-change"), "Change", cx.listener(move |this, _, _, cx| {
                 this.close_flows(cx);
-                this.app.recording = true;
+                this.app.recording = Some(which);
                 this.app.error = None;
                 cx.notify();
             }))
         };
         let shortcut_row = rows::row(true)
-            .id("shortcut-row")
+            .id(id("shortcut-row"))
             .track_focus(&focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if !this.app.recording {
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                if this.app.recording != Some(which) {
                     return;
                 }
                 cx.stop_propagation();
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                    this.app.recording = false;
+                    this.app.recording = None;
                     return cx.notify();
                 }
                 if let Some(s) = shortcut_from(ev) {
-                    this.take_shortcut(s, cx);
+                    this.take_shortcut(which, s, cx);
                 }
             }))
             .child(rows::label("Shortcut"))
             .child(rows::col().child(keycap).child(action));
-        let default = crate::config::default_shortcut();
-        let switch_row = rows::row(false).child(rows::label("Open from anywhere")).child(rows::switch_col(rows::switch(
-            "shortcut-on",
+        let default = which.default();
+        let switch_label = match which {
+            Which::Quick => "Open from anywhere",
+            Which::Capture => "Point from anywhere",
+        };
+        let switch_row = rows::row(false).child(rows::label(switch_label)).child(rows::switch_col(rows::switch(
+            id("shortcut-on"),
             on,
             !recording,
             // Off unregisters it; on brings back the default.
-            cx.listener(move |this, _, _, cx| this.take_shortcut(if on { String::new() } else { default.to_string() }, cx)),
+            cx.listener(move |this, _, _, cx| this.take_shortcut(which, if on { String::new() } else { default.to_string() }, cx)),
         )));
-        let error = self.app.error.clone().or_else(crate::hotkey::error);
+        let error = self.app.error.clone().filter(|(w, _)| *w == which).map(|(_, e)| e).or_else(|| crate::hotkey::slot_error(which.slot()));
+        let (title, about) = match which {
+            Which::Quick => ("Quick panel", "Opens the quick panel over anything, full-screen apps too."),
+            Which::Capture => (
+                "Point at it",
+                "Hold it and point at anything on screen, say what you want, and let go: the picture and your words go to the session open in kunai.",
+            ),
+        };
         let note = match error {
             Some(e) => rows::bad_note(e),
+            None if recording && which == Which::Capture => {
+                rows::note("Hold Ctrl, Alt or Cmd and press a key. It is held while you point. Escape cancels.", None)
+            }
             None if recording => rows::note("Hold Ctrl, Alt or Cmd and press a key. Escape cancels.", None),
-            None => rows::note("Opens the quick panel over anything, full-screen apps too.", None),
+            None => rows::note(about, None),
         };
-        rows::section("Quick panel", None, div().flex().flex_col().child(rows::group().child(shortcut_row).child(switch_row)).child(note))
+        rows::section(title, None, div().flex().flex_col().child(rows::group().child(shortcut_row).child(switch_row)).child(note))
             .into_any_element()
     }
 }

@@ -53,7 +53,7 @@ pub fn answers_as_app(url: &str, secs: u32) -> bool {
     }
 }
 
-fn launchctl(args: &[&str]) -> Result<(), String> {
+pub fn launchctl(args: &[&str]) -> Result<(), String> {
     let out = Command::new(LAUNCHCTL).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         return Ok(());
@@ -349,7 +349,8 @@ impl Mac {
     }
 }
 
-#[cfg(test)]
+// Written in a Mac's paths and shell, which is the only place this runs.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

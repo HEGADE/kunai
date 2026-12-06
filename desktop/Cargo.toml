@@ -36,6 +36,9 @@ unicode-segmentation = "1.10"
 # Calendar days in the local time zone, for the Usage screen (already in the
 # tree through GPUI).
 jiff = "0.2"
+# The self-updater checks a download against the release's sha256 (already
+# in the tree through GPUI).
+sha2 = "0.10"
 global-hotkey = "0.11"
 # "Add a machine": installing kunai on another machine over SSH. A pure-Rust
 # client, so a password works and nothing depends on the system's ssh or on a
@@ -46,6 +49,12 @@ global-hotkey = "0.11"
 # background thread per install.
 russh = { version = "0.66", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-dh", "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+# "Point at it": a still of the screen, its windows, and a crop as PNG. Its
+# own crate, free of GPUI, so it builds and tests in seconds on its own.
+kunai-capture = { path = "capture" }
+# The still is handed to GPUI as decoded pixels (src/ui/capture/still.rs);
+# already in the tree through GPUI and the capture crate.
+image = { version = "0.25", default-features = false }
 
 # On a Mac the Metal shaders are compiled when the app starts rather than at
 # build time, so building needs only the Command Line Tools, not the whole of
@@ -62,12 +71,20 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0
 # only while the mic is held.
 cpal = "0.18"
 
+# Windows: the microphone through WASAPI, the same code as the Mac's. The
+# app runs there as a client only (no bundled server), so this is all it adds.
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
+
 # Voice input on Linux: the sound server's simple recording API, loaded when
 # the mic is first held rather than linked, so building needs no audio
 # development package (cpal's ALSA backend would). libloading is already in
 # the tree through GPUI.
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
+# Only to ask whether an X11 compositor is running (ui/capture/notice.rs): a
+# see-through window shows black without one. Already in the tree via GPUI.
+x11rb = "0.13"
 
 # Zed patches a few crates GPUI depends on. A git dependency does not inherit
 # its workspace's [patch] section, so the ones GPUI needs are repeated here, at

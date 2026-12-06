@@ -349,6 +349,6 @@ fn rollback(undo: Vec<Undo>, sys: &mut dyn Sys) -> Vec<String> {
     failed
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "handover_tests.rs"]
 mod tests;

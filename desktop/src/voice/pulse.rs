@@ -122,3 +122,54 @@ pub fn run(stop: Arc<AtomicBool>, ready: SyncSender<Result<Receiver<Chunk>, Voic
     // SAFETY: the handle came from pa_simple_new and is freed once.
     unsafe { free(handle) };
 }
+
+const STREAM_PLAYBACK: c_int = 1;
+type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
+type Drain = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
+
+/// Plays a short mono clip through the same library's playback mode and
+/// returns once it has been heard (or at once, with why, when it cannot be).
+/// For the app's few small sounds (src/sound.rs); blocking, so call it from a
+/// thread of its own.
+pub fn play(samples: &[i16], rate: u32) -> Result<(), String> {
+    // SAFETY: as in `run`.
+    let lib = unsafe { Library::new("libpulse-simple.so.0") }.map_err(|_| "no sound server".to_string())?;
+    // SAFETY: the signatures match <pulse/simple.h>.
+    let (new, write, drain, free) = unsafe {
+        (|| {
+            Ok::<_, libloading::Error>((
+                lib.get::<New>(b"pa_simple_new\0")?,
+                lib.get::<Write>(b"pa_simple_write\0")?,
+                lib.get::<Drain>(b"pa_simple_drain\0")?,
+                lib.get::<Free>(b"pa_simple_free\0")?,
+            ))
+        })()
+    }
+    .map_err(|e| e.to_string())?;
+    let spec = SampleSpec { format: SAMPLE_S16LE, rate, channels: 1 };
+    let mut code: c_int = 0;
+    // SAFETY: every pointer is valid for the call; null picks the defaults.
+    let handle = unsafe {
+        new(
+            std::ptr::null(),
+            c"kunai".as_ptr(),
+            STREAM_PLAYBACK,
+            std::ptr::null(),
+            c"sound".as_ptr(),
+            &spec,
+            std::ptr::null(),
+            std::ptr::null(),
+            &mut code,
+        )
+    };
+    if handle.is_null() {
+        return Err(format!("could not open the sound output (error {code})"));
+    }
+    // SAFETY: the buffer is valid for its length in bytes; the handle is
+    // freed once, after the drain.
+    let ok = unsafe {
+        write(handle, samples.as_ptr().cast(), std::mem::size_of_val(samples), &mut code) >= 0 && drain(handle, &mut code) >= 0
+    };
+    unsafe { free(handle) };
+    if ok { Ok(()) } else { Err(format!("the sound server refused the clip (error {code})")) }
+}

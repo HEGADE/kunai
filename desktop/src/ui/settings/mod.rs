@@ -31,6 +31,7 @@
 // The one-line text field is the app's own (ui/shell/input).
 
 mod accounts;
+mod about;
 mod app;
 mod channels;
 pub mod clock;
@@ -38,6 +39,7 @@ mod controls;
 mod look;
 mod machines;
 mod network;
+mod server;
 mod panel;
 mod providers;
 mod reviews;
@@ -46,6 +48,7 @@ mod rows;
 mod schedules;
 mod unattended;
 mod voice;
+mod welcome;
 pub mod widgets;
 
 use crate::api::Client;
@@ -126,6 +129,7 @@ pub(crate) struct Inputs {
     sched_cwd: Entity<TextInput>,
     sched_offset: Entity<TextInput>,
     sched_at: Entity<TextInput>,
+    server_url: Entity<TextInput>,
 }
 
 pub struct SettingsView {
@@ -163,6 +167,7 @@ pub struct SettingsView {
     gh: reviews::State,
     app: app::State,
     voice: voice::State,
+    server: server::State,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -188,6 +193,7 @@ impl SettingsView {
             sched_cwd: field(cx, "/path/to/project", TextInput::mono),
             sched_offset: field(cx, "1", TextInput::digits),
             sched_at: field(cx, "2026-12-06 09:30", TextInput::mono),
+            server_url: field(cx, "https://host.tailnet.ts.net:8443", TextInput::mono),
         };
         Self::on_enter(&inputs.machine_url, cx, |this, cx| this.add_machine(cx));
         Self::on_enter(&inputs.account_name, cx, |this, cx| this.begin_account_link(cx));
@@ -199,6 +205,7 @@ impl SettingsView {
         Self::on_enter(&inputs.pin, cx, |this, _| this.focus_next = Some(this.inputs.pin_again.clone()));
         Self::on_enter(&inputs.pin_again, cx, |this, cx| this.save_pin(cx));
         Self::on_enter(&inputs.app_key, cx, |this, cx| this.save_app(cx));
+        Self::on_enter(&inputs.server_url, cx, |this, cx| this.connect_server(cx));
         // Typing re-renders the rows that judge the text (the PIN rule, the
         // buttons that need a value).
         for i in [
@@ -217,6 +224,7 @@ impl SettingsView {
             &inputs.sched_cwd,
             &inputs.sched_offset,
             &inputs.sched_at,
+            &inputs.server_url,
         ] {
             // A field answers Escape itself, so the shell never sees it: the
             // field passes it on here, where it cancels the open flow first
@@ -273,6 +281,7 @@ impl SettingsView {
             gh: Default::default(),
             app: Default::default(),
             voice: Default::default(),
+            server: Default::default(),
         }
     }
 

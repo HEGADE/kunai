@@ -1,8 +1,11 @@
 pub mod addmachine;
+pub mod alert;
 pub mod brand;
+pub mod capture;
 pub mod composer;
 pub mod conversation;
 pub mod motion;
+pub mod onboarding;
 pub mod quick;
 pub mod reviews;
 pub mod serversetup;
@@ -10,3 +13,4 @@ pub mod settings;
 pub mod shell;
 pub mod tip;
 pub mod usage;
+pub mod wincontrols;

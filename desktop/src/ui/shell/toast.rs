@@ -13,18 +13,13 @@
 //     crate::ui::shell::toast::info(cx, "Copied", None);
 // The queue is a GPUI global; the shell observes it and draws it.
 
-use crate::assets::icon;
-use crate::theme;
+use crate::ui::alert::{self, Alert, Surface};
 use crate::ui::motion;
-use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px, relative, rgb, svg};
+use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px, relative, rgb};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Info,
-    Success,
-    Error,
-}
+pub use crate::ui::alert::Kind;
 
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -104,69 +99,37 @@ pub fn expire(cx: &mut App) -> bool {
 }
 
 /// The toasts, stacked at the top centre, `top` pixels down the window.
+/// Each is the app's one alert (ui/alert.rs), the same card the note over
+/// other apps uses.
 pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
     let items = cx.try_global::<Toasts>().map(|q| q.items.clone()).unwrap_or_default();
     if items.is_empty() {
         return None;
     }
-    let t = theme::calm();
     let mut col = div().absolute().top(px(top)).left_0().right_0().flex().flex_col().items_center().gap(px(8.));
-    for toast in items {
-        let (glyph, color, size) = match toast.kind {
-            Kind::Error => ("shield-warning-fill", t.del, 16.),
-            Kind::Success => ("check-circle-fill", t.ok, 16.),
-            Kind::Info => ("circle-fill", t.text3, 8.),
-        };
+    let fonts = alert::Fonts(cx);
+    let alerts: Vec<Alert> = items
+        .iter()
+        .map(|t| Alert { kind: t.kind, title: t.title.clone(), detail: t.detail.clone(), action: None, closable: t.kind == Kind::Error })
+        .collect();
+    // One width for the whole stack: the widest one's.
+    let width = alerts.iter().map(|a| alert::layout(a, &fonts).width).fold(0., f32::max);
+    for (toast, a) in items.into_iter().zip(alerts) {
         let id = toast.id;
-        let mut card = div()
-            .id(SharedString::from(format!("toast-{id}")))
-            .occlude()
-            .relative()
-            .overflow_hidden()
-            .w(px(420.))
-            .px(px(14.))
-            .py(px(11.))
-            .rounded(px(12.))
-            .bg(t.box_bg)
-            .border_1()
-            .border_color(t.line)
-            .shadow_lg()
-            .flex()
-            .items_start()
-            .gap(px(10.))
-            .child(div().size(px(18.)).flex_none().flex().items_center().justify_center().child(svg().path(icon(glyph)).size(px(size)).text_color(color)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.5)).line_height(px(18.)).font_weight(gpui::FontWeight::MEDIUM).text_color(t.text).child(toast.title.clone()))
-                    .children(toast.detail.clone().map(|d| div().text_size(px(12.5)).text_color(t.text2).child(d))),
-            );
-        if toast.kind == Kind::Error {
+        let stays = a.closable;
+        let l = alert::layout_at_least(&a, &fonts, width);
+        let close: alert::Handler = Rc::new(move |_, cx| dismiss(cx, id));
+        let mut card = alert::card(&a, &l, format!("toast-{id}"), Surface::Floating, None, Some(close));
+        if !stays {
+            // The dwell as a hairline along the bottom edge that burns down
+            // to nothing, inset so it stays clear of the rounded corners.
             card = card.child(
-                div()
-                    .id(SharedString::from(format!("toast-x-{id}")))
-                    .size(px(22.))
-                    .flex_none()
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::calm().sunk))
-                    .child(svg().path(icon("x")).size(px(13.)).text_color(t.text3))
-                    .on_click(move |_, _, cx| dismiss(cx, id)),
-            );
-        } else {
-            // The dwell as a hairline that burns down to nothing.
-            card = card.child(
-                div().absolute().bottom_0().left_0().h(px(2.)).w_full().bg(rgb(0xcfcac0)).with_animation(
-                    SharedString::from(format!("toast-burn-{id}-{}", toast.generation)),
-                    Animation::new(DWELL),
-                    |el, delta| el.w(relative(1. - delta)),
+                div().absolute().bottom_0().left(px(alert::RADIUS)).right(px(alert::RADIUS)).h(px(2.)).child(
+                    div().h_full().w_full().rounded(px(1.)).bg(rgb(0xcfcac0)).with_animation(
+                        SharedString::from(format!("toast-burn-{id}-{}", toast.generation)),
+                        Animation::new(DWELL),
+                        |el, delta| el.w(relative(1. - delta)),
+                    ),
                 ),
             );
         }
@@ -174,12 +137,12 @@ pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
         // leaves on its own fades out over its last moment rather than
         // vanishing. An error stays until dismissed, so it only arrives.
         let key = SharedString::from(format!("toast-in-{id}-{}", toast.generation));
-        if toast.kind == Kind::Error || motion::reduced(cx) {
+        if stays || motion::reduced(cx) {
             col = col.child(motion::appear(key, card, -motion::travel::RISE, motion::SETTLE));
         } else {
             col = col.child(card.with_animation(key, Animation::new(DWELL), |el, delta| {
                 let (into, out) = motion::dwell(delta, DWELL);
-                el.opacity(into.min(out)).relative().top(px(-motion::travel::RISE * (1. - into)))
+                el.opacity(into.min(out)).top(px(-motion::travel::RISE * (1. - into)))
             }));
         }
     }

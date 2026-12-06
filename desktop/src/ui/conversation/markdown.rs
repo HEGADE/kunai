@@ -443,15 +443,22 @@ fn inline_element(cx: &MdCx, n: usize, inline: &Inline, family: &'static str, we
 
 /// Renders a parsed reply.
 pub fn render(blocks: &[MdBlock], cx: &MdCx) -> AnyElement {
+    render_sized(blocks, cx, PROSE_SIZE, PROSE_LINE)
+}
+
+/// Renders a parsed reply with its body set at `size` on `line`, for a
+/// surface narrower than the conversation (the quick panel). Headings set
+/// their own sizes and are left as they are.
+pub fn render_sized(blocks: &[MdBlock], cx: &MdCx, size: f32, line: f32) -> AnyElement {
     let t = theme::calm();
     let mut n = 0usize;
     div()
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(px((size * 0.7).round()))
         .font_family(theme::SERIF)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
+        .text_size(px(size))
+        .line_height(px(line))
         .text_color(t.text)
         .children(blocks.iter().map(|b| render_block(b, &t, cx, &mut n, t.text.into())))
         .into_any_element()
