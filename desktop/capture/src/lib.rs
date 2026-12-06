@@ -22,6 +22,26 @@
 //! and screenshot on a headless box with no screen to capture.
 
 mod fake;
+mod geom;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
+mod platform;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod platform {
+    use super::{Access, Snapshot};
+    pub fn access() -> Access {
+        Access::Denied
+    }
+    pub fn request_access() -> Access {
+        Access::Denied
+    }
+    pub fn snapshot_at(_: (f32, f32)) -> anyhow::Result<Snapshot> {
+        anyhow::bail!("screen capture is not built for this platform yet")
+    }
+}
 
 use anyhow::Result;
 
@@ -105,23 +125,31 @@ pub fn access() -> Access {
     if fake::path().is_some() {
         return Access::Granted;
     }
-    Access::Undetermined // the platform backends answer this
+    platform::access()
 }
 
 /// Asks the system for screen access (shows its prompt once). The answer may
 /// only take effect after the app restarts, which is the system's rule.
 pub fn request_access() -> Access {
-    access()
+    if fake::path().is_some() {
+        return Access::Granted;
+    }
+    platform::request_access()
 }
 
 /// A still of the display under `point` (global logical points) and the
 /// windows on it.
+///
+/// Global points are the desktop's own: on macOS (0, 0) is the main
+/// display's top-left with y growing downward, the space window frames are
+/// reported in; on X11 they are root-window pixels divided by the scale the
+/// UI framework uses. A point on no display picks the nearest one.
+/// Blocks for the capture (tens of milliseconds); call it off the UI thread.
 pub fn snapshot_at(point: (f32, f32)) -> Result<Snapshot> {
     if let Some(path) = fake::path() {
         return fake::snapshot(&path);
     }
-    let _ = point;
-    anyhow::bail!("screen capture is not built for this platform yet")
+    platform::snapshot_at(point)
 }
 
 /// The part of a frame inside `rect` (logical points), as PNG. The rectangle
