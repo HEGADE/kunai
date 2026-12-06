@@ -119,6 +119,58 @@ pub mod capture {
     pub const ASK_FOR: Duration = Duration::from_secs(9);
 }
 
+/// The welcome deck (ui/onboarding). The one place in the app that is
+/// allowed a little theatre, because it is played once: finishing a card
+/// stamps it, a beat later it is flicked off the deck while the stack behind
+/// springs forward one place.
+pub mod deck {
+    use std::time::Duration;
+    /// The green stamp springing in at the card's corner, and its dot.
+    pub const STAMP: Duration = Duration::from_millis(450);
+    /// From the stamp landing to the card leaving: long enough to see it.
+    pub const BEAT: Duration = Duration::from_millis(420);
+    /// The finished card flicking off to the left.
+    pub const FLICK: Duration = Duration::from_millis(750);
+    /// Its fade, a little quicker than its travel so it is gone before it stops.
+    pub const FLICK_FADE: Duration = Duration::from_millis(600);
+    /// The stack springing forward one place.
+    pub const STEP: Duration = Duration::from_millis(700);
+    /// A button becoming the green pill that says it is on.
+    pub const MORPH: Duration = Duration::from_millis(450);
+    /// One breath of the microphone card's waveform.
+    pub const WAVE: Duration = Duration::from_millis(1000);
+    /// How often a permission the person is granting in System Settings is
+    /// asked about again.
+    pub const POLL: Duration = Duration::from_millis(1000);
+    /// How far the flicked card travels, as a share of its width, and up.
+    pub const FLICK_X: f32 = -1.25;
+    pub const FLICK_Y: f32 = -30.;
+}
+
+/// A pop: overshoots its end by about a tenth and settles back, for
+/// something landing (the stamp, a pill). The CSS curve the design used,
+/// cubic-bezier(.34, 1.56, .64, 1), peaks at about the same height.
+pub fn ease_out_back(t: f32) -> f32 {
+    let c1 = 1.70158;
+    let c3 = c1 + 1.;
+    let u = t - 1.;
+    1. + c3 * u * u * u + c1 * u * u
+}
+
+/// A lightly damped spring released from 0 towards 1 and normalised to a
+/// fixed duration: it passes its target by a few percent and settles, which
+/// is what makes a stack stepping forward read as springy rather than slid.
+/// Exactly 1 at t = 1.
+pub fn spring_step(t: f32) -> f32 {
+    if t >= 1. {
+        return 1.;
+    }
+    let decay = (-6. * t).exp();
+    let v = 1. - decay * (std::f32::consts::PI * 1.6 * t).cos();
+    // Fade the residual so the end is exact rather than nearly.
+    v + (1. - v) * t.powi(6)
+}
+
 /// Decelerating curve for things arriving: quick at first, settling gently.
 pub fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
@@ -295,6 +347,16 @@ mod tests {
         assert!(pulse_once(0.).abs() < 1e-6);
         assert!(pulse_once(1.).abs() < 1e-6);
         assert!((pulse_once(0.5) - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_deck_curves_land_exactly_and_overshoot_a_little() {
+        for f in [ease_out_back, spring_step] {
+            assert!(f(0.).abs() < 1e-5);
+            assert!((f(1.) - 1.).abs() < 1e-5);
+            let peak = (0..=100).map(|i| f(i as f32 / 100.)).fold(0f32, f32::max);
+            assert!(peak > 1.01 && peak < 1.15, "peak {peak}");
+        }
     }
 
     #[test]

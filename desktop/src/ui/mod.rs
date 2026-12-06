@@ -5,6 +5,7 @@ pub mod capture;
 pub mod composer;
 pub mod conversation;
 pub mod motion;
+pub mod onboarding;
 pub mod quick;
 pub mod reviews;
 pub mod serversetup;

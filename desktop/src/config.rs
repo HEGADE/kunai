@@ -29,6 +29,16 @@ pub struct Config {
     /// Whether the app downloads and installs its own updates (src/update/).
     /// Check now in Settings still works with it off.
     pub auto_update: bool,
+    /// Whether the welcome deck (ui/onboarding) has been finished or skipped.
+    /// A file written before the deck existed has no such field and reads as
+    /// true here, since its owner is already using the app; only a computer
+    /// with no file at all (or one the deck marked as started) sees it.
+    pub onboarded: bool,
+    /// The app's few small sounds (the welcome deck's swoosh). Off is silent.
+    pub sounds: bool,
+    /// The welcome card to come back to after the deck restarts the app
+    /// (a Screen Recording grant needs one). 0 once it is finished.
+    pub onboarding_card: usize,
 }
 
 impl Default for Config {
@@ -41,6 +51,9 @@ impl Default for Config {
             capture_shortcut: default_capture_shortcut().to_string(),
             server: String::new(),
             auto_update: true,
+            onboarded: true,
+            sounds: true,
+            onboarding_card: 0,
         }
     }
 }
@@ -76,6 +89,30 @@ pub fn load() -> Config {
     }
 }
 
+/// Whether this computer should see the welcome deck: no settings file yet
+/// (a first run), or one the deck itself marked as started and not finished.
+/// Somebody who already pointed the app at a server is past it either way.
+pub fn needs_onboarding() -> bool {
+    let Some(p) = path() else { return false };
+    if !p.exists() {
+        return true;
+    }
+    let c = load();
+    !c.onboarded && c.server.is_empty()
+}
+
+/// Marks the deck as started (so quitting halfway shows it again) or done.
+pub fn set_onboarded(done: bool) {
+    let mut c = load();
+    c.onboarded = done;
+    if done {
+        c.onboarding_card = 0;
+    }
+    if let Err(e) = save(&c) {
+        eprintln!("kunai: could not save the app's settings: {e}");
+    }
+}
+
 pub fn save(config: &Config) -> std::io::Result<()> {
     let Some(p) = path() else { return Err(std::io::Error::other("no home directory")) };
     if let Some(dir) = p.parent() {
@@ -99,5 +136,13 @@ mod tests {
         assert!(c.auto_update, "updates are on unless turned off");
         let c: Config = serde_json::from_str(r#"{"quick_shortcut":"alt+space"}"#).unwrap();
         assert_eq!(c.quick_shortcut, "alt+space");
+    }
+
+    #[test]
+    fn a_file_from_before_the_welcome_deck_counts_as_onboarded() {
+        let c: Config = serde_json::from_str(r#"{"server":""}"#).unwrap();
+        assert!(c.onboarded && c.sounds);
+        let c: Config = serde_json::from_str(r#"{"onboarded":false}"#).unwrap();
+        assert!(!c.onboarded);
     }
 }

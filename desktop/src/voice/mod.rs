@@ -17,7 +17,7 @@ pub mod deepgram;
 pub mod key;
 pub mod mic;
 #[cfg(target_os = "linux")]
-mod pulse;
+pub(crate) mod pulse;
 pub mod session;
 pub mod transcript;
 

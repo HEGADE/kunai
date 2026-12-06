@@ -48,6 +48,7 @@ mod rows;
 mod schedules;
 mod unattended;
 mod voice;
+mod welcome;
 pub mod widgets;
 
 use crate::api::Client;
