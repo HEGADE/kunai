@@ -598,6 +598,17 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   kunai WebSocket + UI session, all with the sidecar never downloaded. Kimi K3 is the
   remaining provider (Moonshot's Anthropic-native `api.kimi.com/coding/v1/messages`,
   the easiest of the three), not built yet.
+  **The model pickers read each proxy's `/v1/models`**, which asks the upstream
+  (`codex/models.go`, `grok/models.go`). The Codex backend's `client_version` is a
+  FILTER, not an identity: it lists only models whose `minimal_client_version` is at
+  or below it. Pinned to the user agent's 0.135.0, every current model was filtered
+  out, the answer was only the hidden auto-review model, and the menu showed a stale
+  built-in list (gpt-5.5/5.4/5.4-mini) the account no longer serves, with nothing
+  saying so. The listing now asks with `modelsClientVersion` (999.0.0), drops what
+  the backend marks `visibility: "hide"`, and a failed or empty fetch is LOGGED,
+  because a fallback that looks like an answer is how this went unnoticed. Grok
+  really is one model: the grok CLI's own cache of the same endpoint held only
+  grok-4.5.
 - **Making pictures** (`internal/cliproxy/codex/imagetool.go`,
   `internal/server/generatedimages.go`): pick Codex in kunai, ask for an image,
   get one. Editing an image you upload works the same way. The premise had to be
