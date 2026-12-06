@@ -1,15 +1,24 @@
 name: desktop
 
-# The desktop app (desktop/, Rust on GPUI) for Windows and Linux. Every push to
-# `nightly` that touches it builds both, tests both, launches both to prove
-# they open, and attaches the builds to the moving `nightly` pre-release that
-# nightly.yml recreates. A run started by hand on another branch only keeps
-# the builds as workflow artifacts. Stable releases (v* tags) are never
-# touched.
+# The desktop app (desktop/, Rust on GPUI) for Windows, Linux and the Mac.
+# Every push to `nightly` that touches it, and every v* tag, builds Windows and
+# Linux, tests both, launches both to prove they open, builds the Mac app
+# signed and notarized (the mac job, once its secrets exist), and attaches
+# every build with kunai-desktop-checksums.txt to the release: the moving
+# `nightly` pre-release that nightly.yml recreates, or the tag's own release
+# that release.yml creates. Only kunai-desktop-* files are ever added to a
+# release, so a stable release's other assets are never touched. A run
+# started by hand on another branch only keeps the builds as workflow
+# artifacts.
+#
+# Each build is stamped (desktop/scripts/desktop-version.sh) with the version
+# and channel the app's self-updater compares (desktop/src/update/).
 
 on:
   push:
     branches: [nightly]
+    # Path filters are not applied to tags, so every v* tag builds.
+    tags: ["v*"]
     paths:
       - "desktop/**"
       - ".github/workflows/desktop.yml"
@@ -29,6 +38,8 @@ env:
   CARGO_TERM_COLOR: always
   # A CI build is built once; incremental state only costs cache space.
   CARGO_INCREMENTAL: "0"
+  # Which release this run builds for: the tag on a v* tag, else nightly.
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'nightly' }}
 
 jobs:
   windows:
@@ -48,6 +59,11 @@ jobs:
           workspaces: desktop -> target
           shared-key: windows
           cache-on-failure: true
+
+      # The version and channel the self-updater compares.
+      - name: Stamp
+        shell: bash
+        run: scripts/desktop-version.sh "$RELEASE" | tee -a "$GITHUB_ENV"
 
       - name: Build
         run: cargo build --release --bin kunai-desktop --example conversation -p kunai-desktop && cargo build --release -p kunai-capture --example snap
@@ -143,6 +159,11 @@ jobs:
           shared-key: linux
           cache-on-failure: true
 
+      # The version and channel the self-updater compares.
+      - name: Stamp
+        shell: bash
+        run: scripts/desktop-version.sh "$RELEASE" | tee -a "$GITHUB_ENV"
+
       - name: Build
         run: cargo build --release --bin kunai-desktop --example conversation -p kunai-desktop && cargo build --release -p kunai-capture --example snap
 
@@ -229,31 +250,153 @@ jobs:
           path: shots
           if-no-files-found: ignore
 
+  mac:
+    # Signed with the owner's Developer ID and notarized, on Apple silicon,
+    # through the same script the owner can run by hand
+    # (desktop/scripts/mac-publish.sh --package-only); the publish job
+    # uploads it with the others. The signing material lives only in the
+    # mac-release environment and in a keychain that exists for this job.
+    # Never on pull requests: no workflow here runs on them.
+    runs-on: macos-latest
+    # The environment only admits the nightly branch and v* tags. A run by
+    # hand elsewhere gets no environment, so no secrets, and takes the skip
+    # below rather than being refused outright.
+    environment: ${{ (github.ref == 'refs/heads/nightly' || startsWith(github.ref, 'refs/tags/v')) && 'mac-release' || '' }}
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      READY: ${{ secrets.MAC_CERT_P12 != '' && secrets.APPLE_API_KEY_P8 != '' }}
+    steps:
+      - name: Secrets
+        working-directory: .
+        run: |
+          if [ "$READY" != "true" ]; then
+            echo "::notice title=Mac build skipped::The mac-release environment has no MAC_CERT_P12 or APPLE_API_KEY_P8 yet, so the Mac app is not built. Windows and Linux are unaffected."
+          fi
+
+      - uses: actions/checkout@v7
+        if: env.READY == 'true'
+
+      - uses: actions/setup-go@v7
+        if: env.READY == 'true'
+        with:
+          go-version-file: go.mod
+
+      - name: Toolchain
+        if: env.READY == 'true'
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        if: env.READY == 'true'
+        with:
+          workspaces: desktop -> target
+          shared-key: mac
+          cache-on-failure: true
+
+      - name: Stamp
+        if: env.READY == 'true'
+        run: scripts/desktop-version.sh "$RELEASE" | tee -a "$GITHUB_ENV"
+
+      # A keychain of its own with a random password, holding the Developer
+      # ID certificate and a notarytool profile made from the App Store
+      # Connect API key. Nothing secret is echoed; the key file is written
+      # owner-only and removed as soon as the profile holds it.
+      - name: Signing keychain
+        if: env.READY == 'true'
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/kunai-signing.keychain-db"
+          KC_PASS=$(openssl rand -hex 24)
+          echo "::add-mask::$KC_PASS"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          umask 077
+          printf '%s' "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null
+          # Searched first, beside the runner's own keychains.
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          ID=$(security find-identity -v -p codesigning "$KC" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)
+          if [ -z "$ID" ]; then
+            echo "::error::MAC_CERT_P12 holds no Developer ID Application identity"
+            exit 1
+          fi
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials kunai-ci --key "$RUNNER_TEMP/notary.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --keychain "$KC" >/dev/null
+          rm -f "$RUNNER_TEMP/notary.p8"
+          {
+            echo "KUNAI_SIGN_IDENTITY=$ID"
+            echo "KUNAI_NOTARY_PROFILE=kunai-ci"
+            echo "KUNAI_NOTARY_KEYCHAIN=$KC"
+          } >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize, zip
+        if: env.READY == 'true'
+        run: scripts/mac-publish.sh --package-only "$RUNNER_TEMP/out" "$RELEASE"
+
+      - uses: actions/upload-artifact@v7
+        if: env.READY == 'true'
+        with:
+          name: kunai-desktop-macos-arm64
+          path: ${{ runner.temp }}/out/kunai-desktop-macos-arm64.zip
+          if-no-files-found: error
+
+      - name: Remove the signing keychain
+        if: always()
+        working-directory: .
+        run: |
+          security delete-keychain "$RUNNER_TEMP/kunai-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
+
   publish:
-    # Only the nightly branch publishes, and only once both platforms built
-    # and passed their tests.
-    if: github.ref == 'refs/heads/nightly'
-    needs: [windows, linux, linux-smoke]
+    # Only the nightly branch and v* tags publish, and only once Windows and
+    # Linux built and passed their tests. The Mac build joins when it was
+    # made; a Mac job that was skipped or failed never holds the others back.
+    if: >-
+      always() &&
+      (github.ref == 'refs/heads/nightly' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.windows.result == 'success' && needs.linux.result == 'success' && needs.linux-smoke.result == 'success'
+    needs: [windows, linux, linux-smoke, mac]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           pattern: kunai-desktop-*
           merge-multiple: true
+          path: out
 
-      - name: Attach to the moving nightly pre-release
+      - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ls -l kunai-desktop-*
-          # nightly.yml deletes and recreates the release on every push, so
-          # wait until it has been recreated at this commit before attaching,
-          # or the upload lands on a release about to be thrown away. It
-          # carries these files across later recreations itself.
-          for _ in $(seq 1 60); do
-            at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
-            [ "$at" = "$GITHUB_SHA" ] && break
-            sleep 30
-          done
-          gh release upload nightly kunai-desktop-windows-x64.zip kunai-desktop-linux-x64.tar.gz \
-            --repo "$GITHUB_REPOSITORY" --clobber
+          ls -l out
+          eval "$(desktop/scripts/desktop-version.sh "$RELEASE")"
+          if [ "$KUNAI_RELEASE_TAG" = nightly ]; then
+            # nightly.yml deletes and recreates the release on every push, so
+            # wait until it has been recreated at this commit before
+            # attaching, or the upload lands on a release about to be thrown
+            # away. It carries these files across later recreations itself.
+            for _ in $(seq 1 60); do
+              at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+              [ "$at" = "$GITHUB_SHA" ] && break
+              sleep 30
+            done
+          else
+            # release.yml creates the tag's release; wait for it.
+            for _ in $(seq 1 60); do
+              gh release view "$KUNAI_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+              sleep 30
+            done
+          fi
+          desktop/scripts/release-upload.sh "$KUNAI_RELEASE_TAG" "$KUNAI_DESKTOP_VERSION" out/kunai-desktop-*

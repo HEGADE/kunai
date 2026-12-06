@@ -29,6 +29,62 @@ linker and never quarantined, so it runs without a Developer ID. It connects to
 the kunai on the same machine (`http://127.0.0.1:8443`) unless given
 `--server`.
 
+## Updates
+
+A release build updates itself (`src/update/`). It asks its own channel a few
+seconds after it opens, whenever its window comes to the front (at most once a
+minute) and every fifteen minutes; a newer build is downloaded, checked, and
+put in place of the running copy, and the sidebar offers **Restart** to finish.
+Settings > This app > About shows the version, the channel, when it last
+checked, **Check now**, and a switch for automatic updates.
+
+- **Channels.** A build is stamped at build time with `KUNAI_DESKTOP_VERSION`
+  and `KUNAI_DESKTOP_CHANNEL` (`build.rs`, set by
+  `scripts/desktop-version.sh`): the `nightly` branch builds `nightly-<commit>`
+  for the moving `nightly` pre-release, a `v*` tag builds that tag for its own
+  release. A build without the stamp (anything you build yourself), a copy run
+  from a `target/` folder, or one started with `KUNAI_NO_SELF_UPDATE=1` never
+  replaces itself. `kunai-desktop --self-update` runs one update from a
+  terminal; `--version` prints the stamp.
+- **No API.** GitHub's API allows sixty unauthenticated requests an hour, so
+  the check never calls it: stable reads its newest tag from the redirect
+  `/releases/latest` answers with, and both channels read
+  `kunai-desktop-checksums.txt` from the release's download URL. That file
+  names each asset's sha256 and, per asset, the build it holds (the platforms
+  are published at different times, so one id per release would make one
+  platform's publish look like an update to the others).
+- **Assets.** `kunai-desktop-macos-arm64.zip` (the stapled app, zipped with
+  `ditto`), `kunai-desktop-windows-x64.zip`, `kunai-desktop-linux-x64.tar.gz`,
+  plus `kunai-desktop-checksums.txt`.
+- **Checks.** The sha256 must match, and on a Mac the new app's signature must
+  hold (`codesign --verify --deep --strict`) and carry the same Team ID as the
+  running app, read from the running app. A download that fails is deleted and
+  the update refused with the reason.
+- **The swap.** The new copy is written whole next to the old one, then
+  renamed into place, so a failure leaves the old app where it was. Mac: the
+  bundle is swapped (`kunai.app` aside, the new one in, the old one deleted).
+  Windows: the running `.exe` is renamed to `.exe.old` and deleted at the next
+  start. Linux: the new file is renamed over the running one. After a Mac
+  update the bundled server is restarted onto the new build the first time no
+  session is mid-turn.
+
+**Publishing.** CI publishes every platform: `.github/workflows/desktop.yml`
+builds Windows and Linux, and the Mac app signed and notarized with the
+secrets in the `mac-release` environment, on every push to `nightly` and every
+`v*` tag. By hand, on the Mac, from `desktop/` with the branch or tag to
+release checked out:
+
+```sh
+KUNAI_SIGN_IDENTITY="Developer ID Application: <name> (<team>)" \
+KUNAI_NOTARY_PROFILE=<notarytool profile> \
+scripts/mac-publish.sh
+```
+
+It builds, signs, notarizes and staples through `scripts/mac-bundle.sh`, zips
+the app, and uploads it with its line merged into the release's checksums
+(`scripts/release-upload.sh`, the same script CI uses), keeping the other
+platforms' lines. CI runs the same script with `--package-only`.
+
 ## Seeing it on a headless machine
 
 ```sh
