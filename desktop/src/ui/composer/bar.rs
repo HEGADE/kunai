@@ -75,7 +75,13 @@ impl Composer {
                 d.child(div().font_weight(FontWeight::NORMAL).text_color(t.text3).child(SharedString::from(e)))
             })
             .child(svg().path(icon("caret-down")).size(px(14.)).text_color(t.text3))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(Menu::Model, cx)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let opening = this.menu != Some(Menu::Model);
+                this.toggle(Menu::Model, cx);
+                if opening && this.menu == Some(Menu::Model) {
+                    cx.emit(super::ComposerEvent::ModelsOpened);
+                }
+            }))
             .when(self.menu == Some(Menu::Model), |d| d.child(self.render_menu(Menu::Model, cx)))
     }
 

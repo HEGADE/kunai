@@ -52,6 +52,8 @@ pub enum ComposerEvent {
     SetAccount(String),
     /// The account menu opened: a moment to read each account's quota.
     AccountsOpened,
+    /// The model menu opened: a moment to re-read what a provider serves.
+    ModelsOpened,
     /// The loop bar's Stop.
     StopLoop,
     /// Something to tell the person: a file that could not be attached, and
