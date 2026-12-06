@@ -52,6 +52,11 @@ jobs:
           # Recreate the release+tag at this commit so its assets and `name`
           # (the build id) always reflect the newest nightly. The self-updater
           # pulls by fixed URL, so a brief gap during recreate is harmless.
+          # The desktop builds come from desktop.yml, which runs only when
+          # desktop/ changes, so carry the current ones across the recreate
+          # rather than dropping them on every other push.
+          mkdir -p carry
+          gh release download nightly --repo "$GITHUB_REPOSITORY" --pattern 'kunai-desktop-*' --dir carry 2>/dev/null || true
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
           gh release create nightly \
             --repo "$GITHUB_REPOSITORY" \
@@ -61,4 +66,5 @@ jobs:
             --notes "Automated nightly build from the \`nightly\` branch. Not a stable release." \
             dist/kunai-linux-amd64 dist/kunai-linux-arm64 \
             dist/kunai-darwin-amd64 dist/kunai-darwin-arm64 \
-            dist/checksums.txt dist/install.sh
+            dist/checksums.txt dist/install.sh \
+            $(ls carry/kunai-desktop-* 2>/dev/null)
