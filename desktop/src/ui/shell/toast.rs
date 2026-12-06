@@ -15,7 +15,7 @@
 
 use crate::ui::alert::{self, Alert, Surface};
 use crate::ui::motion;
-use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px, relative, rgb};
+use gpui::{Animation, AnimationExt as _, App, Global, IntoElement, SharedString, div, prelude::*, px};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -119,20 +119,12 @@ pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
         let stays = a.closable;
         let l = alert::layout_at_least(&a, &fonts, width);
         let close: alert::Handler = Rc::new(move |_, cx| dismiss(cx, id));
-        let mut card = alert::card(&a, &l, format!("toast-{id}"), Surface::Floating, None, Some(close));
-        if !stays {
-            // The dwell as a hairline along the bottom edge that burns down
-            // to nothing, inset so it stays clear of the rounded corners.
-            card = card.child(
-                div().absolute().bottom_0().left(px(alert::RADIUS)).right(px(alert::RADIUS)).h(px(2.)).child(
-                    div().h_full().w_full().rounded(px(1.)).bg(rgb(0xcfcac0)).with_animation(
-                        SharedString::from(format!("toast-burn-{id}-{}", toast.generation)),
-                        Animation::new(DWELL),
-                        |el, delta| el.w(relative(1. - delta)),
-                    ),
-                ),
-            );
-        }
+        // No dwell bar. It was a hairline burning down along the bottom edge,
+        // and in a card with a border and rounded corners it could only sit
+        // ON the border, inset from the corners: a stray grey line across the
+        // foot of every toast. The fade over its last moment already says it
+        // is leaving.
+        let card = alert::card(&a, &l, format!("toast-{id}"), Surface::Floating, None, Some(close));
         // It drops in from above (toasts live at the top), and one that
         // leaves on its own fades out over its last moment rather than
         // vanishing. An error stays until dismissed, so it only arrives.
