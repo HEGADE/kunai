@@ -257,13 +257,26 @@ pub fn card(a: &Alert, l: &Layout, id: impl Into<SharedString>, surface: Surface
         .font_family(theme::SANS)
         .child(row);
     match surface {
-        Surface::Floating => card.rounded(px(RADIUS)).shadow(vec![BoxShadow {
-            color: hsla(30. / 360., 0.12, 0.12, 0.11),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(18.),
-            spread_radius: px(-2.),
-            inset: false,
-        }]),
+        // Two close shadows rather than one wide one: a single soft shadow
+        // big enough to lift the card read as a grey slab around it, wider
+        // than the card and darker than anything else on the canvas. A tight
+        // contact shadow gives the edge, a short faint one the lift.
+        Surface::Floating => card.rounded(px(RADIUS)).shadow(vec![
+            BoxShadow {
+                color: hsla(30. / 360., 0.10, 0.10, 0.06),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(30. / 360., 0.10, 0.10, 0.07),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(10.),
+                spread_radius: px(-4.),
+                inset: false,
+            },
+        ]),
         Surface::Flush => card,
     }
 }
