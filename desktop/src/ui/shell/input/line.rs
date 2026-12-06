@@ -189,7 +189,7 @@ impl Element for LineElement {
         scroll = scroll.max(px(0.)).min((line.width - width + px(2.)).max(px(0.)));
 
         let (cursor, selection) = if empty || input.selected.is_empty() {
-            (Some(fill(Bounds::new(point(bounds.left() + cursor_x - scroll, bounds.top()), size(px(1.5), bounds.size.height)), t.text)), None)
+            (Some(fill(Bounds::new(point(bounds.left() + cursor_x - scroll, bounds.top()), size(px(1.5), bounds.size.height)), input.cursor_color.unwrap_or(t.text))), None)
         } else {
             let (a, z) = (line.x_for_index(input.display_offset(input.selected.start)), line.x_for_index(input.display_offset(input.selected.end)));
             let sel = Bounds::from_corners(point(bounds.left() + a - scroll, bounds.top()), point(bounds.left() + z - scroll, bounds.bottom()));

@@ -6,11 +6,18 @@
 //
 //   cargo run --example quick [-- flags]
 //
-//   --open ID       start with that session opened (s3 working, as the
-//                   design draws it; s1 working; s2 needs you)
+//   --open ID       start with that session opened (s4 at rest with a long
+//                   reply, as the design draws it; s3 and s1 working; s2
+//                   needs you)
 //   --one           only the first session
-//   --no-recent     no Recent section, as the design's list has none
-//   --drive SCRIPT  click and type through the window (see src/drive.rs)
+//   --no-recent     no past sessions
+//   --many          a dozen past sessions, so the list reaches its cap
+//   --drive SCRIPT  click and type through the window (see src/drive.rs);
+//                   "down" moves the selection, "enter" opens a row
+//
+// The panel sits in a box the size of its window at its tallest, top edge
+// fixed, and draws itself at its own height inside it, as its real window
+// is sized to it.
 
 use gpui::{
     App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient, prelude::*, px,
@@ -77,22 +84,28 @@ fn sessions() -> Vec<QuickSession> {
         s("s3", "Candidate table pagination", "hiring", SessionState::Running, "Running npm test -- table.spec.ts", Some(21), None),
         s("s1", "Ring buffer stops copying", "kunai", SessionState::Running, "Writing the wrap-around test", Some(105), None),
         s("s2", "Tailnet device sign-in", "kunai", SessionState::AwaitingPermission, "Wants to run git push origin refs/heads/nightly", None, None),
-        s("s4", "Flaky share-gate test", "kunai", SessionState::Idle, "Fixed: the gate now waits for the listener before dialing.", None, Some(4)),
+        s("s4", "kunai_development", "kunai", SessionState::Idle, "All three are merged into nightly; the app build is running.", None, Some(7)),
     ]
 }
 
-fn recent() -> Vec<QuickRecent> {
+fn recent(many: bool) -> Vec<QuickRecent> {
     let r = |id: &str, title: &str, project: &str, days: i64| QuickRecent {
         id: id.into(),
         title: title.into(),
         project: Some(project.into()),
         at_ms: Some(now_ms() - days * 86_400_000),
+        // The app has no words of a past session to show.
+        said: None,
     };
-    vec![
+    let mut out = vec![
         r("h1", "Review #7: resume parser", "kunai", 1),
         r("h2", "Guest uploads stay images", "kunai", 3),
         r("h3", "Interview loop scheduling", "hiring", 6),
-    ]
+    ];
+    if many {
+        out.extend((0..9).map(|i| r(&format!("m{i}"), &format!("Older session {}", i + 1), "kunai", 7 + i)));
+    }
+    out
 }
 
 fn focus(id: &str) -> QuickFocus {
@@ -127,6 +140,15 @@ fn focus(id: &str) -> QuickFocus {
             live: Some("Running d=/home/ninja/.cargo/git/checkouts/zed-a70e2ad075855582/fff0cda/crates; grep -rn \"on_reopen\" $d/gpui/src/platform/mac/window.rs $d/gpui/src/app.rs".into()),
             ..Default::default()
         },
+        "s4" => QuickFocus {
+            id: "s4".into(),
+            title: "kunai_development".into(),
+            project: Some("kunai".into()),
+            state: Some(SessionState::Idle),
+            asked: Some("merge 54, 55 and 56".into()),
+            reply: "All three are merged into nightly:\n\n- **#54:** the onboarding card asks for Screen Recording and Accessibility together.\n- **#55:** voice has its own Settings tab.\n- **#56:** one shared Accessibility check, and the onboarding text now points at Settings > Voice.\n\nCI is building the new nightly now. When it is out, your Mac app picks it up within about 15 minutes, and the update pill in the sidebar says so before it restarts.\n\nNothing else is waiting on you: the three branches are deleted and the board is clear.".into(),
+            ..Default::default()
+        },
         _ => QuickFocus {
             id: id.into(),
             title: "Ring buffer stops copying".into(),
@@ -147,6 +169,7 @@ fn main() {
     let open = value("--open");
     let one = args.iter().any(|a| a == "--one");
     let no_recent = args.iter().any(|a| a == "--no-recent");
+    let many = args.iter().any(|a| a == "--many");
     let script = value("--drive");
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
@@ -162,7 +185,9 @@ fn main() {
                         all.truncate(1);
                     }
                     p.set_sessions(all, cx);
-                    p.set_recent(if no_recent { Vec::new() } else { recent() }, cx);
+                    p.set_recent(if no_recent { Vec::new() } else { recent(many) }, cx);
+                    let shortcut = kunai_desktop::config::default_shortcut();
+                    p.set_shortcut(Some(kunai_desktop::hotkey::display(shortcut)));
                 });
                 // Answer the panel the way the app will: a focus for an opened
                 // session, and a line on stdout for everything else.

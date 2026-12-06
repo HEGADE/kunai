@@ -108,6 +108,60 @@ pub fn reshadow(window: &Window) {
 #[cfg(not(target_os = "macos"))]
 pub fn reshadow(_window: &Window) {}
 
+/// Sizes the panel's window to `w` x `h`, keeping its top edge where it
+/// is. GPUI's own resize keeps the BOTTOM edge on a Mac (AppKit measures a
+/// window from its bottom-left corner), which would make the search field
+/// jump up and down as the list grows and shrinks, so the Mac sets the frame
+/// itself. It is done from a task, outside GPUI's update, for the same reason
+/// GPUI's resize is: AppKit answers a frame change by calling back into the
+/// window, which must not find the app already borrowed.
+#[cfg(target_os = "macos")]
+pub fn resize<T: 'static>(window: &Window, w: f32, h: f32, cx: &mut gpui::Context<T>) {
+    let Some(view) = ns_view(window) else { return };
+    let view = view as usize;
+    cx.spawn(async move |this, _| {
+        // The panel has gone, and its window with it.
+        if this.upgrade().is_none() {
+            return;
+        }
+        unsafe { frame::keep_top(view as *mut objc2::runtime::AnyObject, f64::from(w), f64::from(h)) };
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+mod frame {
+    use super::geom::{CGPoint, CGRect, CGSize};
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+
+    /// Gives the window holding `view` the size `w` x `h`, its top edge
+    /// where it was.
+    pub(super) unsafe fn keep_top(view: *mut AnyObject, w: f64, h: f64) {
+        unsafe {
+            let win: *mut AnyObject = msg_send![view, window];
+            if win.is_null() {
+                return;
+            }
+            let frame: CGRect = msg_send![win, frame];
+            if (frame.size.width - w).abs() < 0.5 && (frame.size.height - h).abs() < 0.5 {
+                return;
+            }
+            let top = frame.origin.y + frame.size.height;
+            let to = CGRect { origin: CGPoint { x: frame.origin.x, y: top - h }, size: CGSize { width: w, height: h } };
+            let _: () = msg_send![win, setFrame: to, display: Bool::YES];
+            let _: () = msg_send![win, invalidateShadow];
+        }
+    }
+}
+
+/// Sizes the panel's window to `w` x `h`. Off a Mac, GPUI's resize keeps
+/// the top-left corner, which is the edge that should hold still.
+#[cfg(not(target_os = "macos"))]
+pub fn resize<T: 'static>(window: &Window, w: f32, h: f32, cx: &mut gpui::Context<T>) {
+    cx.defer_in(window, move |_, window, _| window.resize(gpui::size(gpui::px(w), gpui::px(h))));
+}
+
 #[cfg(target_os = "macos")]
 fn ns_view(window: &Window) -> Option<*mut objc2::runtime::AnyObject> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -117,19 +171,17 @@ fn ns_view(window: &Window) -> Option<*mut objc2::runtime::AnyObject> {
 }
 
 #[cfg(target_os = "macos")]
-mod blur {
+mod geom {
     use objc2::encode::{Encode, Encoding};
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
 
     // The geometry AppKit takes by value, laid out as it expects. AppKit
     // fills in what is passed back, so not every field is read here.
     #[repr(C)]
     #[derive(Clone, Copy)]
     #[allow(dead_code)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
+    pub(super) struct CGPoint {
+        pub(super) x: f64,
+        pub(super) y: f64,
     }
     unsafe impl Encode for CGPoint {
         const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
@@ -138,9 +190,9 @@ mod blur {
     #[repr(C)]
     #[derive(Clone, Copy)]
     #[allow(dead_code)]
-    struct CGSize {
-        width: f64,
-        height: f64,
+    pub(super) struct CGSize {
+        pub(super) width: f64,
+        pub(super) height: f64,
     }
     unsafe impl Encode for CGSize {
         const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
@@ -149,9 +201,9 @@ mod blur {
     #[repr(C)]
     #[derive(Clone, Copy)]
     #[allow(dead_code)]
-    struct CGRect {
-        origin: CGPoint,
-        size: CGSize,
+    pub(super) struct CGRect {
+        pub(super) origin: CGPoint,
+        pub(super) size: CGSize,
     }
     unsafe impl Encode for CGRect {
         const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
@@ -160,16 +212,25 @@ mod blur {
     #[repr(C)]
     #[derive(Clone, Copy)]
     #[allow(dead_code)]
-    struct NSEdgeInsets {
-        top: f64,
-        left: f64,
-        bottom: f64,
-        right: f64,
+    pub(super) struct NSEdgeInsets {
+        pub(super) top: f64,
+        pub(super) left: f64,
+        pub(super) bottom: f64,
+        pub(super) right: f64,
     }
     unsafe impl Encode for NSEdgeInsets {
         const ENCODING: Encoding =
             Encoding::Struct("NSEdgeInsets", &[f64::ENCODING, f64::ENCODING, f64::ENCODING, f64::ENCODING]);
     }
+
+}
+
+#[cfg(target_os = "macos")]
+mod blur {
+    use super::geom::{CGRect, CGSize, NSEdgeInsets};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+
 
     /// NSImageResizingModeStretch.
     const STRETCH: isize = 1;
@@ -197,6 +258,18 @@ mod blur {
                     return false;
                 }
                 let _: () = msg_send![view, setMaskImage: mask];
+                // The blur is drawn in the light appearance whatever the
+                // system's: under a dark one the backdrop comes up dimmed,
+                // and the panel's warm tint over a dimmed blur is the muddy
+                // grey the panel used to be.
+                let aqua: *mut AnyObject =
+                    msg_send![class!(NSString), stringWithUTF8String: c"NSAppearanceNameAqua".as_ptr()];
+                if !aqua.is_null() {
+                    let light: *mut AnyObject = msg_send![class!(NSAppearance), appearanceNamed: aqua];
+                    if !light.is_null() {
+                        let _: () = msg_send![view, setAppearance: light];
+                    }
+                }
                 let _: () = msg_send![view, setWantsLayer: Bool::YES];
                 let layer: *mut AnyObject = msg_send![view, layer];
                 if !layer.is_null() {
