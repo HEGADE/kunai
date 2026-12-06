@@ -48,13 +48,12 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # rust-toolchain.toml pins the version; rustup installs it on first use.
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop -> target
           shared-key: windows
@@ -77,7 +76,7 @@ jobs:
           Compress-Archive -Path pkg\kunai-desktop\* -DestinationPath kunai-desktop-windows-x64.zip -Force
           Get-Item kunai-desktop-windows-x64.zip | Select-Object Name, Length
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kunai-desktop-windows-x64
           path: desktop/kunai-desktop-windows-x64.zip
@@ -121,7 +120,7 @@ jobs:
           Stop-Process -Id $p.Id -Force
           Get-ChildItem shots
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: smoke-windows
@@ -139,8 +138,7 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: System libraries
         working-directory: .
         run: |
@@ -153,7 +151,7 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop -> target
           shared-key: linux
@@ -175,7 +173,7 @@ jobs:
           tar -C pkg -czf kunai-desktop-linux-x64.tar.gz kunai-desktop
           ls -l kunai-desktop-linux-x64.tar.gz
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kunai-desktop-linux-x64
           path: desktop/kunai-desktop-linux-x64.tar.gz
@@ -183,7 +181,7 @@ jobs:
 
       # The two programs the smoke test runs beside the app, for the job
       # that runs it.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: smoke-bin-linux
           path: |
@@ -209,11 +207,11 @@ jobs:
             libxkbcommon-x11-0 libxcb1 libwayland-client0 libfontconfig1 libfreetype6 \
             libvulkan1 mesa-vulkan-drivers vulkan-tools xvfb imagemagick
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: kunai-desktop-linux-x64
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: smoke-bin-linux
           path: bin
@@ -224,7 +222,7 @@ jobs:
           chmod +x kunai-desktop/kunai-desktop bin/conversation bin/snap
           mkdir -p shots
           cat > smoke.sh <<'EOF'
-          set -eu
+          set -euo pipefail
           vulkaninfo --summary > shots/vulkan.txt 2>&1 || true
           launch() {
             "$1" "${@:3}" > "shots/$2.log" 2>&1 &
@@ -243,7 +241,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" bash smoke.sh
           ls -l shots
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: smoke-linux
@@ -265,37 +263,34 @@ jobs:
     defaults:
       run:
         working-directory: desktop
-    env:
-      READY: ${{ secrets.MAC_CERT_P12 != '' && secrets.APPLE_API_KEY_P8 != '' }}
+    # No third-party action runs in this job, and a secret is handed only to
+    # the one step that uses it: the check below sees only whether they are
+    # there (the expression becomes true or false, never the value).
     steps:
       - name: Secrets
+        id: secrets
         working-directory: .
         run: |
-          if [ "$READY" != "true" ]; then
+          ready=${{ secrets.MAC_CERT_P12 != '' && secrets.APPLE_API_KEY_P8 != '' }}
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          if [ "$ready" != "true" ]; then
             echo "::notice title=Mac build skipped::No MAC_CERT_P12 and APPLE_API_KEY_P8 reach this run (the mac-release environment holds them and admits only the nightly branch and v* tags), so the Mac app is not built. Windows and Linux are unaffected."
           fi
 
-      - uses: actions/checkout@v7
-        if: env.READY == 'true'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.secrets.outputs.ready == 'true'
 
-      - uses: actions/setup-go@v7
-        if: env.READY == 'true'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.secrets.outputs.ready == 'true'
         with:
           go-version-file: go.mod
 
       - name: Toolchain
-        if: env.READY == 'true'
+        if: steps.secrets.outputs.ready == 'true'
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
-        if: env.READY == 'true'
-        with:
-          workspaces: desktop -> target
-          shared-key: mac
-          cache-on-failure: true
-
       - name: Stamp
-        if: env.READY == 'true'
+        if: steps.secrets.outputs.ready == 'true'
         run: scripts/desktop-version.sh "$RELEASE" | tee -a "$GITHUB_ENV"
 
       # A keychain of its own with a random password, holding the Developer
@@ -303,7 +298,7 @@ jobs:
       # Connect API key. Nothing secret is echoed; the key file is written
       # owner-only and removed as soon as the profile holds it.
       - name: Signing keychain
-        if: env.READY == 'true'
+        if: steps.secrets.outputs.ready == 'true'
         env:
           MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
           MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
@@ -340,11 +335,11 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build, sign, notarize, zip
-        if: env.READY == 'true'
+        if: steps.secrets.outputs.ready == 'true'
         run: scripts/mac-publish.sh --package-only "$RUNNER_TEMP/out" "$RELEASE"
 
-      - uses: actions/upload-artifact@v7
-        if: env.READY == 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.secrets.outputs.ready == 'true'
         with:
           name: kunai-desktop-macos-arm64
           path: ${{ runner.temp }}/out/kunai-desktop-macos-arm64.zip
@@ -357,20 +352,60 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/kunai-signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
 
+  release-ready:
+    # Waits for the release to exist at this commit, OUTSIDE the shared
+    # nightly-release group: waiting inside it would hold the group while
+    # nightly.yml's job, which makes the release, queues behind it. Runs
+    # beside the builds, so it costs no time.
+    if: github.ref == 'refs/heads/nightly' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$RELEASE" = nightly ]; then
+            # nightly.yml deletes and recreates the release on every push;
+            # uploading before it has been recreated at this commit would
+            # land on a release about to be thrown away.
+            for _ in $(seq 1 60); do
+              at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+              [ "$at" = "$GITHUB_SHA" ] && exit 0
+              sleep 30
+            done
+            echo "::error::the nightly release never reached $GITHUB_SHA (it is at ${at:-nothing}); not uploading onto an older one"
+          else
+            # release.yml creates the tag's release.
+            for _ in $(seq 1 60); do
+              gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && exit 0
+              sleep 30
+            done
+            echo "::error::the $RELEASE release never appeared; not uploading"
+          fi
+          exit 1
+
   publish:
     # Only the nightly branch and v* tags publish, and only once Windows and
-    # Linux built and passed their tests. The Mac build joins when it was
-    # made; a Mac job that was skipped or failed never holds the others back.
+    # Linux built and passed their tests and the release is there. The Mac
+    # build joins when it was made; a Mac job that was skipped or failed
+    # never holds the others back.
     if: >-
       always() &&
       (github.ref == 'refs/heads/nightly' || startsWith(github.ref, 'refs/tags/v')) &&
-      needs.windows.result == 'success' && needs.linux.result == 'success' && needs.linux-smoke.result == 'success'
-    needs: [windows, linux, linux-smoke, mac]
+      needs.windows.result == 'success' && needs.linux.result == 'success' &&
+      needs.linux-smoke.result == 'success' && needs.release-ready.result == 'success'
+    needs: [windows, linux, linux-smoke, mac, release-ready]
     runs-on: ubuntu-latest
+    # Shared with nightly.yml's release job, which downloads, deletes and
+    # recreates the nightly release: the two must never interleave, or an
+    # upload lands between its download and its delete and is lost.
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: kunai-desktop-*
           merge-multiple: true
@@ -380,23 +415,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           ls -l out
           eval "$(desktop/scripts/desktop-version.sh "$RELEASE")"
           if [ "$KUNAI_RELEASE_TAG" = nightly ]; then
-            # nightly.yml deletes and recreates the release on every push, so
-            # wait until it has been recreated at this commit before
-            # attaching, or the upload lands on a release about to be thrown
-            # away. It carries these files across later recreations itself.
-            for _ in $(seq 1 60); do
-              at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
-              [ "$at" = "$GITHUB_SHA" ] && break
-              sleep 30
-            done
-          else
-            # release.yml creates the tag's release; wait for it.
-            for _ in $(seq 1 60); do
-              gh release view "$KUNAI_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
-              sleep 30
-            done
+            # Checked again under the lock. A newer push may have recreated
+            # the release since; these builds still belong on it then (each
+            # asset names its own build, and that push carried the older
+            # desktop files across), but never on one OLDER than this commit.
+            at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha)
+            if [ "$at" != "$GITHUB_SHA" ]; then
+              rel=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$at" --jq .status)
+              if [ "$rel" != ahead ]; then
+                echo "::error::the nightly release is at $at, which is not newer than $GITHUB_SHA ($rel); not uploading"
+                exit 1
+              fi
+            fi
           fi
           desktop/scripts/release-upload.sh "$KUNAI_RELEASE_TAG" "$KUNAI_DESKTOP_VERSION" out/kunai-desktop-*
