@@ -745,13 +745,24 @@ impl Shell {
         Some((cli, model))
     }
 
-    /// The models a provider can serve, asked once per provider.
+    /// The models a provider can serve: asked the first time its menu is
+    /// built, and again each time the model menu opens. Asked only once, a
+    /// list read from a server that was about to be updated (the app restarts
+    /// its bundled server a moment after it starts) stayed the old server's
+    /// answer for the life of the app. What is known stays on screen while
+    /// the new answer is on its way.
     fn fetch_provider_models(&mut self, cli: &str, cx: &mut Context<Self>) {
-        self.provider_served.insert(cli.to_string(), Vec::new());
+        self.provider_served.entry(cli.to_string()).or_default();
         let name = cli.to_string();
         let open_id = self.open.as_ref().map(|o| o.id.clone()).unwrap_or_default();
         self.call_for(&open_id, cx, { let n = name.clone(); move |c| c.provider_models(&n) }, move |this, res, cx| {
-            this.provider_served.insert(name, res.unwrap_or_default());
+            match res {
+                Ok(list) => {
+                    this.provider_served.insert(name, list);
+                }
+                // A failed re-read keeps the list it had rather than emptying it.
+                Err(_) => return,
+            }
             this.push_conversation(cx);
             this.refresh_home_composer(cx);
         });
@@ -975,6 +986,11 @@ impl Shell {
             }
             ComposerEvent::SetEffort(e) => self.set_effort(e.clone(), cx),
             ComposerEvent::SetAccount(name) => self.choose_account(name.clone(), cx),
+            ComposerEvent::ModelsOpened => {
+                if let Some((provider, _)) = self.open.as_ref().and_then(|o| self.provider_of(&o.id)) {
+                    self.fetch_provider_models(&provider, cx);
+                }
+            }
             ComposerEvent::AccountsOpened => {
                 let id = self.open.as_ref().map(|o| o.id.clone());
                 self.refresh_quotas(id, cx)
@@ -1196,6 +1212,13 @@ impl Shell {
                 );
             }
             ComposerEvent::AccountsOpened => return self.refresh_quotas(None, cx),
+            ComposerEvent::ModelsOpened => {
+                let account = if self.home.cli.is_empty() { self.default_account() } else { self.home.cli.clone() };
+                if self.stats.provider_models.contains_key(&account) {
+                    self.fetch_provider_models(&account, cx);
+                }
+                return;
+            }
             ComposerEvent::Error(title, detail) => return toast::error(cx, title.clone(), detail.clone()),
             // The new-session box has no loop to stop.
             ComposerEvent::StopLoop | ComposerEvent::Stop => return,
