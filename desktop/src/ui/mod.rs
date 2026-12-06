@@ -1,4 +1,5 @@
 pub mod addmachine;
+pub mod alert;
 pub mod brand;
 pub mod capture;
 pub mod composer;

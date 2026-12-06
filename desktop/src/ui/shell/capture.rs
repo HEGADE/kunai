@@ -14,16 +14,18 @@ use crate::hotkey::{self, Slot};
 use crate::ui::capture::card::CardView;
 use crate::ui::capture::dest::{self, Dest};
 use crate::ui::capture::listen::Listen;
-use crate::ui::capture::notice::{self, Note, Tone};
+use crate::ui::capture::notice::{self, Act, Note, Tone};
 use crate::ui::capture::{CaptureEvent, CaptureOverlay, window as capwin};
 use crate::ui::motion;
-use gpui::{AppContext as _, Context, DisplayId, Subscription, Task, Window, WindowHandle};
+use gpui::{AnyWindowHandle, App, AppContext as _, Context, DisplayId, Subscription, Task, Window, WindowHandle};
 use kunai_capture::Access;
 use std::time::{Duration, Instant};
 
 pub(super) struct CaptureHost {
     window: Option<WindowHandle<CaptureOverlay>>,
     display: Option<DisplayId>,
+    /// kunai's own window, which the note's Open brings forward.
+    main: AnyWindowHandle,
     listen: Listen,
     /// The card's fixed part: where it goes, the key, whether talking works.
     base: CardView,
@@ -148,6 +150,7 @@ impl Shell {
         self.capture = Some(CaptureHost {
             window: Some(handle),
             display: at.display,
+            main: window.window_handle(),
             listen,
             base,
             dest,
@@ -170,9 +173,9 @@ impl Shell {
         notice::show(
             Note {
                 tone: Tone::Problem,
-                title: "kunai needs Screen Recording access to see the screen".into(),
-                detail: Some(if mac { "Turn kunai on, then hold the keys again." } else { "This system would not share the screen." }.into()),
-                action: mac.then(|| ("Open Settings".to_string(), PRIVACY_SCREEN.to_string())),
+                title: if mac { "Screen Recording is off for kunai" } else { "kunai cannot see the screen" }.into(),
+                detail: Some(if mac { "Allow it, then reopen kunai." } else { "This system would not share the screen." }.into()),
+                action: mac.then(|| ("Open Settings".to_string(), Act::Url(PRIVACY_SCREEN.to_string()))),
             },
             None,
             cx,
@@ -236,7 +239,7 @@ impl Shell {
                 let words = h.listen.words();
                 h.listen.discard();
                 match png {
-                    Ok(png) => this.capture_send(h.dest.clone(), png, words, h.display, cx),
+                    Ok(png) => this.capture_send(h.dest.clone(), png, words, h.display, h.main, cx),
                     Err(e) => notice::show(
                         Note { tone: Tone::Problem, title: "Nothing was selected to send".into(), detail: Some(format!("{e:#}")), action: None },
                         h.display,
@@ -262,7 +265,7 @@ impl Shell {
 
     /// Uploads the picture to the destination's machine and sends it with
     /// the words, then says where it went.
-    fn capture_send(&mut self, dest: Dest, png: Vec<u8>, words: String, display: Option<DisplayId>, cx: &mut Context<Self>) {
+    fn capture_send(&mut self, dest: Dest, png: Vec<u8>, words: String, display: Option<DisplayId>, main: AnyWindowHandle, cx: &mut Context<Self>) {
         let machine = match &dest {
             Dest::Session { machine, .. } | Dest::New { machine, .. } => machine.clone(),
             Dest::Nowhere => {
@@ -291,10 +294,10 @@ impl Shell {
                     }
                 };
                 let cmd = Command::prompt_with(words.trim(), vec![att]);
-                let title = match dest {
+                let (to, session) = match dest {
                     Dest::Session { id, title, .. } => {
                         this.send_quietly(&id, cmd, cx);
-                        format!("Sent to {title}")
+                        (title, Some(id))
                     }
                     Dest::New { machine, folder } => {
                         let body = CreateSession {
@@ -308,11 +311,22 @@ impl Shell {
                         };
                         this.create(machine, body, Some(cmd), None, cx);
                         let name = crate::api::chat::project_name(&folder).unwrap_or(folder);
-                        format!("Sent to a new session in {name}")
+                        // The new session opens in kunai by itself once it
+                        // exists, so Open only has to bring kunai forward.
+                        (format!("a new session in {name}"), None)
                     }
                     Dest::Nowhere => return,
                 };
-                notice::show(Note { tone: Tone::Sent, title, detail: None, action: None }, display, cx);
+                // Open: kunai comes forward, on the session it went to.
+                let shell = cx.entity().downgrade();
+                let open = move |cx: &mut App| {
+                    cx.activate(true);
+                    let _ = main.update(cx, |_, window, _| window.activate_window());
+                    if let Some(id) = &session {
+                        let _ = shell.update(cx, |this, cx| this.open_any(id, cx));
+                    }
+                };
+                notice::show(notice::sent(&to, Some(std::rc::Rc::new(open))), display, cx);
             });
         })
         .detach();

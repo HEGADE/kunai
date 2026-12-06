@@ -13,33 +13,18 @@
 //   --secs N          the timer
 //   --no-key          no voice key saved: the picture goes alone
 //   --to "..."        the card's destination line
-//   --notice sent|access   the note shown after, over the still
+//   --notice sent|access|long|wrap   the note shown after, in its own window
+//                  over the overlay, as the app shows it (it stays a minute)
 //   --drive SCRIPT    click, scroll and drag through the window (src/drive.rs)
 
-use gpui::{App, Bounds, Window, div, point, prelude::*, px, size};
+use gpui::{App, Bounds, point, px, size};
 use kunai_desktop::assets::Assets;
 use kunai_desktop::theme;
 use kunai_desktop::ui::capture::card::{BARS, CardView};
-use kunai_desktop::ui::capture::notice::{self, Note, Tone};
+use kunai_desktop::ui::capture::notice::{self, Act, Note, Tone};
 use kunai_desktop::ui::capture::{CaptureOverlay, window as capwin};
 use std::borrow::Cow;
 use std::time::Duration;
-
-struct Shot {
-    overlay: gpui::Entity<CaptureOverlay>,
-    note: Option<Note>,
-}
-
-impl Render for Shot {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let mut root = div().size_full().relative().child(self.overlay.clone());
-        if let Some(n) = &self.note {
-            // Where the note's own window would sit: top centre of the display.
-            root = root.child(div().absolute().top(px(44.)).left_0().right_0().flex().justify_center().child(notice::render(n, |_, _| {})));
-        }
-        root
-    }
-}
 
 fn nums(s: &str) -> Vec<f32> {
     s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
@@ -105,11 +90,22 @@ fn main() {
         let note = note.map(|n| match n.as_str() {
             "access" => Note {
                 tone: Tone::Problem,
-                title: "kunai needs Screen Recording access to see the screen".into(),
-                detail: Some("Turn kunai on, then hold the keys again.".into()),
-                action: Some(("Open Settings".into(), String::new())),
+                title: "Screen Recording is off for kunai".into(),
+                detail: Some("Allow it, then reopen kunai.".into()),
+                action: Some(("Open Settings".into(), Act::Url(String::new()))),
             },
-            _ => Note { tone: Tone::Sent, title: "Sent to Share gate drops the first dial".into(), detail: None, action: None },
+            // Text too long to share a line with the button: it moves under.
+            "wrap" => Note {
+                tone: Tone::Problem,
+                title: "Screen Recording is off for kunai".into(),
+                detail: Some("Allow it in System Settings, under Privacy and Security, then reopen kunai.".into()),
+                action: Some(("Open Settings".into(), Act::Url(String::new()))),
+            },
+            "long" => notice::sent(
+                "Share gate drops the first dial when the tailnet address is not up yet and the retry loop gives up",
+                Some(std::rc::Rc::new(|_: &mut App| println!("open"))),
+            ),
+            _ => notice::sent("Share gate drops the first dial", Some(std::rc::Rc::new(|_: &mut App| println!("open")))),
         });
         let card2 = card.clone();
         let opened = capwin::open(
@@ -146,12 +142,8 @@ fn main() {
             println!("selected: {}", o.selection().label);
         });
         if let Some(n) = note {
-            // The note is drawn over the overlay here; in the app it is a
-            // window of its own.
-            let _ = handle.update(cx, |_, window, cx| {
-                let overlay = cx.entity();
-                window.replace_root(cx, |_, _| Shot { overlay, note: Some(n) });
-            });
+            // Its own window, over the overlay, exactly as the app opens it.
+            notice::show_for(n, None, Duration::from_secs(60), cx);
         }
         if let Some(script) = script.clone() {
             kunai_desktop::drive::drive(handle.into(), script, Duration::from_millis(800), cx);
