@@ -6,7 +6,7 @@ use super::markdown::selectable_text;
 use super::select::SelHandle;
 use super::spinner::Spinner;
 use crate::assets::icon;
-use crate::model::{Divider, FileChip, FileDiff, LiveActivity, Step, StepKind, UserMessage};
+use crate::model::{Divider, FileChip, LiveActivity, Step, StepKind, UserMessage};
 use crate::theme::{self, Theme};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, rgb, svg};
 
@@ -301,50 +301,6 @@ pub fn step_row(s: &Step, open: bool, t: &Theme) -> gpui::Div {
             )
         })
         .child(ic(if open { "caret-down" } else { "caret-right" }, 13., t.text3))
-}
-
-/// A changed file's card header. `open` runs 0 (folded) to 1 (open) and
-/// turns the caret with it; the rule under the header shows only while
-/// there is a body beneath it to separate.
-pub fn file_header(diff: &FileDiff, open: f32, t: &Theme) -> gpui::Div {
-    use gpui::{Transformation, radians};
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .h(px(40.))
-        .pl(px(10.))
-        .pr(px(6.))
-        .bg(t.box_bg)
-        .when(open > 0., |d| d.border_b_1().border_color(t.line))
-        .text_size(px(13.))
-        .text_color(t.text2)
-        .child(
-            ic("caret-right", 13., t.text3)
-                .with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2 * open.clamp(0., 1.)))),
-        )
-        .child(div().ml(px(-4.)).flex_none().child(ic("pencil-simple-line", 16., t.text2)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_family(theme::MONO)
-                .text_size(px(12.5))
-                .text_color(t.text)
-                .child(SharedString::from(diff.path.clone())),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(4.))
-                .text_size(px(12.5))
-                .child(div().text_color(t.ok).font_weight(FontWeight::MEDIUM).child(format!("+{}", diff.added)))
-                .child(div().text_color(t.del).child(format!("\u{2212}{}", diff.removed))),
-        )
 }
 
 /// The line under the reply while a turn runs: the call happening now (or

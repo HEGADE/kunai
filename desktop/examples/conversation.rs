@@ -5,6 +5,8 @@
 //
 //   --long         a 200-turn conversation instead of the reference screen
 //   --markdown     add a turn exercising headings, lists, quotes, code, links
+//   --files        add a turn that changed twelve files with deep paths, in a
+//                  session run from /tmp/ns (the changed-files list)
 //   --open         open every step group (the reference shows them open)
 //   --idle         no turn running (the button becomes Send)
 //   --ask          two permission asks waiting (the card shows the first)
@@ -263,6 +265,36 @@ fn main() {
             user: Some(UserMessage { text: "Summarise it with every kind of formatting.".into(), attachments: vec![model::FileChip { name: "ring.go".into(), media_type: "text/plain".into() }] }),
             blocks: vec![Block::Text(MARKDOWN.into())],
             duration_ms: None,
+            ..Default::default()
+        });
+    }
+    if has("--files") {
+        conv.cwd = "/tmp/ns".into();
+        let files = [
+            ("/tmp/ns/internal/server/nativeproxy.go", 84, 12),
+            ("/tmp/ns/internal/server/nativecodex.go", 22, 9),
+            ("/tmp/ns/internal/server/nativegrok.go", 18, 7),
+            ("/tmp/ns/internal/cliproxy/codex/resilience.go", 212, 0),
+            ("/tmp/ns/internal/cliproxy/codex/proxy.go", 41, 30),
+            ("/tmp/ns/internal/cliproxy/codex/translate_request.go", 6, 2),
+            ("/tmp/ns/internal/cliproxy/grok/auth.go", 57, 14),
+            ("/tmp/ns/internal/session/authfail.go", 33, 0),
+            ("/tmp/ns/web/src/lib/context.ts", 12, 3),
+            ("/tmp/ns/go.mod", 1, 1),
+            ("/home/ninja/.claude/commands/kunai.md", 4, 0),
+            ("/tmp/ns/desktop/src/ui/conversation/a/rather/deep/folder/that/keeps/going/and/going/changes.rs", 290, 0),
+        ];
+        let mut blocks = vec![Block::Text("Every native proxy now trims to the upstream window and always ends its stream. Twelve files moved.".into())];
+        blocks.extend(files.iter().map(|(path, added, removed)| {
+            let mut lines = vec![DiffLine { kind: DiffKind::Context, number: Some(10), text: "func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {".into() }];
+            lines.extend((0..(*removed).min(4)).map(|i| DiffLine { kind: DiffKind::Removed, number: Some(11 + i), text: format!("\told := p.call{i}(r)") }));
+            lines.extend((0..(*added).min(6)).map(|i| DiffLine { kind: DiffKind::Added, number: Some(11 + i), text: format!("\tfit := FitContextToWindow(req, ModelWindow(model)) // {i}") }));
+            Block::Diff(FileDiff { path: (*path).into(), added: *added, removed: *removed, lines })
+        }));
+        conv.turns.push(Turn {
+            user: Some(UserMessage { text: "Make every native proxy slide the context window and always end its stream.".into(), attachments: vec![] }),
+            blocks,
+            key: 2,
             ..Default::default()
         });
     }

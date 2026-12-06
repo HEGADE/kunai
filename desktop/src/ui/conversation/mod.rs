@@ -21,6 +21,7 @@ mod tools;
 mod rows;
 mod steps;
 mod diffcard;
+mod changes;
 mod footer;
 mod cards;
 mod sheet;
@@ -118,6 +119,10 @@ pub struct ConversationView {
     full_output: HashSet<(u64, usize, usize)>,
     /// Changed-file cards the reader folded or opened, by (turn key, path).
     diff_open: HashMap<(u64, u64), diffcard::Fold>,
+    /// Turns whose changed-files list shows every file, by turn key.
+    changes_all: HashSet<u64>,
+    /// The changed-file row under the pointer, which shows its actions.
+    file_hover: Option<(u64, u64)>,
     /// When the current conversation arrived, so running clocks can tick
     /// between updates.
     received: Instant,
@@ -175,6 +180,8 @@ impl ConversationView {
             open_step: HashSet::new(),
             full_output: HashSet::new(),
             diff_open: HashMap::new(),
+            changes_all: HashSet::new(),
+            file_hover: None,
             received: Instant::now(),
             sel: Rc::new(RefCell::new(Selection::default())),
             focus: OnceCell::new(),
@@ -237,6 +244,8 @@ impl ConversationView {
             self.open_step.clear();
             self.full_output.clear();
             self.diff_open.clear();
+            self.changes_all.clear();
+            self.file_hover = None;
             self.checkpoints.clear();
             self.checkpoints_for = None;
             self.reverted.clear();
@@ -424,7 +433,7 @@ impl ConversationView {
             return 18.;
         }
         match self.rows[ix].kind {
-            RowKind::Block { first: false, .. } | RowKind::Live { avatar: false } | RowKind::Thinking => 14.,
+            RowKind::Block { first: false, .. } | RowKind::Changes { first: false, .. } | RowKind::Live { avatar: false } | RowKind::Thinking => 14.,
             RowKind::Footer(_) => 8.,
             RowKind::End => 0.,
             _ => 20.,
@@ -485,6 +494,10 @@ impl ConversationView {
             },
             RowKind::Block { turn, block, first } => {
                 let el = self.render_block(ix, turn, block, &t, window, cx);
+                with_gutter(first, el, &t)
+            }
+            RowKind::Changes { turn, from, to, first } => {
+                let el = self.render_changes(ix, turn, from..to, &t, window, cx);
                 with_gutter(first, el, &t)
             }
             RowKind::Footer(ti) => {

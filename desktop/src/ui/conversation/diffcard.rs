@@ -1,7 +1,8 @@
-// A file a turn changed, as a card that folds: the header always says which
-// file and how much changed, and the lines beneath it open only when the
-// reader clicks. Every card starts folded, however small the change: a new
-// 135-line file used to be a wall of green in the middle of the reply.
+// A file a turn changed, as a row of the turn's list (changes.rs) that folds:
+// the row always says which file and how much changed, and the lines beneath
+// it open only when the reader clicks. Every file starts folded, however small
+// the change: a new 135-line file used to be a wall of green in the middle of
+// the reply.
 
 use super::*;
 
@@ -68,10 +69,16 @@ impl ConversationView {
         .detach();
     }
 
-    pub(super) fn render_diff(
+    /// One changed file as a row of the turn's list (changes.rs): which
+    /// file and how much changed, its actions while the pointer is on it, and
+    /// its lines folding open beneath it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_file(
         &mut self,
         ix: usize,
         tkey: u64,
+        i: usize,
+        at: (usize, usize),
         d: &FileDiff,
         t: &Theme,
         window: &mut Window,
@@ -82,52 +89,68 @@ impl ConversationView {
         if moving {
             window.request_animation_frame();
         }
-        let copy_text: String = d
-            .lines
-            .iter()
-            .map(|l| {
-                let m = match l.kind {
-                    crate::model::DiffKind::Added => '+',
-                    crate::model::DiffKind::Removed => '-',
-                    crate::model::DiffKind::Context => ' ',
-                };
-                format!("{m}{}\n", l.text)
-            })
-            .collect();
-        let copy_id = format!("diff-copy-{ix}");
+        let hovered = self.file_hover == Some(key);
+        let copy_id = format!("diff-copy-{}-{}", key.0, key.1);
         let copied = self.just_copied(&copy_id);
-        // The header folds the card; its buttons keep their own clicks.
-        let button = |id: &'static str, name: &'static str, tip_color: gpui::Rgba| {
+        // The actions show on the row under the pointer (and stay while a copy
+        // says it copied); at rest a row is only the file and its counts.
+        let actions = (hovered || copied).then(|| {
+            let button = |id: &'static str, name: &'static str, tip_color: gpui::Rgba| {
+                div()
+                    .id(id)
+                    .size(px(24.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    // A step darker than the row's own hover, which is sunk.
+                    .hover(|s| s.bg(theme::calm().line))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(parts::ic_answer(name, 14., tip_color))
+            };
+            let copy_text: String = d
+                .lines
+                .iter()
+                .map(|l| {
+                    let m = match l.kind {
+                        crate::model::DiffKind::Added => '+',
+                        crate::model::DiffKind::Removed => '-',
+                        crate::model::DiffKind::Context => ' ',
+                    };
+                    format!("{m}{}\n", l.text)
+                })
+                .collect();
             div()
-                .id(id)
-                .size(px(28.))
-                .rounded(px(8.))
                 .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(parts::ic_answer(name, 16., tip_color))
-        };
-        let diff = Arc::new(d.clone());
-        let open_diff = diff.clone();
-        let header = parts::file_header(d, open, t)
+                .flex_none()
+                .gap(px(2.))
+                .child(button("copy", if copied { "check" } else { "copy" }, if copied { t.ok } else { t.text2 }).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        this.mark_copied(copy_id.clone(), cx);
+                    }),
+                ))
+                .child(button("open", "arrows-out", t.text2).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_diff_at(at, cx);
+                })))
+        });
+        let (name, dir) = changes::split_path(&d.path, &self.conversation.cwd);
+        let head = changes::file_line(&name, &dir, d.added, d.removed, open, actions.map(IntoElement::into_any_element), t)
             .id("diff-head")
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_diff(ix, key, cx)))
-            .child(button("copy", if copied { "check" } else { "copy" }, if copied { t.ok } else { t.text2 }).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                    this.mark_copied(copy_id.clone(), cx);
-                },
-            )))
-            .child(button("open", "arrows-out", t.text2).on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.sheet = Some(Sheet::File(open_diff.clone()));
+            .hover(|s| s.bg(theme::calm().sunk))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.file_hover = Some(key);
+                } else if this.file_hover == Some(key) {
+                    this.file_hover = None;
+                }
                 cx.notify();
-            })));
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_diff(ix, key, cx)));
         let more = d.lines.len().saturating_sub(INLINE_DIFF);
         let body = (open > 0.).then(|| {
             let full = LINES_PAD + LINE_H * d.lines.len().min(INLINE_DIFF) as f32 + if more > 0 { MORE_H } else { 0. };
@@ -135,6 +158,8 @@ impl ConversationView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .border_t_1()
+                .border_color(t.line)
                 // While it moves, the body is clipped to a share of its height
                 // and fades with it; at rest it takes its own height.
                 .when(open < 1., |el| el.h(px(full * open)).opacity(open))
@@ -157,20 +182,16 @@ impl ConversationView {
                             .cursor_pointer()
                             .hover(|s| s.text_color(theme::calm().text))
                             .child(format!("{more} more line{} \u{b7} Open the whole change", if more == 1 { "" } else { "s" }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.sheet = Some(Sheet::File(diff.clone()));
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_diff_at(at, cx))),
                     )
                 })
         });
         div()
-            .border_1()
-            .border_color(t.line)
-            .rounded(px(12.))
-            .overflow_hidden()
-            .bg(t.canvas)
-            .child(header)
+            .id(ElementId::NamedInteger("file".into(), i as u64))
+            .flex()
+            .flex_col()
+            .when(i > 0, |el| el.border_t_1().border_color(t.line))
+            .child(head)
             .children(body)
             .into_any_element()
     }
