@@ -1135,7 +1135,13 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   `~/.claude/projects/*/<sessionId>.jsonl` transcripts for the Recent list and
   parses them into seed turns on resume (that is why resumed sessions show their old
   conversation and tool outputs: `--resume` alone loads model context but never
-  re-emits messages). Resume seeding is **tail-capped** (`seedTailBytes`,
+  re-emits messages). The Recent scan **remembers each transcript's probe** by
+  size and mtime (`historyprobe.go`), because every client polls `/api/history`
+  and the probe (sixty head lines decoded plus a 128KB tail) only changes when the
+  file does: measured on the real corpus, 50ms and ~37MB allocated per request
+  became 3.8ms and under 1MB. Only the file's own bytes may feed the memo;
+  `projectDir`'s existence check runs on every scan, after it, so a deleted
+  folder still drops out of a heading at once. Resume seeding is **tail-capped** (`seedTailBytes`,
   `transcriptTail`): only the last few MB of the transcript are read, aligned to a
   line start, so resume time stays constant as a session grows. Parsing a 69MB
   transcript in full took ~1.8s of synchronous handler time (two scans) and was
