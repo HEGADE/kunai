@@ -21,6 +21,7 @@ impl SettingsView {
             || self.sched.form.is_some()
             || self.gh.show_key
             || self.mach.adding_open
+            || self.server.open
     }
 
     /// One flow open at a time: everything half done is put away (a sign-in
@@ -36,6 +37,7 @@ impl SettingsView {
         self.gh.show_key = false;
         self.gh.error = None;
         self.mach.adding_open = false;
+        self.server.open = false;
         self.menu = None;
     }
 
@@ -68,6 +70,7 @@ impl SettingsView {
             &i.sched_cwd,
             &i.sched_offset,
             &i.sched_at,
+            &i.server_url,
         ]
         .into_iter()
         .any(|e| e.read(cx).focus_handle(cx).is_focused(window))

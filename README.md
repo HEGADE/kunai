@@ -154,8 +154,21 @@ asks before taking that over, counts the sessions that are working, and offers
 to wait until they finish; the move can be undone from Settings > App. A nightly
 install is never touched.
 
-**Getting it today.** There is no published download yet, so you build it from
-a checkout:
+**Desktop app on Windows and Linux.** Every change to the app on the `nightly`
+branch builds it for both and attaches the builds to the
+[nightly pre-release](https://github.com/HEGADE/kunai/releases/tag/nightly):
+`kunai-desktop-windows-x64.zip` (one exe, nothing to install) and
+`kunai-desktop-linux-x64.tar.gz` (one binary; X11 or Wayland, and a Vulkan
+driver). They are nightly builds, unsigned. On Windows the app is a client
+only: kunai's server does not run there, so the app connects to one running on
+another machine, for example your Linux box over the tailnet. Type its address
+in Settings > This app > Server (`https://<host>.<tailnet>.ts.net:8443`), or
+start the app with `--server <url>`. Point at it works there too; the
+microphone uses Windows' own, so allow desktop apps to use it in Privacy &
+security.
+
+**Building it yourself.** On a Mac (where the app carries the server), or for a
+build of your own anywhere, build from a checkout:
 
 ```sh
 # macOS, Apple silicon: builds kunai.app and a drag-to-Applications kunai.dmg in desktop/target/mac

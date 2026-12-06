@@ -22,6 +22,10 @@ pub struct Config {
     /// The keys held to point at something on screen and send it ("point
     /// at it"), spelled like the quick panel's. Empty turns it off.
     pub capture_shortcut: String,
+    /// The kunai this app reads its machines from, typed in Settings > This
+    /// app. Empty means this computer's own. A --server flag or KUNAI_SERVER
+    /// overrides it for one run.
+    pub server: String,
 }
 
 impl Default for Config {
@@ -32,6 +36,7 @@ impl Default for Config {
             voice_hold_key: crate::voice::default_hold_key().to_string(),
             voice_key_end: String::new(),
             capture_shortcut: default_capture_shortcut().to_string(),
+            server: String::new(),
         }
     }
 }
