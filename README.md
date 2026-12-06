@@ -23,10 +23,12 @@ turn is done your phone buzzes.
 
 - **Your hardware, your network.** The app talks to your machines directly over
   your own [Tailscale](https://tailscale.com) network, or on `localhost` with no
-  Tailscale at all. Nothing is relayed through a server in the middle, so your
-  code never leaves machines you own. A push notification says only what kunai
-  measured about its own work (a turn finished, how long it took, which tool
-  wants approval), never your conversation.
+  Tailscale at all. kunai runs no server in the middle and relays nothing
+  through one. Your conversation does go to the model you choose (Anthropic,
+  or a Codex or Grok subscription), and to Telegram if you turn that channel
+  on. A push notification says only what kunai measured about its own work (a
+  turn finished, how long it took, which tool wants approval), never your
+  conversation.
 - **One app, every machine.** Install the same binary on your Linux box and your
   Mac and they sit side by side in one sidebar.
 - **Everything Claude Code does,** with the tools, permissions and diffs intact,
@@ -60,7 +62,8 @@ curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/main/install.sh | bash
 ```
 
 The installer downloads the prebuilt binary for your platform (checking its
-sha256), installs a service (a systemd user unit on Linux, a launchd agent on
+sha256 against the release's `checksums.txt` when a hasher such as `sha256sum`
+or `shasum` is present; the `gh` download fallback does not check), installs a service (a systemd user unit on Linux, a launchd agent on
 macOS), starts it, and prints two links: one for this machine and one for your
 phone. No toolchain is needed; the web app is built into the binary.
 
@@ -94,8 +97,14 @@ curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/main/install.sh \
   | KUNAI_HUB_URL=https://<hub>.<tailnet>.ts.net:8443 bash
 ```
 
+Use the hub's port in `KUNAI_HUB_URL`: `:8443` for a normal install, or no port
+(443) when the hub runs as its own tailnet device.
+
 The hub discovers kunai on your tailnet by itself, so the new machine appears in
-the app without any further setup. The desktop app can also do this install for
+the app with no further setup, as long as two things hold: the hub has the
+`tailscale` CLI, and the new machine serves on the same port as the hub (a
+nightly install on 8444 is not found by a stable hub on 8443). Anything
+discovery misses can be added by address in Settings. The desktop app can also do this install for
 you over SSH (see below).
 
 ### Updating
@@ -239,14 +248,16 @@ work on your tailnet, or publicly through Tailscale Funnel.
 
 **Telegram.** Drive sessions from a Telegram bot with no Tailscale on the phone:
 the bot long-polls outbound, so nothing is exposed. Strangers are let in by a
-pairing code you approve, and by default no file contents or command output is
-sent. `/new <path>` starts a session; anything that is not a command is a
+pairing code you approve. By default tool inputs and outputs are not sent, but
+the assistant's replies are, and a reply can quote a file or a command's output;
+`/get <path>` sends a session's file on request. `/new <path>` starts a session; anything that is not a command is a
 prompt.
 
 **Reaching it.** Besides the tailnet, kunai can [join your tailnet as its own
 device](#tailnet-device) and can serve devices on your wifi once you set a PIN
-(Settings > Network access). LAN access is the web app only: a plain-HTTP LAN
-address is not a secure context, so the browser withholds app install and push.
+(Settings > Network access). LAN access is the web app only, over HTTPS with a
+self-signed certificate: each device warns once and you accept it, and the
+browser still withholds app install and push there.
 
 ## How it works
 
@@ -331,11 +342,15 @@ curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/main/install.sh | KUNA
   the machine.
 - **Share links and Telegram are narrow on purpose.** A share reaches one
   session, a guest who can send needs your approval, and Bash is withheld at
-  every tier that can prompt. Telegram sends no file contents or command output
-  unless you turn that on.
-- **Push is the only hop outside your network,** through Apple's and Google's
-  push services, and it carries a generic wake-up line, never session content
-  (not even a session's title, since that is the prompt you typed).
+  every tier that can prompt. Telegram hides tool inputs and outputs unless you
+  turn detail on, but it does carry the assistant's replies (which can quote
+  files or command output) and any file you ask for with `/get`.
+- **What leaves your machines:** your conversation goes to the model provider
+  you chose (and to Telegram if you use it). Push goes through Apple's and
+  Google's push services and carries a wake-up line plus kunai's own measurement
+  of the event (the tool waiting for approval, a turn's duration and cost, a
+  loop's limit, a thermal stop's reason), never session content and not even a
+  session's title, since that is the prompt you typed.
 - Certificates from `tailscale cert` last about 90 days; kunai renews them
   before they expire and reloads them without a restart.
 
@@ -346,7 +361,7 @@ make build                       # web app, then a local binary
 make release                     # every platform into dist/
 make deploy HOST=user@machine    # push a Linux build to a host and restart its service
 go test ./...                    # Go tests
-cd web && npm run check          # svelte-check and tsc
+(cd web && npm run check)        # svelte-check and tsc
 node web/tests/units.mjs         # client unit tests
 ```
 
