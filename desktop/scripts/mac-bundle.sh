@@ -26,6 +26,10 @@
 # password or token, and nothing should be added that does.
 #   KUNAI_SIGN_IDENTITY   the "Developer ID Application: …" identity name
 #   KUNAI_NOTARY_PROFILE  the notarytool --keychain-profile name
+#   KUNAI_NOTARY_KEYCHAIN the keychain holding that profile, when it is not
+#                         the login keychain (CI keeps it in a temporary one)
+#   KUNAI_DESKTOP_VERSION, KUNAI_DESKTOP_CHANNEL  the stamp the self-updater
+#                         compares (scripts/mac-publish.sh sets both)
 # Output goes to target/mac/ (kunai.app, kunai.dmg).
 set -euo pipefail
 
@@ -137,7 +141,9 @@ if [ -n "${SKIP_NOTARIZE:-}" ] || [ -z "$PROFILE" ]; then
 fi
 
 echo "==> notarizing (a few minutes)"
-xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
+NOTARY_ARGS=(--keychain-profile "$PROFILE")
+if [ -n "${KUNAI_NOTARY_KEYCHAIN:-}" ]; then NOTARY_ARGS+=(--keychain "$KUNAI_NOTARY_KEYCHAIN"); fi
+xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait
 
 echo "==> stapling"
 xcrun stapler staple "$APP"

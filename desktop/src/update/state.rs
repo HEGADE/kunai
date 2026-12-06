@@ -177,7 +177,17 @@ fn check(manual: bool, cx: &mut App) {
                 u.error = None;
             })
         });
+        let (t3, sha) = (target.clone(), latest.sha256.clone());
         let res = on_thread(move || run::install(&target, &latest)).await;
+        // Said aloud only when it failed a CHECK (not the network), and not
+        // when the release has since moved on: while a release is being
+        // uploaded there is a moment when a file and its checksum disagree.
+        let loud = match &res {
+            Err(e) if e.downcast_ref::<super::verify::Refused>().is_some() => {
+                on_thread(move || !matches!(run::check(&t3), Ok(Found::Newer(l)) if l.sha256 != sha)).await
+            }
+            _ => false,
+        };
         cx.update(|cx| match res {
             Ok(()) => {
                 eprintln!("kunai: installed {build}; restart to finish");
@@ -192,9 +202,9 @@ fn check(manual: bool, cx: &mut App) {
                     u.phase = before.clone();
                     u.error = Some(e.to_string());
                 });
-                // A download that failed its checks is said aloud even when
-                // nobody asked: it is the one failure that is not the network.
-                toast::error(cx, "Update not installed", Some(capital(&e.to_string())));
+                if manual || loud {
+                    toast::error(cx, "Update not installed", Some(capital(&e.to_string())));
+                }
             }
         });
     })

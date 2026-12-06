@@ -3,10 +3,27 @@
 // own signature, made by the same team as the app that is running. A file
 // that fails either is deleted and the update is refused with the reason.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
+
+/// A download that failed a check, as opposed to one that never arrived: the
+/// updater says this aloud even when nobody asked.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refused(why: &str) -> anyhow::Error {
+    Refused(why.to_string()).into()
+}
 
 /// A file's sha256 as lowercase hex.
 pub fn sha256_file(p: &Path) -> Result<String> {
@@ -31,7 +48,7 @@ pub fn hex(bytes: &[u8]) -> String {
 pub fn check_sha256(p: &Path, want: &str) -> Result<()> {
     let got = sha256_file(p)?;
     if !got.eq_ignore_ascii_case(want.trim()) {
-        bail!("the download does not match the release's checksum, so it was thrown away");
+        return Err(refused("the download does not match the release's checksum, so it was thrown away"));
     }
     Ok(())
 }
@@ -60,7 +77,7 @@ pub fn signed_team(p: &Path) -> Option<String> {
 #[cfg(target_os = "macos")]
 pub fn check_mac_app(new_app: &Path, running_app: &Path) -> Result<()> {
     let Some(ours) = signed_team(running_app) else {
-        bail!("this copy of kunai is not signed by a developer, so it cannot check an update; install the next one by hand");
+        return Err(refused("this copy of kunai is not signed by a developer, so it cannot check an update; install the next one by hand"));
     };
     let out = std::process::Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
@@ -68,11 +85,11 @@ pub fn check_mac_app(new_app: &Path, running_app: &Path) -> Result<()> {
         .output()
         .context("run codesign")?;
     if !out.status.success() {
-        bail!("the downloaded app's signature does not hold, so it was thrown away");
+        return Err(refused("the downloaded app's signature does not hold, so it was thrown away"));
     }
     match signed_team(new_app) {
         Some(t) if t == ours => Ok(()),
-        _ => bail!("the downloaded app is not signed by the team that signed this one, so it was thrown away"),
+        _ => Err(refused("the downloaded app is not signed by the team that signed this one, so it was thrown away")),
     }
 }
 
@@ -89,7 +106,8 @@ mod tests {
         let want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(sha256_file(&p).unwrap(), want);
         assert!(check_sha256(&p, &want.to_uppercase()).is_ok());
-        assert!(check_sha256(&p, &"0".repeat(64)).is_err());
+        let e = check_sha256(&p, &"0".repeat(64)).unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "a mismatch is a refusal, not a network failure");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

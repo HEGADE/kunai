@@ -201,4 +201,31 @@ not a line
         // Not on the release: nothing to offer, not an error.
         assert_eq!(pick("v1.4.0", &Sums::default(), "kunai-desktop-linux-x64.tar.gz"), None);
     }
+
+    /// The script CI and the Mac publish share writes what this reads, and
+    /// publishing one platform keeps every other platform's lines.
+    #[cfg(unix)]
+    #[test]
+    fn publishing_one_platform_keeps_the_others() {
+        let d = std::env::temp_dir().join(format!("kunai-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mac = d.join("kunai-desktop-macos-arm64.zip");
+        std::fs::write(&mac, b"abc").unwrap();
+        let existing = d.join("old.txt");
+        std::fs::write(&existing, FILE).unwrap();
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/checksums-merge.sh");
+        let out = std::process::Command::new("bash").arg(&script).arg(&existing).arg("nightly-cafecafecafe").arg(&mac).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let s = parse_sums(&String::from_utf8(out.stdout).unwrap());
+        assert_eq!(s.sha256["kunai-desktop-macos-arm64.zip"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(s.build["kunai-desktop-macos-arm64.zip"], "nightly-cafecafecafe");
+        assert_eq!(s.build["kunai-desktop-linux-x64.tar.gz"], "nightly-0123456789ab", "the Linux line is kept");
+        assert_eq!(s.sha256.len(), 3, "Windows kept, the old Mac line replaced");
+        // Nothing on the release yet is fine too.
+        let out = std::process::Command::new("bash").arg(&script).arg(d.join("missing")).arg("v1.4.0").arg(&mac).output().unwrap();
+        let s = parse_sums(&String::from_utf8(out.stdout).unwrap());
+        assert_eq!((s.sha256.len(), s.build["kunai-desktop-macos-arm64.zip"].as_str()), (1, "v1.4.0"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
