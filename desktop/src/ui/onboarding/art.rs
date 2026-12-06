@@ -165,14 +165,15 @@ fn bar(secs: f32) -> f32 {
 }
 
 /// Card 5: a dark screen, the window being pointed at outlined in clay, and
-/// the pill at the bottom that says where it is going.
+/// the pill at the bottom that says where it is going. Drawn for the card's
+/// shorter, 150px panel.
 pub fn screen() -> AnyElement {
     let t = theme::calm();
     div()
         .size_full()
         .relative()
-        .child(div().absolute().left(px(43.)).top(px(27.)).w(px(226.)).h(px(114.)).rounded(px(11.)).border_2().border_color(t.accent))
-        .child(div().absolute().left(px(48.)).top(px(32.)).w(px(216.)).h(px(104.)).rounded(px(7.)).bg(rgb(SCREEN_IN)))
+        .child(div().absolute().left(px(43.)).top(px(17.)).w(px(226.)).h(px(102.)).rounded(px(11.)).border_2().border_color(t.accent))
+        .child(div().absolute().left(px(48.)).top(px(22.)).w(px(216.)).h(px(92.)).rounded(px(7.)).bg(rgb(SCREEN_IN)))
         .child(
             div().absolute().left_0().right_0().bottom(px(12.)).flex().justify_center().child(
                 div()
@@ -291,6 +292,18 @@ pub fn primary(label: impl Into<SharedString>) -> gpui::Stateful<Div> {
 
 /// A quiet text button beside it ("Later").
 pub fn ghost(label: impl Into<SharedString>) -> gpui::Stateful<Div> {
+    ghost_base(label).px(px(14.)).hover(|s| s.bg(rgb(0xf3f0ea)))
+}
+
+/// The same with no padding, its words on the card's edge: on a card where
+/// it stands alone under rows that start there. Hover darkens the words,
+/// since a fill would hang off the edge.
+pub fn ghost_flush(label: impl Into<SharedString>) -> gpui::Stateful<Div> {
+    let t = theme::calm();
+    ghost_base(label).hover(move |s| s.text_color(t.text))
+}
+
+fn ghost_base(label: impl Into<SharedString>) -> gpui::Stateful<Div> {
     let t = theme::calm();
     let label: SharedString = label.into();
     div()
@@ -298,13 +311,11 @@ pub fn ghost(label: impl Into<SharedString>) -> gpui::Stateful<Div> {
         .flex()
         .items_center()
         .h(px(40.))
-        .px(px(14.))
         .rounded_full()
         .text_color(t.text2)
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0xf3f0ea)))
         .active(|s| s.opacity(crate::ui::motion::press::DIM))
         .child(label)
 }
