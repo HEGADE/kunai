@@ -54,9 +54,10 @@ pub fn height(view: &CardView) -> f32 {
         let words = view.finals.chars().count() + view.interim.chars().count() + 1;
         words.min(KEEP_CHARS + 1).div_ceil(34).clamp(1, 5)
     };
-    // "Click to capture . release <key> to send" fits one line with a Mac's
-    // short key names and wraps with "Alt+Shift+Space".
-    let foot = if view.key.chars().count() > 9 { 2 } else { 1 };
+    // Two lines, always: what releasing does, then what a click does. One
+    // sentence of both fitted a Mac's short key names and wrapped at a random
+    // word with "Alt+Shift+Space", leaving "to send" alone on a line.
+    let foot = 2;
     83. + 21. * lines as f32 + 24. * foot as f32
 }
 
@@ -200,17 +201,23 @@ pub fn render(view: &CardView, at: (f32, f32)) -> AnyElement {
         .whitespace_nowrap()
         .text_ellipsis()
         .child(SharedString::from(view.to.clone()));
-    let first = if view.locked { "Captured \u{b7} release" } else { "Click to capture \u{b7} release" };
-    let foot = div()
+    let release = div()
         .flex()
         .items_center()
-        .flex_wrap()
         .gap(px(5.))
-        .text_size(px(12.))
-        .text_color(t.text3)
-        .child(first)
+        .whitespace_nowrap()
+        .child("Release")
         .child(keycap(&view.key))
         .child("to send");
+    let click = if view.locked { "Captured: move freely, the selection stays" } else { "Click to keep this selection" };
+    let foot = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .text_size(px(12.))
+        .text_color(t.text3)
+        .child(release)
+        .child(div().whitespace_nowrap().child(click));
     div()
         .absolute()
         .left(px(at.0))
