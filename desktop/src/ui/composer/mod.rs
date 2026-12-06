@@ -12,7 +12,7 @@ mod extras;
 mod field;
 mod menu;
 mod send;
-mod voice;
+pub(crate) mod voice;
 
 use crate::api::wire::Attachment;
 use crate::assets::icon;
