@@ -3257,6 +3257,7 @@ dependencies = [
  "global-hotkey",
  "gpui",
  "gpui_platform",
+ "image",
  "jiff",
  "kunai-capture",
  "libloading",

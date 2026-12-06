@@ -1,5 +1,6 @@
 pub mod addmachine;
 pub mod brand;
+pub mod capture;
 pub mod composer;
 pub mod conversation;
 pub mod motion;

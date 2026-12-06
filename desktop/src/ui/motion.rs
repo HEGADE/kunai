@@ -104,6 +104,17 @@ pub const PULSE: Duration = Duration::from_millis(560);
 /// it narrows over the same time, so it is a touch longer than a card.
 pub const DOCK: Duration = Duration::from_millis(280);
 
+/// "Point at it" (ui/capture): how often the card redraws while listening
+/// (the waveform and the timer move, words land); how long the note after a
+/// send stays; how long a note that asks for something (Screen Recording
+/// access) stays, which is long enough to read and act on.
+pub mod capture {
+    use std::time::Duration;
+    pub const FRAME: Duration = Duration::from_millis(33);
+    pub const SENT_FOR: Duration = Duration::from_millis(2600);
+    pub const ASK_FOR: Duration = Duration::from_secs(9);
+}
+
 /// Decelerating curve for things arriving: quick at first, settling gently.
 pub fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)

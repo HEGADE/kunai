@@ -49,6 +49,9 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 # "Point at it": a still of the screen, its windows, and a crop as PNG. Its
 # own crate, free of GPUI, so it builds and tests in seconds on its own.
 kunai-capture = { path = "capture" }
+# The still is handed to GPUI as decoded pixels (src/ui/capture/still.rs);
+# already in the tree through GPUI and the capture crate.
+image = { version = "0.25", default-features = false }
 
 # On a Mac the Metal shaders are compiled when the app starts rather than at
 # build time, so building needs only the Command Line Tools, not the whole of
