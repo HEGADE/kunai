@@ -173,6 +173,29 @@ pub fn run() {
             eprintln!("kunai: the quick panel shortcut {shortcut} is not available: {e}");
             crate::hotkey::set_error(Some(e));
         }
+        // "Point at it": held, not pressed, so the shell hears both halves.
+        // Escape while pointing is a shortcut of its own, registered only
+        // while the overlay is up.
+        crate::ui::capture::bind_keys(cx);
+        crate::hotkey::on(crate::hotkey::Slot::Capture, move |pressed, cx| {
+            let _ = main.update(cx, |shell, window, cx| {
+                if pressed {
+                    shell.capture_press(window, cx)
+                } else {
+                    shell.capture_release(cx)
+                }
+            });
+        });
+        crate::hotkey::on(crate::hotkey::Slot::CaptureCancel, move |pressed, cx| {
+            if pressed {
+                let _ = main.update(cx, |shell, _, cx| shell.capture_cancel(cx));
+            }
+        });
+        let capture = crate::config::load().capture_shortcut;
+        if let Err(e) = crate::hotkey::set_slot(crate::hotkey::Slot::Capture, &capture) {
+            eprintln!("kunai: the point-at-it shortcut {capture} is not available: {e}");
+            crate::hotkey::set_slot_error(crate::hotkey::Slot::Capture, Some(e));
+        }
         // kunai's own server on this Mac: start it, or offer to take over an
         // earlier install. Only from the app bundle, and only against the
         // default server (an explicit --server is somebody else's choice).

@@ -19,6 +19,9 @@ pub struct Config {
     /// The last four characters of the saved voice key, to show which key it
     /// is. The key itself is in the Keychain (src/voice/key.rs), never here.
     pub voice_key_end: String,
+    /// The keys held to point at something on screen and send it ("point
+    /// at it"), spelled like the quick panel's. Empty turns it off.
+    pub capture_shortcut: String,
 }
 
 impl Default for Config {
@@ -28,6 +31,7 @@ impl Default for Config {
             collapsed: Vec::new(),
             voice_hold_key: crate::voice::default_hold_key().to_string(),
             voice_key_end: String::new(),
+            capture_shortcut: default_capture_shortcut().to_string(),
         }
     }
 }
@@ -36,6 +40,12 @@ impl Default for Config {
 /// elsewhere: the same keys that open the panel inside the app.
 pub fn default_shortcut() -> &'static str {
     if cfg!(target_os = "macos") { "cmd+shift+space" } else { "ctrl+shift+space" }
+}
+
+/// Option+Shift+Space on a Mac, Alt+Shift+Space elsewhere: beside the
+/// voice key (Option+Space) and the quick panel, and held like the voice key.
+pub fn default_capture_shortcut() -> &'static str {
+    "alt+shift+space"
 }
 
 /// Where the file lives: the platform's place for an app's settings.

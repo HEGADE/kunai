@@ -1,5 +1,5 @@
-// The quick panel's shortcut from anywhere on the computer, not just inside
-// the app. GPUI only sees keys while one of its windows has focus, so this
+// Shortcuts from anywhere on the computer, not just inside the app: the
+// quick panel's, and the one held to point at something (ui/capture). GPUI only sees keys while one of its windows has focus, so this
 // asks the operating system for the key instead: a registered hotkey on macOS
 // (no Accessibility permission needed) and a key grab on Linux (X11).
 //
@@ -11,21 +11,48 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, AsyncApp};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-thread_local! {
-    // The manager and what it has registered. Main-thread only, like the
-    // registration itself.
-    static STATE: RefCell<Option<(GlobalHotKeyManager, Option<HotKey>)>> = const { RefCell::new(None) };
+/// What a shortcut is for. Each holds its own keys and its own handler, so
+/// changing one never disturbs another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    /// The quick panel: a press opens or closes it.
+    Quick,
+    /// "Point at it": held while pointing, released to send.
+    Capture,
+    /// Escape while pointing. Registered only while the overlay is up, since
+    /// a global Escape would otherwise take the key from every other app.
+    CaptureCancel,
 }
 
-/// Starts listening for the shortcut and calls `on_press` on each press.
-/// Returns why the shortcut could not be registered, if it could not (taken by
-/// another app, or not a key the system accepts); the app still works.
-pub fn install(shortcut: &str, on_press: impl Fn(&mut App) + 'static, cx: &mut App) -> Result<(), String> {
+/// Called with true on a press and false on the release.
+type Handler = Rc<dyn Fn(bool, &mut App)>;
+
+struct State {
+    manager: GlobalHotKeyManager,
+    keys: HashMap<Slot, Vec<HotKey>>,
+    handlers: HashMap<Slot, Handler>,
+}
+
+thread_local! {
+    // The manager, what it has registered, and who to tell. Main-thread
+    // only, like the registration itself.
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    // Why a slot's shortcut is not registered, for Settings to say. Apart
+    // from the state, so a service that never started can still say why.
+    static ERRORS: RefCell<HashMap<Slot, String>> = RefCell::new(HashMap::new());
+}
+
+/// Starts the shortcut service (once) and listens for presses and releases.
+pub fn start(cx: &mut App) -> Result<(), String> {
+    if STATE.with(|s| s.borrow().is_some()) {
+        return Ok(());
+    }
     let manager = GlobalHotKeyManager::new().map_err(|e| format!("{e}"))?;
-    STATE.with(|s| *s.borrow_mut() = Some((manager, None)));
-    let result = set(shortcut);
+    STATE.with(|s| *s.borrow_mut() = Some(State { manager, keys: HashMap::new(), handlers: HashMap::new() }));
     cx.spawn(async move |cx: &mut AsyncApp| {
         let rx = GlobalHotKeyEvent::receiver();
         loop {
@@ -34,52 +61,110 @@ pub fn install(shortcut: &str, on_press: impl Fn(&mut App) + 'static, cx: &mut A
                 if std::env::var_os("KUNAI_DESKTOP_DEBUG").is_some() {
                     eprintln!("kunai: hotkey event {:?} {:?}", ev.id(), ev.state());
                 }
-                if ev.state() == HotKeyState::Pressed && STATE.with(|s| s.borrow().as_ref().and_then(|x| x.1).is_some_and(|k| k.id() == ev.id())) {
-                    cx.update(|cx| on_press(cx));
+                let handler = STATE.with(|s| {
+                    let s = s.borrow();
+                    let s = s.as_ref()?;
+                    let slot = s.keys.iter().find(|(_, ks)| ks.iter().any(|k| k.id() == ev.id())).map(|(slot, _)| *slot)?;
+                    s.handlers.get(&slot).cloned()
+                });
+                if let Some(h) = handler {
+                    let pressed = ev.state() == HotKeyState::Pressed;
+                    cx.update(|cx| h(pressed, cx));
                 }
             }
         }
     })
     .detach();
-    result
+    Ok(())
 }
 
-thread_local! {
-    // Why the shortcut is not registered, for Settings to say.
-    static ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+/// Who to call when `slot`'s keys go down and come up.
+pub fn on(slot: Slot, handler: impl Fn(bool, &mut App) + 'static) {
+    STATE.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.handlers.insert(slot, Rc::new(handler));
+        }
+    });
+}
+
+/// Starts listening for the quick panel's shortcut and calls `on_press` on
+/// each press. Returns why the shortcut could not be registered, if it could
+/// not (taken by another app, or not a key the system accepts); the app still
+/// works.
+pub fn install(shortcut: &str, on_press: impl Fn(&mut App) + 'static, cx: &mut App) -> Result<(), String> {
+    start(cx)?;
+    on(Slot::Quick, move |pressed, cx| {
+        if pressed {
+            on_press(cx)
+        }
+    });
+    set(shortcut)
 }
 
 pub fn set_error(e: Option<String>) {
-    ERROR.with(|x| *x.borrow_mut() = e);
+    set_slot_error(Slot::Quick, e)
 }
 
-/// Why the shortcut is not working, if it is not.
+/// Why the quick panel's shortcut is not working, if it is not.
 pub fn error() -> Option<String> {
-    ERROR.with(|x| x.borrow().clone())
+    slot_error(Slot::Quick)
 }
 
-/// Replaces the registered shortcut. An empty string turns it off. On
+pub fn set_slot_error(slot: Slot, e: Option<String>) {
+    ERRORS.with(|x| {
+        let mut x = x.borrow_mut();
+        match e {
+            Some(e) => x.insert(slot, e),
+            None => x.remove(&slot),
+        };
+    });
+}
+
+pub fn slot_error(slot: Slot) -> Option<String> {
+    ERRORS.with(|x| x.borrow().get(&slot).cloned())
+}
+
+/// Replaces the quick panel's shortcut. An empty string turns it off. On
 /// failure the previous shortcut stays registered, so a bad choice never
 /// leaves the person with no way in.
 pub fn set(shortcut: &str) -> Result<(), String> {
-    let new = if shortcut.trim().is_empty() {
-        None
-    } else {
-        Some(shortcut.parse::<HotKey>().map_err(|e| format!("{e}"))?)
-    };
+    set_slot(Slot::Quick, shortcut)
+}
+
+/// Replaces one slot's shortcut, with the same rules as `set`.
+pub fn set_slot(slot: Slot, shortcut: &str) -> Result<(), String> {
+    let keys: Vec<&str> = if shortcut.trim().is_empty() { Vec::new() } else { vec![shortcut] };
+    set_keys(slot, &keys)
+}
+
+/// Replaces every key a slot answers to. All or nothing: if one cannot be
+/// registered, the slot keeps what it had.
+pub fn set_keys(slot: Slot, shortcuts: &[&str]) -> Result<(), String> {
+    let mut new = Vec::new();
+    for s in shortcuts {
+        new.push(s.parse::<HotKey>().map_err(|e| format!("{e}"))?);
+    }
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let Some((manager, current)) = s.as_mut() else { return Err("the shortcut service is not running".to_string()) };
-        if *current == new {
+        let Some(s) = s.as_mut() else { return Err("the shortcut service is not running".to_string()) };
+        let current = s.keys.get(&slot).cloned().unwrap_or_default();
+        if current == new {
             return Ok(());
         }
-        if let Some(k) = new {
-            manager.register(k).map_err(|e| format!("{e}"))?;
+        let mut added = Vec::new();
+        for k in new.iter().filter(|k| !current.contains(k)) {
+            if let Err(e) = s.manager.register(*k) {
+                for a in added {
+                    let _ = s.manager.unregister(a);
+                }
+                return Err(format!("{e}"));
+            }
+            added.push(*k);
         }
-        if let Some(old) = current.take() {
-            let _ = manager.unregister(old);
+        for old in current.iter().filter(|k| !new.contains(k)) {
+            let _ = s.manager.unregister(*old);
         }
-        *current = new;
+        s.keys.insert(slot, new);
         Ok(())
     })
 }
@@ -142,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_default_shortcuts_parse() {
-        for s in ["cmd+shift+space", "ctrl+shift+space", "alt+space", "ctrl+alt+k"] {
+        for s in ["cmd+shift+space", "ctrl+shift+space", "alt+space", "ctrl+alt+k", "alt+shift+space", "alt+shift+escape", "escape"] {
             assert!(s.parse::<HotKey>().is_ok(), "{s} should parse");
         }
         assert!("shift+".parse::<HotKey>().is_err());

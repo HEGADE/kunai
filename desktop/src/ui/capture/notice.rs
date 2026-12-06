@@ -110,7 +110,15 @@ impl Render for NoteView {
             // Done with: the person is on their way to the fix.
             window.remove_window();
         });
-        div().size_full().flex().items_start().justify_center().child(card)
+        // Elsewhere than a Mac the window may have nothing behind it to see
+        // through to (no compositor), so it is filled in the card's colour.
+        div()
+            .size_full()
+            .when(!cfg!(target_os = "macos"), |d| d.bg(theme::calm().box_bg))
+            .flex()
+            .items_start()
+            .justify_center()
+            .child(card)
     }
 }
 
@@ -133,7 +141,11 @@ pub fn show(note: Note, on: Option<gpui::DisplayId>, cx: &mut App) {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             ..Default::default()
         },
         |_, cx| cx.new(|_| NoteView { note }),

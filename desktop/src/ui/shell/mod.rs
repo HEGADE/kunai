@@ -29,6 +29,7 @@ mod wtstart;
 mod sessionmenu;
 mod previews;
 mod quick;
+mod capture;
 mod sessions;
 pub(crate) mod tint;
 mod rail;
@@ -194,6 +195,8 @@ pub struct Shell {
     parked: Vec<OpenSession>,
     /// The quick panel, while it is open.
     quick: Option<quick::QuickHost>,
+    /// "Point at it", from the key going down until the picture is sent.
+    capture: Option<capture::CaptureHost>,
     /// The row shown as selected.
     selected: Option<String>,
     /// The past session being resumed, so its row can say so.
@@ -295,6 +298,7 @@ impl Shell {
             tabs: Vec::new(),
             parked: Vec::new(),
             quick: None,
+            capture: None,
             selected: None,
             resuming: None,
             shared: None,

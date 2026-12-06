@@ -53,6 +53,10 @@ pub fn bind_keys(cx: &mut App) {
 pub enum CaptureEvent {
     /// Escape: throw everything away.
     Cancel,
+    /// The held key came up while the overlay had the keyboard. The system
+    /// shortcut reports the release too; this is for a system that hands the
+    /// key-up to the focused window instead.
+    Release,
 }
 
 /// A press that may yet become a drag.
@@ -78,6 +82,8 @@ pub struct CaptureOverlay {
     held: Option<Choice>,
     card: CardView,
     focus: FocusHandle,
+    /// The key that ends the hold, as GPUI names it ("space").
+    release_key: Option<String>,
 }
 
 impl EventEmitter<CaptureEvent> for CaptureOverlay {}
@@ -104,7 +110,19 @@ impl CaptureOverlay {
             held: None,
             card,
             focus: cx.focus_handle(),
+            release_key: None,
         }
+    }
+
+    /// The held shortcut ("alt+shift+space"): its key coming up ends the hold.
+    pub fn set_release_key(&mut self, shortcut: &str) {
+        self.release_key = crate::hotkey::as_keystroke(shortcut).and_then(|k| k.rsplit('-').next().map(str::to_string));
+    }
+
+    /// The still, taken out as the overlay closes, so cropping it costs no copy.
+    pub fn take_frame(&mut self) -> kunai_capture::Frame {
+        let empty = kunai_capture::Frame { width: 0, height: 0, scale: 1., rgba: Vec::new() };
+        std::mem::replace(&mut self.snapshot.frame, empty)
     }
 
     pub fn set_card(&mut self, card: CardView, cx: &mut Context<Self>) {
@@ -230,6 +248,12 @@ impl CaptureOverlay {
     fn cancel(&mut self, _: &CancelCapture, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(CaptureEvent::Cancel);
     }
+
+    fn on_key_up(&mut self, ev: &gpui::KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.release_key.as_deref() == Some(ev.keystroke.key.as_str()) {
+            cx.emit(CaptureEvent::Release);
+        }
+    }
 }
 
 fn area_label(r: &Rect) -> String {
@@ -318,6 +342,7 @@ impl Render for CaptureOverlay {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::cancel))
+            .on_key_up(cx.listener(Self::on_key_up))
             .size_full()
             .relative()
             .overflow_hidden()

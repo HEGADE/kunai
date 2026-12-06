@@ -140,6 +140,7 @@ fn main() {
         let _ = handle.update(cx, |o, _, cx| {
             cx.subscribe_self(|_, ev: &kunai_desktop::ui::capture::CaptureEvent, _| match ev {
                 kunai_desktop::ui::capture::CaptureEvent::Cancel => println!("cancel"),
+                kunai_desktop::ui::capture::CaptureEvent::Release => println!("release"),
             })
             .detach();
             println!("selected: {}", o.selection().label);

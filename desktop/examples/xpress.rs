@@ -9,6 +9,12 @@
 // window manager running to move it, such as examples/xwm.rs):
 //
 //   DISPLAY=:99 cargo run --example xpress -- drag 500 80 800 300
+//
+// To hold the keys down (a shortcut that acts while held, such as pointing
+// at something), name how long first; and the pointer can be put somewhere:
+//
+//   DISPLAY=:99 cargo run --example xpress -- hold 4000 alt shift space
+//   DISPLAY=:99 cargo run --example xpress -- move 420 260
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -18,8 +24,23 @@ fn main() {
     };
     use x11rb::protocol::xtest::ConnectionExt as _;
 
-    let names: Vec<String> = std::env::args().skip(1).collect();
+    let mut names: Vec<String> = std::env::args().skip(1).collect();
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    if names.first().map(String::as_str) == Some("move") {
+        let v: Vec<i16> = names[1..].iter().filter_map(|s| s.parse().ok()).collect();
+        let [x, y] = v[..] else { panic!("move takes x y") };
+        let (conn, screen) = x11rb::connect(None).expect("connect to the X server");
+        let root = conn.setup().roots[screen].root;
+        conn.xtest_fake_input(MOTION_NOTIFY_EVENT, 0, 0, root, x, y, 0).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+        println!("moved to {x},{y}");
+        return;
+    }
+    let mut held = 80;
+    if names.first().map(String::as_str) == Some("hold") {
+        held = names.get(1).and_then(|v| v.parse().ok()).expect("hold takes milliseconds");
+        names.drain(..2);
+    }
     if names.first().map(String::as_str) == Some("drag") {
         let v: Vec<i16> = names[1..].iter().filter_map(|s| s.parse().ok()).collect();
         let [x1, y1, x2, y2] = v[..] else { panic!("drag takes x1 y1 x2 y2") };
@@ -80,7 +101,7 @@ fn main() {
         conn.flush().unwrap();
         pause(30);
     }
-    pause(80);
+    pause(held);
     for &c in codes.iter().rev() {
         conn.xtest_fake_input(KEY_RELEASE_EVENT, c, 0, root, 0, 0, 0).unwrap();
         conn.flush().unwrap();
