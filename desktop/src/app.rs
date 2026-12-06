@@ -119,7 +119,11 @@ pub fn run() {
     crate::perf::start();
     let opts_fixture = opts.fixture;
     let server_is_default = opts.server == DEFAULT_SERVER;
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+    let app = gpui_platform::application().with_assets(Assets);
+    // Clicking the Dock icon while kunai runs with no window on screen brings
+    // the window back (see `keep_on_close`).
+    app.on_reopen(|cx| show_main_window(cx));
+    app.run(move |cx: &mut App| {
         if let Err(e) = load_fonts(cx) {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
@@ -173,6 +177,8 @@ pub fn run() {
             let ks: &'static str = Box::leak(ks.into_boxed_str());
             cx.bind_keys([KeyBinding::new(ks, ToggleQuick, None)]);
         }
+        keep_on_close(window, cx);
+        MAIN_WINDOW.with(|m| m.set(Some(window.into())));
         let main = window;
         let installed = crate::hotkey::install(
             &shortcut,
@@ -222,4 +228,38 @@ pub fn run() {
         }
         cx.activate(true);
     });
+}
+
+/// On a Mac the red button closes the window but the app keeps running, so
+/// the Dock icon keeps its dot. Closing kunai's only window used to destroy
+/// it, and clicking the Dock icon then had no window to bring back: the app
+/// looked alive and would not open. The Mac convention is that closing the
+/// main window only puts it away, so the red button (and Cmd+W) now hides the
+/// app instead, and the Dock icon or the quick panel brings the same window
+/// back with everything it was showing. Quitting is still Cmd+Q. Elsewhere,
+/// closing the window still quits, as people expect there.
+fn keep_on_close<V: 'static>(window: gpui::WindowHandle<V>, cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let _ = window.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, |_, cx| {
+            cx.hide();
+            false
+        });
+    });
+}
+
+thread_local! {
+    /// The main window, so bringing kunai back shows it rather than whichever
+    /// window happens to be first (the quick panel, say).
+    static MAIN_WINDOW: std::cell::Cell<Option<gpui::AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
+/// Brings kunai to the front with its main window showing.
+fn show_main_window(cx: &mut App) {
+    cx.activate(true);
+    if let Some(w) = MAIN_WINDOW.with(|m| m.get()) {
+        let _ = w.update(cx, |_, window, _| window.activate_window());
+    }
 }
