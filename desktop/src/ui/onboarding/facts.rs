@@ -227,6 +227,12 @@ pub fn request_access() -> Grant {
 pub fn mic_status() -> Grant {
     #[cfg(target_os = "macos")]
     {
+        // Sound the microphone actually delivered settles it: the owner's
+        // Mac recorded and transcribed speech while the status query still
+        // answered "not granted".
+        if crate::voice::mic::heard() {
+            return Grant::Granted;
+        }
         mac::mic_status()
     }
     #[cfg(not(target_os = "macos"))]
@@ -296,6 +302,18 @@ mod mac {
     /// `[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]`:
     /// 0 not determined, 1 restricted, 2 denied, 3 authorized.
     pub fn mic_status() -> Grant {
+        let capture = capture_status();
+        // A second opinion from the audio session's own record permission
+        // (macOS 14 and later): the owner's Mac granted the microphone, and
+        // recorded with it, while the capture-device status still said
+        // otherwise. Either one saying yes is a yes.
+        if capture != Grant::Granted && record_permission_granted() {
+            return Grant::Granted;
+        }
+        capture
+    }
+
+    fn capture_status() -> Grant {
         let Some(cls) = AnyClass::get(c"AVCaptureDevice") else { return Grant::NotYet };
         // SAFETY: a class method taking the framework's own media type
         // constant and returning an NSInteger.
@@ -305,6 +323,23 @@ mod mac {
             2 => Grant::Denied,
             1 => Grant::Restricted,
             _ => Grant::NotYet,
+        }
+    }
+
+    /// `[[AVAudioApplication sharedInstance] recordPermission]` is 'grnt'
+    /// when granted. The class exists from macOS 14; earlier, no opinion.
+    fn record_permission_granted() -> bool {
+        const GRANTED: isize = 0x6772_6e74; // 'grnt'
+        let Some(cls) = AnyClass::get(c"AVAudioApplication") else { return false };
+        // SAFETY: a class method returning the shared instance (not owned),
+        // checked for nil, then an NSInteger-sized enum getter.
+        unsafe {
+            let app: *mut AnyObject = msg_send![cls, sharedInstance];
+            if app.is_null() {
+                return false;
+            }
+            let p: isize = msg_send![app, recordPermission];
+            p == GRANTED
         }
     }
 
