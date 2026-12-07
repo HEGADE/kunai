@@ -11,12 +11,15 @@
 //   shot:PATH      grab the screen into PATH (ffmpeg x11grab of $DISPLAY at
 //                  the window's size; the virtual display scripts/shot.sh uses)
 //   move:X,Y       the pointer moves there (hover)
+//   held:X,Y       the pointer moves there with the left button held (a
+//                  drag spread over frames: down:, held:..., up:)
 //   wait:MS        pause
 //   drag:X1,Y1,X2,Y2  press, move with the button held, release
 //   down:X,Y / up:X,Y the left button pressed and left down, then released
 //   wheel:X,Y,DY   the wheel turned there (positive DY scrolls up)
 //   drop:X,Y,PATH  a file dragged in and dropped there
 //   clip:PATH      a PNG put on the clipboard as an image
+//   clipout:PATH   write the clipboard's text to PATH (what a copy produced)
 //   t:word         type each character of the word ("t:hi" types h, i)
 //   anything else  a keystroke as GPUI spells it: "enter", "cmd-k", "escape"
 // Input goes to the newest open window (a panel the app opened, say), falling
@@ -55,9 +58,11 @@ async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
         cx.background_executor().timer(Duration::from_millis(ms)).await;
         return;
     }
-    if let Some(p) = step.strip_prefix("move:").and_then(pos) {
+    let held = step.strip_prefix("held:").and_then(pos);
+    if let Some(p) = step.strip_prefix("move:").and_then(pos).or(held) {
+        let pressed_button = held.map(|_| MouseButton::Left);
         let _ = cx.update_window(window, |_, w, cx| {
-            w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, ..Default::default() }), cx);
+            w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button, ..Default::default() }), cx);
         });
         cx.background_executor().timer(Duration::from_millis(80)).await;
         return;
@@ -170,6 +175,12 @@ async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
         let _ = cx.update(|cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
         });
+        return;
+    }
+    // clipout:PATH -- the clipboard's text written to a file, to check a copy.
+    if let Some(path) = step.strip_prefix("clipout:") {
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())).unwrap_or_default();
+        let _ = std::fs::write(path, text);
         return;
     }
     let button = if step.starts_with("rclick:") { MouseButton::Right } else { MouseButton::Left };

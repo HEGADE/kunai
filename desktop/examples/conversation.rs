@@ -5,6 +5,8 @@
 //
 //   --long         a 200-turn conversation instead of the reference screen
 //   --markdown     add a turn exercising headings, lists, quotes, code, links
+//   --links        add a turn with bold, italic and code in prose and a list,
+//                  bare URLs in prose, inline code and a code block
 //   --files        add a turn that changed twelve files with deep paths, in a
 //                  session run from /tmp/ns (the changed-files list)
 //   --open         open every step group (the reference shows them open)
@@ -72,6 +74,8 @@ impl Render for Root {
 }
 
 const MARKDOWN: &str = "## What changed\n\nThe ring is now **circular**: `add` writes at `head` and wraps, and *nothing* is copied. See [the issue](https://example.com/issue/12).\n\n- Preallocation is gone; the slice grows as events arrive.\n- A full ring overwrites its oldest slot.\n  1. `since(seq)` walks from the tail.\n  2. The gap is replayed in order.\n\n> A reconnecting phone asks for everything after the last sequence it saw.\n\n```go\nfunc (r *ring) add(ev AppEvent) {\n\tif len(r.buf) < cap(r.buf) {\n\t\tr.buf = append(r.buf, ev)\n\t\treturn\n\t}\n\tr.buf[r.head] = ev\n\tr.head = (r.head + 1) % len(r.buf)\n}\n```\n\n| Case | Before | After |\n|---|---|---|\n| add, full | 0.49 ms | 78 ns |\n| idle session | 5.7 MB | 48 KB |\n\n---\n\nThat is all; ~~nothing~~ else moved.";
+
+const LINKS: &str = "The fix is **really important** and *subtle*, see `ring.go` for the rest.\n\n- **#54:** the onboarding card asks for a name first.\n- **#55:** nothing else moved.\n\nThe pull request is https://github.com/HEGADE/kunai/pull/54, and (background at https://en.wikipedia.org/wiki/Rust_(programming_language)). Also www.example.com and [a named link](https://example.com/named).\n\nInline: `curl https://example.com/api` works.\n\n```sh\ncurl -s https://api.github.com/repos/HEGADE/kunai\nopen https://example.com/docs\n```";
 
 fn step(kind: StepKind, verb: &str, target: &str, note: &str, ok: Option<bool>) -> Step {
     Step { kind, verb: verb.into(), target: target.into(), note: Some(note.into()), ok, ..Default::default() }
@@ -267,6 +271,14 @@ fn main() {
         conv.turns.push(Turn {
             user: Some(UserMessage { text: "Summarise it with every kind of formatting.".into(), attachments: vec![model::FileChip { name: "ring.go".into(), media_type: "text/plain".into() }] }),
             blocks: vec![Block::Text(MARKDOWN.into())],
+            duration_ms: None,
+            ..Default::default()
+        });
+    }
+    if has("--links") {
+        conv.turns.push(Turn {
+            user: Some(UserMessage { text: "Where is it?".into(), attachments: vec![] }),
+            blocks: vec![Block::Text(LINKS.into())],
             duration_ms: None,
             ..Default::default()
         });
