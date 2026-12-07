@@ -106,8 +106,8 @@ pub(super) fn watch_problem(current: &str) -> Option<gpui::Div> {
         return None;
     }
     let p = crate::hotkey::modwatch::problem()?;
-    let action = p.open.map(|url| {
-        super::rows::link("modwatch-open", "Open Settings", move |_, _, cx: &mut gpui::App| cx.open_url(url)).into_any_element()
+    let action = p.open.map(|pane| {
+        super::rows::link("modwatch-open", "Open Settings", move |_, _, _: &mut gpui::App| crate::privacy::open(pane)).into_any_element()
     });
     Some(super::rows::note(p.text, action).text_color(super::look::look().warn))
 }

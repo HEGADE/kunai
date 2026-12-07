@@ -393,11 +393,11 @@ impl Composer {
         let action = match fix {
             Fix::Settings => Some(link("voice-fix", "Open Settings").on_click(|_, window, cx| window.dispatch_action(Box::new(OpenVoiceSettings), cx))),
             Fix::Privacy => Some(link("voice-fix", "Open Privacy & Security").on_click(|_, _, cx| {
-                cx.open_url(if cfg!(windows) {
-                    "ms-settings:privacy-microphone"
+                if cfg!(windows) {
+                    cx.open_url("ms-settings:privacy-microphone")
                 } else {
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-                })
+                    crate::privacy::open(crate::privacy::Pane::Microphone)
+                }
             })),
             Fix::None => None,
         };

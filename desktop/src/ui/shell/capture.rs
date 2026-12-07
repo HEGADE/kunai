@@ -36,8 +36,6 @@ pub(super) struct CaptureHost {
     _sub: Option<Subscription>,
 }
 
-/// The address of macOS's Screen Recording pane.
-const PRIVACY_SCREEN: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 /// How long after the key comes up the last words may take, past the voice
 /// session's own wait, before the picture goes without them.
 const WORDS_GRACE: Duration = Duration::from_millis(600);
@@ -183,7 +181,7 @@ impl Shell {
                 tone: Tone::Problem,
                 title: if mac { "Screen Recording is off for kunai" } else { "kunai cannot see the screen" }.into(),
                 detail: Some(if mac { "Allow it, then reopen kunai." } else { "This system would not share the screen." }.into()),
-                action: mac.then(|| ("Open Settings".to_string(), Act::Url(PRIVACY_SCREEN.to_string()))),
+                action: mac.then(|| ("Open Settings".to_string(), Act::Pane(crate::privacy::Pane::ScreenRecording))),
             },
             None,
             cx,

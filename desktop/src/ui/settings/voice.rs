@@ -110,9 +110,16 @@ impl SettingsView {
                 this.voice.busy = None;
                 match saved {
                     Ok(where_) => {
+                        let checked = note.is_none();
+                        let mut said = note.unwrap_or_else(|| "Deepgram accepted the key.".into());
+                        // Where it went, when that is not where it was meant
+                        // to go: said plainly, with the store's reason.
+                        if let key::Stored::File { refused } = &where_ {
+                            said = format!("{said} {}.", key::kept_in_file(refused));
+                        }
                         this.voice.stored = Some(where_);
                         this.voice.input = None;
-                        this.voice.said = Some((note.is_none(), note.unwrap_or_else(|| "Deepgram accepted the key.".into())));
+                        this.voice.said = Some((checked, said));
                         crate::ui::shell::toast::success(cx, "Voice key saved", None);
                     }
                     Err(e) => this.voice.said = Some((false, format!("Could not keep the key on this computer: {e}"))),
@@ -259,11 +266,11 @@ impl SettingsView {
             Some((false, s)) => rows::bad_note(s.clone()),
             Some((true, s)) => rows::note(s.clone(), None),
             None => {
-                let place = match self.voice.stored {
-                    Some(key::Stored::File) => "in a file only you can read",
-                    _ if cfg!(target_os = "macos") => "in the Keychain",
-                    _ if cfg!(windows) => "in Credential Manager",
-                    _ => "in the system's password store",
+                let place = match &self.voice.stored {
+                    Some(key::Stored::File { .. }) => "in a private file only you can read".to_string(),
+                    Some(key::Stored::System) => format!("in {}", key::store_name()),
+                    None if end.is_some() && key::in_file() => "in a private file only you can read".to_string(),
+                    None => format!("in {}", key::store_name()),
                 };
                 rows::note(
                     format!(

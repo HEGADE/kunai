@@ -10,7 +10,6 @@ use crate::ui::motion::{self, deck};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px};
 use std::time::{Duration, Instant};
 
-const PRIVACY_MIC: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// How long a permission is waited on before the deck stops asking.
 const GIVE_UP: Duration = Duration::from_secs(600);
 /// Card 5's art, shorter than the others' to leave room for its rows.
@@ -175,19 +174,35 @@ impl Onboarding {
                 self.later(j, cx),
             ],
             Grant::Asking => vec![waiting("Waiting for your answer\u{2026}"), self.later(j, cx)],
-            Grant::Denied => vec![
+            Grant::Denied if cfg!(target_os = "macos") => vec![
                 art::primary("Open System Settings")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        cx.open_url(PRIVACY_MIC);
+                        crate::privacy::open(crate::privacy::Pane::Microphone);
                         this.watch_mic(cx);
                     }))
                     .into_any_element(),
                 self.later(j, cx),
             ],
+            // Nothing here can change it: a restriction, or a system with no
+            // settings page to send anyone to.
+            Grant::Denied | Grant::Restricted => vec![self.next("Next", j, cx)],
         }
     }
 
-    /// Opens the microphone for a moment, which is what makes the system ask.
+    /// The microphone as the system now has it, with the sentence a refusal
+    /// needs.
+    fn set_mic(&mut self, g: Grant) {
+        match g {
+            Grant::Granted => self.granted_mic(),
+            g => {
+                self.facts.mic = g;
+                self.mic_note = facts::mic_refusal(g);
+            }
+        }
+    }
+
+    /// Asks the system for the microphone: its prompt the first time, its
+    /// standing answer after.
     fn ask_mic(&mut self, cx: &mut Context<Self>) {
         self.mic_note = None;
         self.facts.mic = Grant::Asking;
@@ -196,15 +211,7 @@ impl Onboarding {
             let got = cx.background_spawn(async { facts::request_mic() }).await;
             let _ = this.update(cx, |this, cx| {
                 match got {
-                    Ok(Grant::Granted) => this.granted_mic(),
-                    Ok(Grant::Denied) => {
-                        this.facts.mic = Grant::Denied;
-                        this.mic_note = Some(if cfg!(target_os = "macos") {
-                            "macOS refused the microphone. Allow kunai in Privacy & Security.".into()
-                        } else {
-                            "The system refused the microphone.".into()
-                        });
-                    }
+                    Ok(g @ (Grant::Granted | Grant::Denied | Grant::Restricted)) => this.set_mic(g),
                     // The system's prompt is up: its answer is read as it comes.
                     Ok(_) => this.watch_mic(cx),
                     Err(why) => {
@@ -223,15 +230,41 @@ impl Onboarding {
         self.mic_note = None;
     }
 
-    /// Reads the microphone's permission until the person answers.
+    /// Reads the microphone's permission until the person answers, either
+    /// way: a refusal ends the wait as surely as a yes (waiting only on a yes
+    /// is what left the card on "Waiting for your answer" for good once the
+    /// prompt was refused).
     fn watch_mic(&mut self, cx: &mut Context<Self>) {
-        self.poll(cx, facts::mic_status, |this, g| match g {
-            Grant::Granted => {
-                this.granted_mic();
-                true
-            }
-            _ => false,
-        }, |_| {});
+        // Only one watch at a time: Open System Settings can be pressed again.
+        if self.mic_watching {
+            return;
+        }
+        self.mic_watching = true;
+        // While System Settings is open after a refusal, the card keeps its
+        // button; the prompt's own wait shows as waiting.
+        let was = self.facts.mic;
+        self.poll(
+            cx,
+            facts::mic_status,
+            move |this, g| {
+                let settled = match g {
+                    Grant::Granted => true,
+                    // Still the refusal the watch started from: System
+                    // Settings is open and the switch not yet turned.
+                    Grant::Denied | Grant::Restricted => g != was,
+                    _ => false,
+                };
+                if settled {
+                    this.mic_watching = false;
+                    this.set_mic(g);
+                }
+                settled
+            },
+            |this| {
+                this.mic_watching = false;
+                this.set_mic(facts::mic_status());
+            },
+        );
     }
 
     /// Asks `read` (off the UI thread) every `deck::POLL` until `done` says
