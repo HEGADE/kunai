@@ -342,7 +342,9 @@ jobs:
         if: steps.secrets.outputs.ready == 'true'
         with:
           name: kunai-desktop-macos-arm64
-          path: ${{ runner.temp }}/out/kunai-desktop-macos-arm64.zip
+          path: |
+            ${{ runner.temp }}/out/kunai-desktop-macos-arm64.zip
+            ${{ runner.temp }}/out/kunai-desktop-macos-arm64.dmg
           if-no-files-found: error
 
       - name: Remove the signing keychain
