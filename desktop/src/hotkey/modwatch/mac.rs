@@ -174,7 +174,7 @@ pub fn poll() {
 pub fn problem() -> Option<super::Problem> {
     (!trusted()).then(|| super::Problem {
         text: "A key alone needs the Accessibility permission to be seen in other apps. Allow kunai in Privacy & Security > Accessibility; it works as soon as you do.".into(),
-        open: Some(super::ACCESSIBILITY_PANE),
+        open: Some(crate::privacy::Pane::Accessibility),
     })
 }
 

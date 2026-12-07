@@ -69,12 +69,18 @@ ZIP="$DEST/$ZIP_NAME"
 rm -f "$ZIP"
 echo "==> zipping $APP"
 ditto -c -k --keepParent "$APP" "$ZIP"
+# The installer image beside it, for people: the zip is what the app updates
+# itself from, the image is what someone downloads to install kunai (a
+# drag-to-Applications window, signed, notarized and stapled by mac-bundle.sh).
+DMG_NAME=kunai-desktop-macos-arm64.dmg
+xcrun stapler validate "$OUT/kunai.dmg"
+cp "$OUT/kunai.dmg" "$DEST/$DMG_NAME"
 
 if [ -n "$package_only" ]; then
-  echo "Packaged $ZIP_NAME ($KUNAI_DESKTOP_VERSION) in $DEST"
+  echo "Packaged $ZIP_NAME and $DMG_NAME ($KUNAI_DESKTOP_VERSION) in $DEST"
   exit 0
 fi
 
 echo "==> uploading to $KUNAI_RELEASE_TAG"
-scripts/release-upload.sh "$KUNAI_RELEASE_TAG" "$KUNAI_DESKTOP_VERSION" "$ZIP"
-echo "Published $ZIP_NAME ($KUNAI_DESKTOP_VERSION) to the $KUNAI_RELEASE_TAG release"
+scripts/release-upload.sh "$KUNAI_RELEASE_TAG" "$KUNAI_DESKTOP_VERSION" "$ZIP" "$DEST/$DMG_NAME"
+echo "Published $ZIP_NAME and $DMG_NAME ($KUNAI_DESKTOP_VERSION) to the $KUNAI_RELEASE_TAG release"

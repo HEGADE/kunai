@@ -21,6 +21,31 @@ pub enum Grant {
     Granted,
     /// Refused: the person has to change it in the system's settings.
     Denied,
+    /// Not this person's to give: a Screen Time or device-management
+    /// restriction (the microphone on a Mac).
+    Restricted,
+}
+
+impl Grant {
+    /// Whether the system has given its final word without granting it.
+    pub fn refused(self) -> bool {
+        matches!(self, Grant::Denied | Grant::Restricted)
+    }
+}
+
+/// The sentence for a microphone the system will not hand over, if it will
+/// not, naming where it is changed.
+pub fn mic_refusal(g: Grant) -> Option<String> {
+    match g {
+        Grant::Denied if cfg!(target_os = "macos") => {
+            Some(format!("Turn on kunai in {}.", crate::privacy::Pane::Microphone.path()))
+        }
+        Grant::Denied => Some("The system refused the microphone.".into()),
+        Grant::Restricted => {
+            Some("This Mac is set not to let apps use the microphone (a Screen Time or device-management restriction), so it cannot be allowed here.".into())
+        }
+        _ => None,
+    }
 }
 
 /// One line of the deck's checks: ticked, or a plain sentence about what is
@@ -202,6 +227,12 @@ pub fn request_access() -> Grant {
 pub fn mic_status() -> Grant {
     #[cfg(target_os = "macos")]
     {
+        // Sound the microphone actually delivered settles it: the owner's
+        // Mac recorded and transcribed speech while the status query still
+        // answered "not granted".
+        if crate::voice::mic::heard() {
+            return Grant::Granted;
+        }
         mac::mic_status()
     }
     #[cfg(not(target_os = "macos"))]
@@ -210,9 +241,21 @@ pub fn mic_status() -> Grant {
     }
 }
 
-/// Opens the microphone for a moment, which is what makes a Mac ask, and on
-/// any system proves it opens. Blocking.
+/// Asks for the microphone. Blocking, for a second or two at most.
+///
+/// On a Mac (an app bundle that says why it wants the microphone) this is
+/// the system's own request: its prompt when it has never asked, and the
+/// standing answer when it has (a Mac asks once; after a refusal only System
+/// Settings can change it). The answer is waited on briefly: Asking means
+/// the prompt is still up, and the caller reads `mic_status` until it moves.
+///
+/// Elsewhere, or a Mac binary run outside its bundle, it opens the
+/// microphone for a moment, which proves it opens.
 pub fn request_mic() -> Result<Grant, String> {
+    #[cfg(target_os = "macos")]
+    if let Some(g) = mac::request_mic() {
+        return Ok(g);
+    }
     use crate::voice::mic::{Capture, system};
     match Capture::start(system()) {
         Ok((mut cap, _chunks)) => {
@@ -242,7 +285,14 @@ pub fn restart(cx: &mut gpui::App) {
 mod mac {
     use super::Grant;
     use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// How long the system's answer to a request is waited on before the
+    /// prompt is taken to be up and waiting on the person.
+    const ANSWER_WAIT: Duration = Duration::from_millis(1500);
 
     #[link(name = "AVFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -252,15 +302,104 @@ mod mac {
     /// `[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]`:
     /// 0 not determined, 1 restricted, 2 denied, 3 authorized.
     pub fn mic_status() -> Grant {
+        let capture = capture_status();
+        // A second opinion from the audio session's own record permission
+        // (macOS 14 and later): the owner's Mac granted the microphone, and
+        // recorded with it, while the capture-device status still said
+        // otherwise. Either one saying yes is a yes.
+        if capture != Grant::Granted && record_permission_granted() {
+            return Grant::Granted;
+        }
+        capture
+    }
+
+    fn capture_status() -> Grant {
         let Some(cls) = AnyClass::get(c"AVCaptureDevice") else { return Grant::NotYet };
         // SAFETY: a class method taking the framework's own media type
         // constant and returning an NSInteger.
         let raw: isize = unsafe { msg_send![cls, authorizationStatusForMediaType: AVMediaTypeAudio] };
         match raw {
             3 => Grant::Granted,
-            1 | 2 => Grant::Denied,
+            2 => Grant::Denied,
+            1 => Grant::Restricted,
             _ => Grant::NotYet,
         }
+    }
+
+    /// `[[AVAudioApplication sharedInstance] recordPermission]` is 'grnt'
+    /// when granted. The class exists from macOS 14; earlier, no opinion.
+    fn record_permission_granted() -> bool {
+        const GRANTED: isize = 0x6772_6e74; // 'grnt'
+        let Some(cls) = AnyClass::get(c"AVAudioApplication") else { return false };
+        // SAFETY: a class method returning the shared instance (not owned),
+        // checked for nil, then an NSInteger-sized enum getter.
+        unsafe {
+            let app: *mut AnyObject = msg_send![cls, sharedInstance];
+            if app.is_null() {
+                return false;
+            }
+            let p: isize = msg_send![app, recordPermission];
+            p == GRANTED
+        }
+    }
+
+    /// Whether this app's Info.plist says why it wants the microphone. A
+    /// request without it is fatal (macOS ends the process), which is what a
+    /// binary run outside its bundle would hit.
+    fn says_why() -> bool {
+        let (Some(bundle_cls), Some(string_cls)) = (AnyClass::get(c"NSBundle"), AnyClass::get(c"NSString")) else {
+            return false;
+        };
+        // SAFETY: plain Foundation calls; every pointer is checked for nil
+        // before it is used, and nothing returned is owned (autoreleased).
+        unsafe {
+            let bundle: *mut AnyObject = msg_send![bundle_cls, mainBundle];
+            if bundle.is_null() {
+                return false;
+            }
+            let key: *mut AnyObject = msg_send![string_cls, stringWithUTF8String: c"NSMicrophoneUsageDescription".as_ptr()];
+            if key.is_null() {
+                return false;
+            }
+            let value: *mut AnyObject = msg_send![bundle, objectForInfoDictionaryKey: key];
+            !value.is_null()
+        }
+    }
+
+    /// `[AVCaptureDevice requestAccessForMediaType:completionHandler:]`.
+    /// None when it cannot be asked this way (no usage description).
+    pub fn request_mic() -> Option<Grant> {
+        let now = mic_status();
+        if now != Grant::NotYet {
+            // Asked before: the answer stands, and no prompt would show.
+            return Some(now);
+        }
+        if !says_why() {
+            return None;
+        }
+        let cls = AnyClass::get(c"AVCaptureDevice")?;
+        let (tx, rx) = mpsc::channel::<bool>();
+        let tx = Mutex::new(Some(tx));
+        let done = block2::RcBlock::new(move |granted: Bool| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(granted.as_bool());
+            }
+        });
+        // SAFETY: a class method taking the framework's media type constant
+        // and a block it calls once, on a queue of its own, with a BOOL. The
+        // block is retained by the framework for as long as it needs it.
+        let _: () = unsafe { msg_send![cls, requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*done] };
+        Some(match rx.recv_timeout(ANSWER_WAIT) {
+            Ok(true) => Grant::Granted,
+            // Refused, or a prompt that could not be shown: either way only
+            // System Settings can change it now.
+            Ok(false) => match mic_status() {
+                Grant::Restricted => Grant::Restricted,
+                _ => Grant::Denied,
+            },
+            // The prompt is up and the person has not answered yet.
+            Err(_) => Grant::Asking,
+        })
     }
 }
 

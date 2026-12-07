@@ -83,6 +83,12 @@ impl Selection {
     /// byte offset in it. Past the end of a piece is its end; above the first
     /// visible piece is its start.
     pub fn hit(&self, p: Point<Pixels>) -> Option<(SelKey, usize)> {
+        // Directly over a piece is that piece. Pieces side by side (a
+        // table's cells) share a top, and the rule below would hand the
+        // pointer to the rightmost of them wherever it was.
+        if let Some(exact) = self.hit_exact(p) {
+            return Some(exact);
+        }
         let mut best: Option<(SelKey, usize)> = None;
         for (key, layout) in &self.visible {
             let b = layout.bounds();
@@ -214,6 +220,12 @@ impl Element for Selectable {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // The text first, then the selection over it. The tint is translucent,
+        // so the words show through, and drawn last it also covers what the
+        // text paints for itself: an inline code span fills its own grey
+        // background, which used to bury the tint, so selected code looked
+        // unselected even though it was in the selection and in the copy.
+        self.inner.paint(window, cx);
         let range = self.sel.borrow().range_in(self.key, self.text.len());
         if let Some((s, e)) = range
             && let (Some(a), Some(b)) = (self.layout.position_for_index(s), self.layout.position_for_index(e))
@@ -235,6 +247,5 @@ impl Element for Selectable {
                 window.paint_quad(rect(left, b.x, b.y));
             }
         }
-        self.inner.paint(window, cx);
     }
 }

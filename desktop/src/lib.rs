@@ -17,6 +17,7 @@ pub mod hotkey;
 pub mod local;
 pub mod model;
 pub mod perf;
+pub mod privacy;
 pub mod remote;
 pub mod sound;
 pub mod theme;

@@ -121,6 +121,8 @@ pub struct Onboarding {
     access_waiting: bool,
     /// Why the microphone did not open, said under the card's words.
     mic_note: Option<String>,
+    /// The deck is reading the microphone's permission until it moves.
+    mic_watching: bool,
     /// Screen Recording was granted while this run was open, so it takes a
     /// restart to take effect.
     screen_restart: bool,
@@ -158,6 +160,7 @@ impl Onboarding {
             screen_waiting: false,
             access_waiting: false,
             mic_note: None,
+            mic_watching: false,
             screen_restart: false,
             opened: now,
             finished: false,
@@ -166,14 +169,41 @@ impl Onboarding {
         if opts.facts.is_none() {
             let server = opts.server.clone();
             this._tasks.push(cx.spawn(async move |this, cx| {
-                let facts = cx.background_spawn(async move { facts::read(&server) }).await;
+                // The permissions first, on their own: they are local and
+                // instant, and the microphone card must not wait on a server
+                // that is slow to answer (or say "checking" while it does).
+                let perms = cx.background_spawn(async { (facts::mic_status(), facts::screen_status(), facts::access_status()) }).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.facts = facts;
+                    this.took_perms(perms);
+                    cx.notify();
+                });
+                let read = cx.background_spawn(async move { facts::read(&server) }).await;
+                let _ = this.update(cx, |this, cx| {
+                    // Only what the server said: a permission may already have
+                    // moved on since (asked for, or answered).
+                    this.facts.server = read.server;
+                    this.facts.claude = read.claude;
+                    this.facts.read = true;
                     cx.notify();
                 });
             }));
         }
         this
+    }
+
+    /// The system's answer on the permissions, unless the deck is already
+    /// asking for one (its own answer is newer).
+    fn took_perms(&mut self, (mic, screen, access): (facts::Grant, Option<facts::Grant>, Option<facts::Grant>)) {
+        if self.facts.mic == facts::Grant::NotYet && !self.mic_watching {
+            self.facts.mic = mic;
+            self.mic_note = facts::mic_refusal(mic);
+        }
+        if !self.screen_waiting && self.facts.screen != Some(facts::Grant::Granted) {
+            self.facts.screen = screen;
+        }
+        if !self.access_waiting && self.facts.access != Some(facts::Grant::Granted) {
+            self.facts.access = access;
+        }
     }
 
     fn after(&mut self, wait: Duration, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {

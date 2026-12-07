@@ -18,7 +18,6 @@ use crate::ui::onboarding::art::OK_SOFT;
 use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, SharedString, div, hsla, point, prelude::*, px, rgb, svg};
 use std::time::Instant;
 
-const PRIVACY_SCREEN: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 /// The hairline above and between the rows.
 const HAIR: u32 = 0xf0ede7;
 
@@ -121,7 +120,7 @@ impl Onboarding {
                     this.granted_screen(false);
                 } else {
                     this.facts.screen = Some(Grant::Asking);
-                    cx.open_url(PRIVACY_SCREEN);
+                    crate::privacy::open(crate::privacy::Pane::ScreenRecording);
                     this.poll(
                         cx,
                         || facts::screen_status().unwrap_or_default(),
@@ -160,7 +159,7 @@ impl Onboarding {
                     this.granted_access();
                 } else {
                     this.facts.access = Some(Grant::Asking);
-                    cx.open_url(crate::hotkey::modwatch::ACCESSIBILITY_PANE);
+                    crate::privacy::open(crate::privacy::Pane::Accessibility);
                     this.poll(
                         cx,
                         || facts::access_status().unwrap_or_default(),

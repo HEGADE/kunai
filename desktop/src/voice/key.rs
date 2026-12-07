@@ -2,9 +2,20 @@
 //
 // It goes where the system keeps passwords, through GPUI's own credentials
 // calls (already in the app, nothing added): the login Keychain on a Mac, the
-// Secret Service on Linux. A Linux machine with no Secret Service running
-// gets a file in the app's config folder that only its owner can read (0600)
-// instead. The key is never sent to a kunai server, never logged, and never
+// Secret Service on Linux. When that store refuses (a Linux machine with no
+// Secret Service running, or a Mac whose Keychain will not take a new item),
+// the key goes to a file in the app's config folder that only its owner can
+// read (0600) instead, and Settings says so and why. Reading tries that file
+// first, then the store.
+//
+// A Mac refusal seen in the wild: "keychain Create failed with OSStatus
+// 100002". That is not one of Security's own (negative) codes: Security
+// reports a Unix errno as 100000 plus the errno (Apple's QA1499), so 100002
+// is ENOENT, "No such file or directory". GPUI's write is an Internet
+// password with no keychain named, which goes to the default (login)
+// keychain, so the likeliest reading is that the default keychain's file is
+// missing or points somewhere that no longer exists. `refusal` turns such a
+// code into words. The key is never sent to a kunai server, never logged, and never
 // shown again once saved: the settings file keeps only its last four
 // characters, so Settings can say which key it is without reading it.
 //
@@ -28,12 +39,79 @@ thread_local! {
 }
 
 /// Where a saved key went, for Settings to say.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Stored {
     /// The Keychain or the Secret Service.
     System,
-    /// The 0600 file (Linux without a Secret Service).
-    File,
+    /// The 0600 file, because the system's store refused: why, in words.
+    File { refused: String },
+}
+
+/// What the system's password store is called here.
+pub fn store_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "the Keychain"
+    } else if cfg!(windows) {
+        "Credential Manager"
+    } else {
+        "the system's password store"
+    }
+}
+
+/// Whether the saved key is in the private file rather than the system's
+/// store (read from the disk, so it is right after a restart too).
+pub fn in_file() -> bool {
+    file().is_some_and(|f| f.exists())
+}
+
+/// The sentence Settings shows for a key that went to the file.
+pub fn kept_in_file(refused: &str) -> String {
+    format!("Kept in a private file on this computer; {} refused it: {refused}", store_name())
+}
+
+/// A store's error in words. Security's codes arrive as "... OSStatus <n>";
+/// the ones worth naming are named, anything else is passed on as it came.
+pub fn refusal(err: &str) -> String {
+    let Some(code) = err.rsplit("OSStatus").next().filter(|_| err.contains("OSStatus")).and_then(|t| t.trim().parse::<i64>().ok()) else {
+        return err.to_string();
+    };
+    // Security reports a Unix errno as 100000 + errno (QA1499).
+    if (100_000..=100_255).contains(&code) {
+        let errno = code - 100_000;
+        let what = match errno {
+            1 => "Operation not permitted",
+            2 => "No such file or directory",
+            13 => "Permission denied",
+            28 => "No space left on device",
+            30 => "Read-only file system",
+            _ => "a system error",
+        };
+        let hint = if errno == 2 { "; the default keychain's file seems to be missing" } else { "" };
+        return format!("OSStatus {code} is the system error \"{what}\" (errno {errno}){hint}");
+    }
+    let what = match code {
+        -25308 => "it is locked and could not ask to be unlocked",
+        -34018 => "the app lacks the entitlement it asks for",
+        -25291 => "no keychain is available",
+        -25294 | -25307 => "there is no default keychain",
+        -25293 => "it did not accept the password",
+        -61 => "it is read-only",
+        _ => return err.to_string(),
+    };
+    format!("{what} (OSStatus {code})")
+}
+
+/// Removing succeeded if the key is gone from wherever it was: a store
+/// that has nothing to delete is fine once the file held it, and "not found"
+/// is never a failure.
+fn removed(file_held_it: bool, store: Result<(), String>) -> Result<(), String> {
+    match store {
+        Ok(()) => Ok(()),
+        Err(_) if file_held_it || cfg!(target_os = "linux") => Ok(()),
+        // errSecItemNotFound: nothing was there.
+        Err(e) if e.contains("-25300") => Ok(()),
+        Err(e) => Err(refusal(&e)),
+    }
 }
 
 /// The last four characters of the saved key, if one is saved.
@@ -112,12 +190,16 @@ pub fn save(key: String, cx: &mut App) -> Task<Result<Stored, String>> {
                 }
                 Stored::System
             }
-            Err(e) if cfg!(target_os = "linux") => {
-                let path = file().ok_or("no config folder")?;
-                write_private(&path, &key).map_err(|f| format!("{e}; and the private file failed too: {f}"))?;
-                Stored::File
+            // The store refused: the private file instead, and why. (Not on
+            // Windows, which has no 0600 file to fall back to.)
+            Err(e) if cfg!(unix) => {
+                let refused = refusal(&e);
+                let path = file().ok_or_else(|| format!("{refused}; and there is no config folder for a private file"))?;
+                write_private(&path, &key).map_err(|f| format!("{refused}; and the private file failed too: {f}"))?;
+                eprintln!("kunai: voice: {} refused the key ({e}); kept it in {}", store_name(), path.display());
+                Stored::File { refused }
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(refusal(&e)),
         };
         KEY.with(|k| *k.borrow_mut() = Some(key.clone()));
         remember_end(Some(last4(&key)))?;
@@ -161,15 +243,13 @@ pub fn load(cx: &mut App) -> Task<Option<String>> {
 pub fn remove(cx: &mut App) -> Task<Result<(), String>> {
     KEY.with(|k| *k.borrow_mut() = None);
     cx.spawn(async move |cx: &mut AsyncApp| {
-        if let Some(f) = file() {
-            let _ = std::fs::remove_file(f);
-        }
+        let file_held_it = file().is_some_and(|f| std::fs::remove_file(f).is_ok());
         let delete = cx.update(|cx| cx.delete_credentials(URL));
         let res = bounded(cx, delete).await;
         remember_end(None)?;
         // Nothing in the store is the same as removed; a store that cannot be
-        // reached on Linux had nothing in it (the file was the fallback).
-        if cfg!(target_os = "linux") { Ok(()) } else { res }
+        // reached had nothing in it when the file was the fallback.
+        removed(file_held_it, res)
     })
 }
 
@@ -182,6 +262,38 @@ mod tests {
         assert_eq!(last4("  abcdef0123456789wxyz \n"), "wxyz");
         assert_eq!(last4("ab"), "ab");
         assert_eq!(masked("wxyz"), "\u{2022}\u{2022}\u{2022}\u{2022}wxyz");
+    }
+
+    #[test]
+    fn a_keychain_errno_is_put_in_words() {
+        let got = refusal("keychain Create failed with OSStatus 100002");
+        assert!(got.contains("No such file or directory"), "{got}");
+        assert!(got.contains("errno 2"), "{got}");
+        assert!(got.contains("OSStatus 100002"), "{got}");
+        assert!(refusal("keychain Update failed with OSStatus 100013").contains("Permission denied"));
+        assert_eq!(refusal("keychain Create failed with OSStatus -25308"), "it is locked and could not ask to be unlocked (OSStatus -25308)");
+        // Anything else is passed on as it came.
+        assert_eq!(refusal("keychain Create failed with OSStatus -1"), "keychain Create failed with OSStatus -1");
+        assert_eq!(refusal("Keychain access was cancelled."), "Keychain access was cancelled.");
+        assert_eq!(refusal("the password store did not answer"), "the password store did not answer");
+    }
+
+    #[test]
+    fn settings_says_where_the_key_went_and_why() {
+        let s = kept_in_file("it is locked");
+        assert!(s.starts_with("Kept in a private file on this computer; "), "{s}");
+        assert!(s.ends_with(" refused it: it is locked"), "{s}");
+    }
+
+    #[test]
+    fn removing_is_done_once_the_key_is_gone() {
+        assert_eq!(removed(false, Ok(())), Ok(()));
+        // The file held it, so the store having nothing is fine.
+        assert_eq!(removed(true, Err("keychain Delete failed with OSStatus -25300".into())), Ok(()));
+        assert_eq!(removed(false, Err("keychain Delete failed with OSStatus -25300".into())), Ok(()));
+        if !cfg!(target_os = "linux") {
+            assert!(removed(false, Err("keychain Delete failed with OSStatus -25308".into())).is_err());
+        }
     }
 
     #[cfg(unix)]
