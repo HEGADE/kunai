@@ -262,9 +262,16 @@ impl Shell {
             cx.observe_global::<crate::update::Updater>(|_, cx| cx.notify()),
             // Coming back to the window is when a release is most worth
             // knowing about; the updater keeps it to once a minute.
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_window_activation(window, |this: &mut Shell, window, cx| {
                 if window.is_window_active() {
                     crate::update::on_activate(cx);
+                    // Back from System Settings: a permission switched on
+                    // there turns its row On now, not on the next beat.
+                    if this.settings_open()
+                        && let Some(v) = this.settings_view.clone()
+                    {
+                        v.update(cx, |v, cx| v.window_activated(cx));
+                    }
                 }
             }),
         ];

@@ -94,14 +94,14 @@ fn main() {
                 tone: Tone::Problem,
                 title: "Screen Recording is off for kunai".into(),
                 detail: Some("Allow it, then reopen kunai.".into()),
-                action: Some(("Open Settings".into(), Act::Url(String::new()))),
+                action: Some(("Open Settings".into(), Act::Pane(kunai_desktop::privacy::Pane::ScreenRecording))),
             },
             // Text too long to share a line with the button: it moves under.
             "wrap" => Note {
                 tone: Tone::Problem,
                 title: "Screen Recording is off for kunai".into(),
                 detail: Some("Allow it in System Settings, under Privacy and Security, then reopen kunai.".into()),
-                action: Some(("Open Settings".into(), Act::Url(String::new()))),
+                action: Some(("Open Settings".into(), Act::Pane(kunai_desktop::privacy::Pane::ScreenRecording))),
             },
             "long" => notice::sent(
                 "Share gate drops the first dial when the tailnet address is not up yet and the retry loop gives up",

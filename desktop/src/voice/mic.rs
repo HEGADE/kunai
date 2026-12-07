@@ -20,6 +20,17 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// Set once the system microphone has handed over real sound (any sample
+/// that is not silence). A Mac fills a denied app's input with zeros rather
+/// than failing, so sound is proof the permission is granted, whatever the
+/// system's status query says.
+static HEARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run of the app has recorded real sound from the microphone.
+pub fn heard() -> bool {
+    HEARD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub trait Source: Send + 'static {
     /// Opens the device and feeds it until `stop`. Reports the queue (or why
     /// the device could not be opened) through `ready` exactly once.
@@ -103,6 +114,9 @@ impl Source for System {
         let mut feed = move |samples: &mut dyn Iterator<Item = f32>| {
             scratch.clear();
             scratch.extend(samples);
+            if !heard() && scratch.iter().any(|s| *s != 0.) {
+                HEARD.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if let Ok(mut s) = cb_sink.lock() {
                 s.push(&scratch);
             }

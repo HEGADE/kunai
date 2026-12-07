@@ -35,8 +35,8 @@ pub type Run = Rc<dyn Fn(&mut App)>;
 /// What the note's one button does.
 #[derive(Clone)]
 pub enum Act {
-    /// Opens an address (the system's settings pane).
-    Url(String),
+    /// Opens a pane of the system's Privacy & Security settings.
+    Pane(crate::privacy::Pane),
     /// Runs something in the app (bring kunai forward on the session).
     Run(Run),
 }
@@ -124,7 +124,7 @@ impl Render for NoteView {
         let on_action: Option<alert::Handler> = act.map(|act| {
             Rc::new(move |window: &mut Window, cx: &mut App| {
                 match &act {
-                    Act::Url(url) => cx.open_url(url),
+                    Act::Pane(pane) => crate::privacy::open(*pane),
                     Act::Run(f) => f(cx),
                 }
                 // Done with: the person is on their way.
