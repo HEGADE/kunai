@@ -10,6 +10,8 @@
 // the end and leaves it where it is once you scroll up.
 
 pub mod markdown;
+mod mdrender;
+mod links;
 mod media;
 mod older;
 mod agentpill;
