@@ -66,6 +66,7 @@ type Collector struct {
 	// afterScan, when set, is told which files grew in a scan. It runs on the
 	// scanning goroutine, after the index is updated and without the lock held.
 	afterScan func(map[string]*fileState)
+	sink      CallSink
 
 	// Measurements of the last scan, for the report and for whoever is asking
 	// whether this is fast enough.
@@ -191,10 +192,14 @@ func (c *Collector) Refresh() {
 	}
 	roots := c.roots()
 	after := c.afterScan
+	sink := c.sink
 	c.mu.Unlock()
+	if sink != nil && !sink.Wants() {
+		sink = nil
+	}
 
 	start := time.Now()
-	fresh, grew, read := scanRoots(roots, snapshot, c.tbl)
+	fresh, grew, read := scanRoots(roots, snapshot, c.tbl, sink)
 	report := build(fresh, c.tbl)
 	took := time.Since(start)
 
@@ -240,7 +245,7 @@ func (c *Collector) LastScan() ScanStats {
 // has gone (deleted, or its account removed) drops out rather than lingering as
 // spend that can never be corrected. The `/usage` poll deletes one of these every
 // minute, so this is a live case rather than a hypothetical.
-func scanRoots(roots []Root, index map[string]*fileState, tbl *Table) (map[string]*fileState, map[string]*fileState, int64) {
+func scanRoots(roots []Root, index map[string]*fileState, tbl *Table, sink CallSink) (map[string]*fileState, map[string]*fileState, int64) {
 	list := transcripts(roots)
 	out := make(map[string]*fileState, len(list))
 	grew := map[string]*fileState{}
@@ -288,7 +293,7 @@ func scanRoots(roots []Root, index map[string]*fileState, tbl *Table) (map[strin
 		go func() {
 			defer wg.Done()
 			for j := range in {
-				st, n, err := scanOne(j.t, j.st, tbl)
+				st, n, err := scanOne(j.t, j.st, tbl, sink)
 				res <- done{j.t.path, st, err == nil, n}
 			}
 		}()
@@ -313,7 +318,7 @@ func scanRoots(roots []Root, index map[string]*fileState, tbl *Table) (map[strin
 
 // scanOne reads what is new in one transcript. The state passed in is never
 // modified: a scan that fails half way must leave the index as it was.
-func scanOne(t transcript, prev *fileState, tbl *Table) (*fileState, int64, error) {
+func scanOne(t transcript, prev *fileState, tbl *Table, sink CallSink) (*fileState, int64, error) {
 	var x XState
 	if prev.X != nil {
 		// A deep copy through JSON: the state is small, and sharing its maps
@@ -328,9 +333,17 @@ func scanOne(t transcript, prev *fileState, tbl *Table) (*fileState, int64, erro
 	}
 	x.Acct = t.account
 	w := newWalker(&x, tbl)
+	var calls []*Call
+	if sink != nil {
+		w.calls = sink.Held(t.session)
+		w.onCall = func(c *Call) { calls = append(calls, c) }
+	}
 	off, err := walkFile(t.path, prev.Off, w)
 	if err != nil {
 		return prev, 0, err
+	}
+	if sink != nil {
+		sink.Calls(metaOf(&x), w.calls, calls)
 	}
 	x.trim()
 	return &fileState{Size: t.size, Off: off, Rows: mergeRows(prev.Rows, w.rows), X: &x}, off - prev.Off, nil

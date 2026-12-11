@@ -399,6 +399,12 @@ func (s *Server) usagePollLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 		s.feedSchedulerResets(ctx)
+		// While X-ray events are being sent, the same tick reads what the
+		// transcripts gained, so new calls flow without the Usage page open.
+		// A warm scan reads only new bytes and writes nothing when idle.
+		if s.xrayExport != nil && s.xrayExport.Wants() && s.usageStats.Stale(usageMaxAge) {
+			s.usageStats.Refresh()
+		}
 		timer.Reset(5 * time.Minute)
 	}
 }

@@ -477,6 +477,57 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   at first paint and **zero** over the next 40 idle seconds, a hover held for six
   seconds without the chart being rebuilt under it, and no refetch at all on
   leave-and-return inside the window.
+- **X-ray** (`internal/usagestats/walk.go`, `xray.go`, `xraysession.go`,
+  `internal/server/xraypage.go`, the desktop Usage screen's X-ray tab): where an
+  agent's tokens went, as findings ranked by dollars, each with evidence and a
+  fix. It is NOT a second transcript walker: `walk.go` is the one walker, and
+  the usage scan feeds every line through it, so the usage rows and X-ray's
+  per-session summary (`XState`: carried tool results, re-read files, per-tool
+  totals, cache misses, the first call's context as overhead, compactions)
+  come out of one pass and persist in the same `usage-index.json`. Two facts
+  shape it. A model call is a MESSAGE ID, not a line: the CLI writes a line per
+  content block and repeats the usage on each, which over-counted the usage
+  page 1.9x on a real session, so the last few ids are kept across scans. And a
+  tool result is paid for again by every later call until a compaction drops
+  it, so "carried cost" is its tokens times the later calls, at the cache-read
+  rate, kept exactly in O(1) per call as the tokens live in the segment.
+  Subagent transcripts (`<id>/subagents/agent-*.jsonl`) are read with their
+  session, from the copy that won the de-duplication; their spend was missing
+  from the usage page before. Disk rules, from the owner: the transcripts are
+  the database; the index is written only when a scan changed it, at most once
+  a minute, by temp file and rename (`minSaveGap`, `Flush` on shutdown); per
+  session it keeps top-N bounded lists (~600 bytes a session, ~210KB for the
+  whole 3.4GB corpus here). Measured: cold 5.7-8.8s over 3.4GB with the scan
+  parallel per file, warm 5-12ms. The summary (`GET /api/xray?days=N`) never
+  scans in a request; dated waste (carried, cache-miss premium, context past
+  150k) rides on the (day, model) rows so a window counts only its own days,
+  and a finding that is a whole-session fact says "whole session, since ...".
+  The drill-down (`GET /api/xray/session/{id}`) reads that one transcript on
+  demand and keeps nothing (the last one is cached in memory).
+- **X-ray export** (`internal/xrayexport`, `internal/server/xrayexport.go`):
+  opt-in, off by default, per-call METADATA to the user's own PostHog. `Build`
+  is the only place an event is made, field by field from structured values,
+  so a prompt, reply, file content, command argument, path, branch, title or
+  error text has no field to travel in; `Allowed` lists every key and a fuzz
+  test plants secrets in every free-text spot of a transcript and fails on any
+  that surfaces. Identifying values are HMAC-SHA256 under a per-install secret
+  (never sent), 16 hex chars; `command_name` is the first word's base name
+  only and must look like a program (lower case, short), because a token that
+  lands first through a typo is not a program. Sends batch to `/batch/`, gzip,
+  at most one request a minute, exponential backoff to 30 minutes, nothing
+  while the queue is empty. Events live only in memory; the persisted state is
+  `xray-export.json` (0600: choice, key, secret, a two-number cursor per
+  transcript), written when it changed and at most once a minute, never by a
+  machine that never turned export on. History is a button: the cursor's `b`
+  is the call count when export was turned on and only "Send past history"
+  sends below it, moving `b` once a transcript's history is SENT, and a uuid
+  derived from (session, call) makes a re-send after a restart harmless. New
+  calls flow through the usage scan's sink (`usagestats.CallSink`), and while
+  export is on the existing 5-minute `usagePollLoop` tick runs the warm scan so
+  they flow without the page open. The residue: live events queued but not yet
+  sent when kunai restarts are lost (a minute's worth, longer during a backoff).
+  The key is held by the server, since the server sends; it is never returned,
+  only a hint.
 - `internal/server/providers.go`, `nativeproxy.go`, `providerlogin.go`,
   `providerlogins.go`: **proxy-backed providers**, so one machine can run
   non-Claude models (Codex, Grok, GLM) without leaving the `claude` agent. The

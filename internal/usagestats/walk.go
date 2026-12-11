@@ -78,6 +78,9 @@ type XState struct {
 	Title  string `json:"ti,omitempty"` // the CLI's own name for the session
 	Named  bool   `json:"tn,omitempty"` // Title is a rename, which beats a generated one
 	Effort string `json:"ef,omitempty"`
+	Ver    string `json:"v,omitempty"`  // the CLI version that wrote it, latest
+	Entry  string `json:"en,omitempty"` // how the CLI was started: sdk-cli (kunai) or cli (a terminal)
+	PMode  string `json:"pm,omitempty"` // the permission mode, latest
 
 	First int64 `json:"f,omitempty"` // unix ms of the first call
 	Last  int64 `json:"l,omitempty"` // unix ms of the last call
@@ -201,6 +204,10 @@ type Call struct {
 	Miss    bool
 	Tools   []ToolCall
 	Gap     int64 // seconds since the previous call
+	// Compact is the compaction that came right before this call, if one did.
+	Compact *Compaction
+	// Mode is the permission mode in force.
+	Mode string
 }
 
 // ToolCall is one tool a call invoked, filled in with its result once read.
@@ -231,12 +238,13 @@ type Compaction struct {
 
 // walker turns lines into state. The callbacks are nil on the scan path.
 type walker struct {
-	st    *XState
-	tbl   *Table
-	rate  map[string]rates
-	rows  map[Key]Tokens
-	calls map[string]*Call // pending callback calls by tool_use id
-	last  *Call
+	st       *XState
+	tbl      *Table
+	rate     map[string]rates
+	rows     map[Key]Tokens
+	calls    map[string]*Call // pending callback calls by tool_use id
+	lastComp *Compaction
+	last     *Call
 
 	keepOpen, keepClosed int // carried-item bounds; the drill-down keeps more
 
@@ -275,6 +283,9 @@ type tline struct {
 	Timestamp        string `json:"timestamp"`
 	Cwd              string `json:"cwd"`
 	Effort           string `json:"effort"`
+	Version          string `json:"version"`
+	Entrypoint       string `json:"entrypoint"`
+	PermissionMode   string `json:"permissionMode"`
 	IsCompactSummary bool   `json:"isCompactSummary"`
 	IsMeta           bool   `json:"isMeta"`
 	CompactMetadata  *struct {
@@ -327,6 +338,15 @@ func (w *walker) feed(b []byte) {
 	}
 	if w.st.Cwd == "" && ln.Cwd != "" {
 		w.st.Cwd = ln.Cwd
+	}
+	if ln.Version != "" {
+		w.st.Ver = ln.Version
+	}
+	if ln.Entrypoint != "" {
+		w.st.Entry = ln.Entrypoint
+	}
+	if ln.PermissionMode != "" {
+		w.st.PMode = ln.PermissionMode
 	}
 	switch {
 	case ln.Type == "assistant":
@@ -542,7 +562,14 @@ func (w *walker) newCall(ln *tline, at int64) *Call {
 	c := &Call{
 		Index: st.Calls, Turn: st.Turns, Seg: st.Seg, At: at, Model: m.Model, Effort: st.Effort,
 		Stop: m.StopReason, Tokens: tk, Context: ctx, Cost: cost, Priced: r.ok,
-		Carried: carried, Live: st.Live, Miss: miss, Gap: gap,
+		Carried: carried, Live: st.Live, Miss: miss, Gap: gap, Mode: st.PMode,
+	}
+	if st.SegN == 0 && st.Seg > 0 {
+		c.Compact = w.lastComp
+		if c.Compact == nil {
+			c.Compact = &Compaction{} // the boundary was read in an earlier scan
+		}
+		w.lastComp = nil
 	}
 	st.Calls++
 	st.SegN++
@@ -747,11 +774,12 @@ func (w *walker) compact(ln *tline) {
 	if len(st.Done) > w.keepClosed {
 		st.Done = st.Done[:w.keepClosed]
 	}
+	c := &Compaction{At: parseTS(ln.Timestamp), Call: st.Calls}
+	if md := ln.CompactMetadata; md != nil {
+		c.Trigger, c.Pre, c.Post = md.Trigger, md.PreTokens, md.PostTokens
+	}
+	w.lastComp = c
 	if w.onCompact != nil {
-		c := &Compaction{At: parseTS(ln.Timestamp), Call: st.Calls}
-		if md := ln.CompactMetadata; md != nil {
-			c.Trigger, c.Pre, c.Post = md.Trigger, md.PreTokens, md.PostTokens
-		}
 		w.onCompact(c)
 	}
 }
@@ -885,7 +913,7 @@ func describeTool(name string, raw json.RawMessage, cwd string) ToolCall {
 // are skipped, since the program is what follows them.
 func CommandName(cmd string) string {
 	for _, part := range strings.Split(cmd, "&&") {
-		f := strings.Fields(part)
+		f := shellWords(part)
 		for len(f) > 0 && strings.Contains(f[0], "=") && !strings.HasPrefix(f[0], "=") {
 			f = f[1:]
 		}
@@ -895,12 +923,14 @@ func CommandName(cmd string) string {
 		if f[0] == "cd" {
 			continue
 		}
-		name := path.Base(strings.Trim(f[0], `"'`))
-		// Only a plain word survives: anything else (a subshell, a redirect)
-		// is not a program name and could be part of an argument.
-		ok := name != ""
+		name := path.Base(f[0])
+		// Only something shaped like a program name survives: lower case,
+		// short, name characters. Anything else (a subshell, a redirect, a
+		// word that only lands first because of a typo) could be part of an
+		// argument, and an argument is never reported.
+		ok := name != "" && name != "." && len(name) <= 32
 		for _, r := range name {
-			if !(r == '-' || r == '_' || r == '.' || r == '+' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			if !(r == '-' || r == '_' || r == '.' || r == '+' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z') {
 				ok = false
 				break
 			}
@@ -911,6 +941,43 @@ func CommandName(cmd string) string {
 		return ""
 	}
 	return ""
+}
+
+// shellWords splits a command into words the way a shell would for its
+// first few: spaces separate, quotes group.
+func shellWords(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	in := false
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, in = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if in {
+				out = append(out, cur.String())
+				cur.Reset()
+				in = false
+				if len(out) >= 8 {
+					return out
+				}
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if in {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 func relTo(p, cwd string) string {

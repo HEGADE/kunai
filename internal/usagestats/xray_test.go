@@ -213,12 +213,14 @@ func TestSessionKind(t *testing.T) {
 // What a shell call is reported as is the program and never its arguments.
 func TestCommandNameIsTheProgramOnly(t *testing.T) {
 	for in, want := range map[string]string{
-		"npm test -- --watch":                 "npm",
-		"cd /home/me/app && go test ./...":    "go",
-		"FOO=secret /usr/local/bin/rg -n tok": "rg",
-		"$(echo hi)":                          "",
-		"":                                    "",
-		"curl -H 'Authorization: Bearer abc'": "curl",
+		"npm test -- --watch":                  "npm",
+		"cd /home/me/app && go test ./...":     "go",
+		"FOO=secret /usr/local/bin/rg -n tok":  "rg",
+		"$(echo hi)":                           "",
+		"":                                     "",
+		"curl -H 'Authorization: Bearer abc'":  "curl",
+		`FOO="a b c" make build`:               "make",
+		"API_KEY=x eyJhbGciOiJIUzI1NiJ9 --tok": "",
 	} {
 		if got := CommandName(in); got != want {
 			t.Errorf("CommandName(%q) = %q, want %q", in, got, want)

@@ -36,6 +36,7 @@ import (
 	"github.com/hegade/kunai/internal/telegram"
 	"github.com/hegade/kunai/internal/usagestats"
 	"github.com/hegade/kunai/internal/webui"
+	"github.com/hegade/kunai/internal/xrayexport"
 )
 
 // When neither the request nor the machine config names one, every session
@@ -133,6 +134,7 @@ type Server struct {
 	worktrees   *worktreeStore           // git worktrees, so several agents share one repo safely
 	fleet       *fleetHub                // pushes the session list to clients instead of them polling for it
 	usageStats  *usagestats.Collector    // what every session cost, read back out of the transcripts
+	xrayExport  *xrayexport.Exporter     // opt-in: X-ray call metadata to the user's own PostHog
 	// Pull-request review. gh is built lazily from the credentials on disk, and
 	// prReviews binds a review session to the pull request and COMMIT it is a
 	// review of, which the transcript cannot say and posting cannot do without.
@@ -210,6 +212,7 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	// Spend, read back out of the transcripts. The index persists in the data dir,
 	// so the expensive first pass happens once per machine rather than per boot.
 	s.usageStats = usagestats.New(cfg.DataDir, s.usageRoots)
+	s.initXRayExport()
 	// Anything that changes the session list wakes every connected client. Wired
 	// before the first session can exist.
 	s.fleet = newFleetHub()
@@ -470,6 +473,7 @@ func (s *Server) routes() *http.ServeMux {
 	// What every session cost, priced from the transcripts.
 	s.usageRoutes(mux)
 	s.xrayRoutes(mux)
+	s.xrayExportRoutes(mux)
 	// The network listener's lock: signing in, and (owner side) managing it.
 	s.lanAuthRoutes(mux)
 	s.lanAdminRoutes(mux)
@@ -540,6 +544,9 @@ func (s *Server) Run(ctx context.Context) error {
 	// and doing it here means the Usage page has an answer before anyone opens it
 	// rather than showing a spinner on its first visit after every upgrade.
 	go s.usageStats.Refresh()
+	if s.xrayExport != nil {
+		go s.xrayExport.Run(ctx) // sends only while something is queued
+	}
 	s.startReviewSweeper() // throw away the checkouts of reviews nobody is reading
 	s.startTelegram(ctx)   // opt-in: drive a session from a Telegram chat
 	go func() {

@@ -274,7 +274,7 @@ impl SettingsView {
                             .gap(px(12.))
                             .when(i > 0 && !nested, |d| d.border_t(px(0.5)).border_color(l.hairline))
                             .when(first_under, |d| d.pt(px(2.)))
-                            .child(rows::mono(leaf).w(px(122.)).flex_none().text_color(l.text2))
+                            .child(rows::mono(leaf).w(px(200.)).flex_none().text_color(l.text2))
                             .child(rows::mono(val).flex_1().min_w_0()),
                     );
                 }
