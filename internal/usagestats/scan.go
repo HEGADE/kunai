@@ -19,9 +19,6 @@
 package usagestats
 
 import (
-	"encoding/json"
-	"io"
-	"os"
 	"time"
 )
 
@@ -48,6 +45,16 @@ type Tokens struct {
 	CacheRead    int64 `json:"r"`
 	Output       int64 `json:"out"`
 	Responses    int64 `json:"n"`
+	// Carried is the part of CacheRead that was re-reading earlier tool
+	// results (see walk.go). It is inside CacheRead, not beside it, so it is
+	// not part of Total.
+	Carried int64 `json:"cr,omitempty"`
+	// MissW5 and MissW1 are the cache writes that re-wrote a context the cache
+	// had lost, and Excess the context re-read past longCtx: the dated half of
+	// X-ray's findings, so a window can count only its own days.
+	MissW5 int64 `json:"m5,omitempty"`
+	MissW1 int64 `json:"m1,omitempty"`
+	Excess int64 `json:"ex,omitempty"`
 }
 
 // Add folds one bucket into another.
@@ -58,6 +65,10 @@ func (t *Tokens) Add(o Tokens) {
 	t.CacheRead += o.CacheRead
 	t.Output += o.Output
 	t.Responses += o.Responses
+	t.Carried += o.Carried
+	t.MissW5 += o.MissW5
+	t.MissW1 += o.MissW1
+	t.Excess += o.Excess
 }
 
 // Total is every token the bucket touched, cached or not. This is the "processed
@@ -75,94 +86,21 @@ type Row struct {
 	Tokens
 }
 
-// record is the sliver of a transcript line this cares about.
-//
-// Everything else -- content blocks, thinking signatures, tool results, the
-// megabyte of file text a Read produced -- is left undeclared so encoding/json
-// skips it without allocating. That is what keeps a 175MB transcript from
-// becoming 175MB of garbage.
-type record struct {
-	Type      string `json:"type"`
-	Timestamp string `json:"timestamp"`
-	Message   struct {
-		Model string `json:"model"`
-		Usage *struct {
-			Input         int64 `json:"input_tokens"`
-			CacheCreate   int64 `json:"cache_creation_input_tokens"`
-			CacheRead     int64 `json:"cache_read_input_tokens"`
-			Output        int64 `json:"output_tokens"`
-			CacheCreation *struct {
-				E5m int64 `json:"ephemeral_5m_input_tokens"`
-				E1h int64 `json:"ephemeral_1h_input_tokens"`
-			} `json:"cache_creation"`
-		} `json:"usage"`
-	} `json:"message"`
-}
-
 // ScanFile reads a transcript from a byte offset and returns the spend it found
-// plus the offset to resume from next time.
+// plus the offset to resume from next time. It is the usage half of the walker
+// (walk.go), kept as its own entry point for callers that want only that.
 //
 // The returned offset is always the end of the last COMPLETE record. A transcript
 // being appended to while this runs will usually end mid-line, and stopping short
 // of that partial line is what makes the resume exact rather than approximately
 // right: the next scan re-reads those bytes once they are whole.
 func ScanFile(path string, from int64) (map[Key]Tokens, int64, error) {
-	f, err := os.Open(path)
+	w := newWalker(&XState{}, &Table{})
+	off, err := walkFile(path, from, w)
 	if err != nil {
 		return nil, from, err
 	}
-	defer f.Close()
-
-	if from > 0 {
-		if _, err := f.Seek(from, io.SeekStart); err != nil {
-			return nil, 0, err
-		}
-	}
-
-	buckets := map[Key]Tokens{}
-	dec := json.NewDecoder(f)
-	off := from
-	for {
-		var rec record
-		if err := dec.Decode(&rec); err != nil {
-			// EOF is the normal end. Anything else means a malformed or half-written
-			// record, and the answer is the same: stop, keep the offset of the last
-			// good one, and try again next scan. A transcript is not corrupt just
-			// because it is being written to.
-			break
-		}
-		off = from + dec.InputOffset()
-
-		u := rec.Message.Usage
-		// `<synthetic>` is the CLI's own stand-in model for a message it wrote
-		// itself (an API error surfaced as an assistant turn). It bought nothing
-		// and cost nothing, so counting it would inflate the response count and
-		// then show up in the UI as an unpriced model nobody has ever heard of.
-		if u == nil || rec.Message.Model == "" || rec.Message.Model == "<synthetic>" {
-			continue
-		}
-		day, ok := localDay(rec.Timestamp)
-		if !ok {
-			continue
-		}
-
-		w5, w1 := u.CacheCreate, int64(0)
-		if c := u.CacheCreation; c != nil && c.E5m+c.E1h > 0 {
-			w5, w1 = c.E5m, c.E1h
-		}
-		k := Key{Day: day, Model: rec.Message.Model}
-		t := buckets[k]
-		t.Add(Tokens{
-			Input:        u.Input,
-			CacheWrite5m: w5,
-			CacheWrite1h: w1,
-			CacheRead:    u.CacheRead,
-			Output:       u.Output,
-			Responses:    1,
-		})
-		buckets[k] = t
-	}
-	return buckets, off, nil
+	return w.rows, off, nil
 }
 
 // localDay turns a transcript timestamp into the calendar day it happened on,

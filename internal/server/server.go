@@ -469,6 +469,7 @@ func (s *Server) routes() *http.ServeMux {
 	s.previewRoutes(mux)
 	// What every session cost, priced from the transcripts.
 	s.usageRoutes(mux)
+	s.xrayRoutes(mux)
 	// The network listener's lock: signing in, and (owner side) managing it.
 	s.lanAuthRoutes(mux)
 	s.lanAdminRoutes(mux)
@@ -545,6 +546,7 @@ func (s *Server) Run(ctx context.Context) error {
 		<-ctx.Done()
 		_ = s.awake.Set(false) // release the keep-awake hold on graceful shutdown
 		_ = s.lid.Set(false)   // and drop the sticky lid hold, so nothing is stranded
+		s.usageStats.Flush()   // a scan held back by the write limit is not lost
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
