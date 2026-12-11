@@ -718,6 +718,7 @@ impl Shell {
         let moving = self.moving_to(&open_id);
         // Everything in this bar is about the session's own machine.
         let on = self.machine_of(&open_id);
+        conv.brand = self.brand_on(&on, &account);
         let mut choices = Choices {
             groups: self.model_groups(&account, &on, cx),
             brand: self.brand_on(&on, &account),

@@ -86,6 +86,9 @@ pub struct Conversation {
     /// Auto-failover's word on this session: under way (true, the line says it
     /// is looking), or why it stopped without moving it (false).
     pub failover: Option<(bool, String)>,
+    /// The brand of the account the session runs on now, worn by the mark
+    /// beside each reply.
+    pub brand: crate::ui::brand::Brand,
 }
 
 /// A loop while it runs: the web's LoopBar.

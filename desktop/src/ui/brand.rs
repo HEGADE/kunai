@@ -105,7 +105,13 @@ pub fn brand_of(name: &str, kind: Option<&str>, model: Option<&str>) -> Brand {
 
 /// The mark at a size, in its own colour.
 pub fn mark(brand: Brand, size: f32) -> impl IntoElement {
-    svg().flex_none().path(icon(brand.asset())).size(px(size)).text_color(brand.color())
+    mark_in(brand, size, brand.color())
+}
+
+/// The mark at a size in a colour of the caller's choosing: the black marks
+/// take the text colour where they sit on a tint.
+pub fn mark_in(brand: Brand, size: f32, color: Rgba) -> impl IntoElement {
+    svg().flex_none().path(icon(brand.asset())).size(px(size)).text_color(color)
 }
 
 #[cfg(test)]

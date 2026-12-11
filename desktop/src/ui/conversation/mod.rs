@@ -466,6 +466,7 @@ impl ConversationView {
         let Some(row) = self.rows.get(ix).copied() else {
             return div().into_any_element();
         };
+        let brand = self.conversation.brand;
         let body: AnyElement = match row.kind {
             RowKind::Older => self.render_older(cx),
             RowKind::Empty => {
@@ -494,19 +495,19 @@ impl ConversationView {
             },
             RowKind::Block { turn, block, first } => {
                 let el = self.render_block(ix, turn, block, &t, window, cx);
-                with_gutter(first, el, &t)
+                with_gutter(first.then_some(brand), el, &t)
             }
             RowKind::Changes { turn, from, to, first } => {
                 let el = self.render_changes(ix, turn, from..to, &t, window, cx);
-                with_gutter(first, el, &t)
+                with_gutter(first.then_some(brand), el, &t)
             }
             RowKind::Footer(ti) => {
                 let el = self.render_footer(ix, ti, &t, cx);
-                with_gutter(false, el, &t)
+                with_gutter(None, el, &t)
             }
             RowKind::Thinking => match &self.conversation.thinking {
                 Some(th) => with_gutter(
-                    self.conversation.turns.last().is_none_or(|t| t.blocks.is_empty()),
+                    self.conversation.turns.last().is_none_or(|t| t.blocks.is_empty()).then_some(brand),
                     thinking(th, &self.sel, ix, &t),
                     &t,
                 ),
@@ -515,7 +516,7 @@ impl ConversationView {
             RowKind::Live { avatar } => match &self.conversation.live {
                 Some(live) => {
                     let ms = live.elapsed_ms + self.running_extra_ms();
-                    with_gutter(avatar && self.conversation.thinking.is_none(), parts::live_line(live, ms, &t), &t)
+                    with_gutter((avatar && self.conversation.thinking.is_none()).then_some(brand), parts::live_line(live, ms, &t), &t)
                 }
                 None => div().into_any_element(),
             },

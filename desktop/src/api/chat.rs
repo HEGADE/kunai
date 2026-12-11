@@ -713,6 +713,8 @@ impl ChatState {
             error: self.error.clone().map(|e| (self.error_seq, e)),
             cwd: self.cwd.clone(),
             server: None,
+            // The shell knows the account's brand; it fills this in.
+            brand: Default::default(),
             failover: if self.failover {
                 Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()))
             } else if !self.pending_cli.is_empty() {

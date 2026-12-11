@@ -8,7 +8,9 @@ use super::spinner::Spinner;
 use crate::assets::icon;
 use crate::model::{Divider, FileChip, LiveActivity, Step, StepKind, UserMessage};
 use crate::theme::{self, Theme};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, rgb, svg};
+use crate::ui::brand::Brand;
+use crate::ui::shell::tint::Tint;
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, svg};
 
 // Colours the mockup uses that are not shared tokens.
 pub const DEL_BG: u32 = 0xf8ebe6;
@@ -209,17 +211,30 @@ fn card(eyebrow: &str, right: Option<String>, body: Vec<AnyElement>, t: &Theme) 
         .into_any_element()
 }
 
-/// The clay circle beside a reply (the final kunai mark comes later).
-pub fn avatar(t: &Theme) -> AnyElement {
+/// The mark beside a reply: the account's own brand in a 22px tinted square,
+/// like the sidebar's, so it says which account is answering. Claude's clay
+/// asterisk sits on the peach tint; every other mark on the neutral one, in
+/// the text colour. It keeps the old 28px column, nudged down to centre on
+/// the header row, so nothing beside it moves.
+pub fn avatar(brand: Brand, t: &Theme) -> AnyElement {
+    let (fill, glyph) = match brand {
+        Brand::Claude => (Tint::Peach.colors().0, brand.color()),
+        _ => (Tint::Grey.colors().0, t.text),
+    };
     div()
         .flex_none()
-        .size(px(28.))
-        .rounded_full()
-        .bg(t.accent)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(ic("sparkle-fill", 16., rgb(0xffffff)))
+        .w(px(28.))
+        .child(
+            div()
+                .mt(px(3.))
+                .size(px(22.))
+                .rounded(px(6.))
+                .bg(fill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::brand::mark_in(brand, 14., glyph)),
+        )
         .into_any_element()
 }
 

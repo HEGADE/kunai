@@ -70,11 +70,14 @@ pub(super) fn thinking(text: &str, sel: &SelHandle, row: usize, t: &Theme) -> An
 }
 
 /// A reply row: the avatar column (or its empty space) and the content.
-pub(super) fn with_gutter(avatar: bool, el: AnyElement, t: &Theme) -> AnyElement {
+pub(super) fn with_gutter(avatar: Option<crate::ui::brand::Brand>, el: AnyElement, t: &Theme) -> AnyElement {
     div()
         .flex()
         .gap(px(14.))
-        .child(if avatar { parts::avatar(t) } else { div().flex_none().w(px(28.)).into_any_element() })
+        .child(match avatar {
+            Some(brand) => parts::avatar(brand, t),
+            None => div().flex_none().w(px(28.)).into_any_element(),
+        })
         .child(div().flex_1().min_w_0().child(el))
         .into_any_element()
 }
