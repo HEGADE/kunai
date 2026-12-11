@@ -95,7 +95,7 @@ impl Source for System {
             let _ = ready.send(Err(e));
         };
         let host = cpal::default_host();
-        let Some(device) = host.default_input_device() else { return fail(VoiceError::NoMic("no microphone found".into())) };
+        let Some(device) = host.default_input_device() else { return fail(VoiceError::NoDevice) };
         let config = match device.default_input_config() {
             Ok(c) => c,
             Err(e) if e.kind() == ErrorKind::PermissionDenied => return fail(VoiceError::MicDenied),

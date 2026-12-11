@@ -31,6 +31,11 @@ use std::cell::RefCell;
 pub enum VoiceError {
     /// No microphone, or it would not open.
     NoMic(String),
+    /// The system knows of no microphone at all.
+    NoDevice,
+    /// There is no sound server to record through (Linux: nothing is
+    /// running PipeWire or PulseAudio), so no microphone can be found.
+    NoSoundServer,
     /// The system refused the microphone.
     MicDenied,
     /// The microphone opened but sends only silence: on a Mac, what a
@@ -68,6 +73,10 @@ impl VoiceError {
             VoiceError::MicDenied => ("The system refused the microphone.".into(), Fix::None),
             VoiceError::MicSilent => ("The microphone sends only silence. Check it is not muted.".into(), Fix::None),
             VoiceError::NoMic(why) => (format!("No microphone to listen with: {why}."), Fix::None),
+            VoiceError::NoDevice => ("No microphone found on this computer. Connect one, then try again.".into(), Fix::None),
+            VoiceError::NoSoundServer => {
+                ("No microphone found: no sound server is running. Start PipeWire or PulseAudio.".into(), Fix::None)
+            }
             VoiceError::BadKey => ("Deepgram refused the voice key.".into(), Fix::Settings),
             VoiceError::Network(_) => ("Could not reach Deepgram. Check the connection and hold again.".into(), Fix::None),
             VoiceError::Other(why) => (format!("{why}."), Fix::None),
@@ -179,6 +188,8 @@ mod tests {
     fn every_error_has_a_sentence() {
         for e in [
             VoiceError::NoMic("x".into()),
+            VoiceError::NoDevice,
+            VoiceError::NoSoundServer,
             VoiceError::MicDenied,
             VoiceError::MicSilent,
             VoiceError::BadKey,

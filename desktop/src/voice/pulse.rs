@@ -97,7 +97,7 @@ pub fn run(stop: Arc<AtomicBool>, ready: SyncSender<Result<Receiver<Chunk>, Voic
         )
     };
     if handle.is_null() {
-        let _ = ready.send(Err(VoiceError::NoMic(format!("could not open the microphone: {}", describe(code)))));
+        let _ = ready.send(Err(open_failure(code, || describe(code))));
         return;
     }
     let (mut sink, chunks) = Sink::new(RATE, 1);
@@ -172,4 +172,34 @@ pub fn play(samples: &[i16], rate: u32) -> Result<(), String> {
     };
     unsafe { free(handle) };
     if ok { Ok(()) } else { Err(format!("the sound server refused the clip (error {code})")) }
+}
+
+/// pa_simple_new's error codes that have a plainer answer than the library's
+/// own words (<pulse/def.h>).
+const PA_ERR_NOENTITY: c_int = 5;
+const PA_ERR_CONNECTIONREFUSED: c_int = 6;
+
+/// Why the microphone did not open, from the library's error code. On a
+/// machine with no sound server the library says only "Connection refused",
+/// which names neither the microphone nor what to do.
+fn open_failure(code: c_int, describe: impl FnOnce() -> String) -> VoiceError {
+    match code {
+        PA_ERR_CONNECTIONREFUSED => VoiceError::NoSoundServer,
+        PA_ERR_NOENTITY => VoiceError::NoDevice,
+        _ => VoiceError::NoMic(format!("could not open the microphone: {}", describe())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_sound_server_or_device_is_said_plainly() {
+        assert_eq!(open_failure(6, || "Connection refused".into()), VoiceError::NoSoundServer);
+        assert_eq!(open_failure(5, || "No such entity".into()), VoiceError::NoDevice);
+        let (s, _) = open_failure(6, String::new).explain();
+        assert!(!s.contains("refused") && s.contains("No microphone found"), "{s}");
+        assert_eq!(open_failure(9, || "Timeout".into()), VoiceError::NoMic("could not open the microphone: Timeout".into()));
+    }
 }
