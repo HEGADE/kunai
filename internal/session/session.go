@@ -381,6 +381,15 @@ func (s *Session) pump() {
 					ContextTokens: ctx, At: time.Now().UnixMilli()})
 				continue
 			}
+			// "Not logged in · Please run /login" is the CLI talking, not the
+			// model: say it in kunai's words, with where to fix it (signedout.go).
+			s.mu.Lock()
+			account, env := s.cliName, s.cliEnv
+			s.mu.Unlock()
+			if signedOutFrame(ev.Raw) && signedOutApplies(env) {
+				s.broadcast(AppEvent{T: EvError, Message: signedOutMessage(account), Fix: "accounts"})
+				continue
+			}
 			s.mu.Lock()
 			if ctx > 0 {
 				s.contextTokens = ctx

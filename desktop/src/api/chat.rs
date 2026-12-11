@@ -166,6 +166,8 @@ pub struct ChatState {
     /// Tool calls waiting for an answer, oldest first.
     pending: Vec<PendingAsk>,
     pub error: Option<String>,
+    /// Where the newest error's fix lives ("accounts"), or "".
+    error_fix: String,
     /// Counts errors, so a view can tell a new one from one it already showed.
     error_seq: u64,
     /// The transcript offset older-than-loaded history begins before (hello's
@@ -214,6 +216,7 @@ impl ChatState {
             loop_status: None,
             pending: Vec::new(),
             error: None,
+            error_fix: String::new(),
             error_seq: 0,
             hist_before: 0,
             loading_older: false,
@@ -575,6 +578,7 @@ impl ChatState {
             }
             "error" => {
                 self.error = Some(if ev.message.is_empty() { "error".into() } else { ev.message });
+                self.error_fix = ev.fix;
                 self.error_seq += 1;
             }
             _ => {}
@@ -740,7 +744,7 @@ impl ChatState {
             more_history: self.hist_before > 0,
             loading_older: self.loading_older,
             loop_run: self.loop_run(),
-            error: self.error.clone().map(|e| (self.error_seq, e)),
+            error: self.error.clone().map(|e| (self.error_seq, e, self.error_fix.clone())),
             cwd: self.cwd.clone(),
             server: None,
             // The shell knows the account's brand; it fills this in.

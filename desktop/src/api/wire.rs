@@ -91,6 +91,8 @@ pub struct AppEvent {
 
     // error / failover (why a failover stopped without moving the session)
     pub message: String,
+    /// error: where the fix lives ("accounts": Settings > Accounts).
+    pub fix: String,
 
     // hello / failover: "deciding" while auto-failover looks for an account
     // with headroom, else empty.

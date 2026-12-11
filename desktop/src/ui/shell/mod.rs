@@ -45,7 +45,7 @@ use crate::api::chat::ChatState;
 use crate::api::sidebar::LiveRow;
 use crate::api::socket::{ConnStatus, SessionSocket, SocketUpdate};
 use crate::api::wire::{Command, CreateSession, HistoryEntry, Meta, Stats, Usage};
-use crate::app::{Dismiss, NewSession, Search, ToggleSettings, ToggleSidebar};
+use crate::app::{Dismiss, NewSession, OpenAccounts, Search, ToggleSettings, ToggleSidebar};
 use crate::model::{self, Conversation, SessionState, SessionSummary};
 use crate::theme;
 use crate::ui::brand::{self, Brand};
@@ -1115,6 +1115,15 @@ impl Shell {
             ConversationEvent::LoadOlder => self.load_older(cx),
             ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string(), all: false }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
+            // In kunai's words, with the way to Accounts on the toast itself.
+            ConversationEvent::SignedOut(msg) => {
+                let (title, detail) = match msg.split_once(". ") {
+                    Some((a, b)) => (format!("{a}."), Some(b.to_string())),
+                    None => (msg.clone(), None),
+                };
+                let run: crate::ui::alert::Handler = std::rc::Rc::new(|window, cx| window.dispatch_action(Box::new(OpenAccounts), cx));
+                toast::error_with(cx, title, detail, toast::Action { label: "Open Accounts".into(), run });
+            }
             ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
             // A question takes the keyboard only from an empty composer: a
             // half-written message keeps it, and its digits are not picks.
@@ -1821,6 +1830,19 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
+            // A signed-out session's toast: Settings at Accounts, on the
+            // machine the session runs on.
+            .on_action(cx.listener(|this, _: &OpenAccounts, _, cx| {
+                let machine = this.open.as_ref().and_then(|o| this.live.iter().find(|m| m.id == o.id)).map(|m| m.machine.clone()).unwrap_or_default();
+                let v = this.open_settings(cx);
+                v.update(cx, |v, cx| {
+                    if machine.is_empty() {
+                        v.show(crate::ui::settings::Tab::Accounts, cx)
+                    } else {
+                        v.open_accounts_for(&machine, cx)
+                    }
+                });
+            }))
             // The mic with no voice key: Settings, at the row that takes one.
             .on_action(cx.listener(|this, _: &crate::ui::composer::OpenVoiceSettings, window, cx| {
                 let v = this.open_settings(cx);

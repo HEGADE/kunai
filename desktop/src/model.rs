@@ -76,8 +76,9 @@ pub struct Conversation {
     /// The session's self-prompting run while it runs (the loop bar).
     pub loop_run: Option<LoopRun>,
     /// The newest error the server sent, numbered so a view can tell a new one
-    /// from the one it already showed.
-    pub error: Option<(u64, String)>,
+    /// from the one it already showed, and where its fix lives ("accounts",
+    /// or "").
+    pub error: Option<(u64, String, String)>,
     /// The folder the session runs in, for the empty state.
     pub cwd: String,
     /// The server this session lives on (its origin), for the requests a view

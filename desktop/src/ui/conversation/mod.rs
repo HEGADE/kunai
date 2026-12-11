@@ -72,6 +72,9 @@ pub enum ConversationEvent {
     /// server sent, a save that failed. The shell shows it as a toast.
     /// A title and an optional quieter detail line.
     Error(String, Option<String>),
+    /// The session's account has no login (the server's sentence): an
+    /// error whose fix is in Settings > Accounts, one click away.
+    SignedOut(String),
     /// Something that went right and is worth a line ("Saved", the path).
     Notice(String, Option<String>),
     /// A subagent on the agents card was clicked: show what it did (its
@@ -223,15 +226,18 @@ impl ConversationView {
             && conversation.turns.last().map(|t| t.key) != self.conversation.turns.last().map(|t| t.key);
         let rows = build_rows(&conversation);
         // An error the server sent is raised once, as an event the shell shows.
-        if let Some((n, msg)) = &conversation.error
+        if let Some((n, msg, fix)) = &conversation.error
             && *n > self.error_seen
         {
             self.error_seen = *n;
-            let msg = msg.clone();
+            let ev = match fix.as_str() {
+                "accounts" => ConversationEvent::SignedOut(msg.clone()),
+                _ => ConversationEvent::Error(msg.clone(), None),
+            };
             // Emitted after this update, not inside it: the shell is mid-update
             // of this view when it hands the conversation over.
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(ConversationEvent::Error(msg, None)));
+                let _ = this.update(cx, |_, cx| cx.emit(ev));
             })
             .detach();
         }

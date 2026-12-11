@@ -151,6 +151,9 @@ type AppEvent struct {
 
 	// "error" / generic message
 	Message string `json:"message,omitempty"`
+	// "error": where the fix lives, for a client that can open it there.
+	// "accounts" is Settings > Accounts (signedout.go).
+	Fix string `json:"fix,omitempty"`
 
 	// "rate_limit": the current usage window, when it resets, and whether the
 	// last turn was allowed/limited — drives the in-chat "schedule after reset".

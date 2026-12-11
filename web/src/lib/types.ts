@@ -305,6 +305,8 @@ export interface AppEvent {
   // delta / thinking / user / error
   text?: string
   message?: string
+  // error: where the fix lives ('accounts' is the account list)
+  fix?: string
   // user / queued / permission: set to 'guest' when somebody holding a share link
   // caused this, and absent when the owner did. It matters most on a permission
   // ask, where the owner is deciding whether to approve a tool call and has

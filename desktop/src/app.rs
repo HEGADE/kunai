@@ -7,7 +7,7 @@ use crate::ui::shell::{Options, Shell};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
 
-actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss, ToggleQuick, ToggleSettings]);
+actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss, ToggleQuick, ToggleSettings, OpenAccounts]);
 
 /// The server's plain-HTTP loopback listener: every install serves one.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8443";
