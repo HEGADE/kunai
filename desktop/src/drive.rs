@@ -73,8 +73,10 @@ async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
         // A frame or two for the last input to paint.
         cx.background_executor().timer(Duration::from_millis(250)).await;
         let disp = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        // The virtual display's size, as scripts/shot.sh started it.
+        let screen = std::env::var("KUNAI_SHOT_SCREEN").unwrap_or_else(|_| "1280x820".into());
         let _ = std::process::Command::new("ffmpeg")
-            .args(["-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0", "-video_size", "1280x820", "-i"])
+            .args(["-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0", "-video_size", &screen, "-i"])
             .arg(&disp)
             .args(["-frames:v", "1", path])
             .status();
