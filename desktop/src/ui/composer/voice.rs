@@ -92,6 +92,8 @@ impl Composer {
         self.voice_settle();
         self.focus(window, cx);
         let f = &mut self.field;
+        // Undo takes back a whole dictation.
+        f.record(super::field::EditKind::Other);
         let at = f.selected.end;
         f.move_to(at);
         self.voice = Mic {

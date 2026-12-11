@@ -174,6 +174,15 @@ actions!(
         Backspace,
         Delete,
         DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToLineStart,
+        DeleteToLineEnd,
+        Undo,
+        Redo,
+        TextStart,
+        TextEnd,
+        SelectTextStart,
+        SelectTextEnd,
         Left,
         Right,
         Up,
@@ -214,8 +223,17 @@ pub fn bind_keys(cx: &mut App) {
     if !first {
         return;
     }
+    cx.bind_keys(keymap(cfg!(target_os = "macos")));
+    voice::bind_keys(cx);
+}
+
+/// The field's keys, a Mac text field's on a Mac and the usual Ctrl ones
+/// elsewhere. Every editing key a person reaches for has to be here: GPUI does
+/// nothing with a key no binding claims (a Mac's own text system would have
+/// turned Cmd+Backspace into "delete to the start of the line"; here it was
+/// simply dropped), so a missing line is a key that silently does nothing.
+fn keymap(mac: bool) -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    let mac = cfg!(target_os = "macos");
     let mut keys = vec![
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("shift-backspace", Backspace, c),
@@ -246,8 +264,31 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-shift-left", SelectWordLeft, c),
             KeyBinding::new("alt-shift-right", SelectWordRight, c),
             KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+            // Option+Fn+Delete: the word after the cursor.
+            KeyBinding::new("alt-delete", DeleteWordRight, c),
+            KeyBinding::new("cmd-backspace", DeleteToLineStart, c),
+            // Cmd+Fn+Delete.
+            KeyBinding::new("cmd-delete", DeleteToLineEnd, c),
             KeyBinding::new("cmd-left", Home, c),
             KeyBinding::new("cmd-right", End, c),
+            KeyBinding::new("cmd-shift-left", SelectHome, c),
+            KeyBinding::new("cmd-shift-right", SelectEnd, c),
+            KeyBinding::new("cmd-up", TextStart, c),
+            KeyBinding::new("cmd-down", TextEnd, c),
+            KeyBinding::new("cmd-shift-up", SelectTextStart, c),
+            KeyBinding::new("cmd-shift-down", SelectTextEnd, c),
+            KeyBinding::new("cmd-z", Undo, c),
+            KeyBinding::new("cmd-shift-z", Redo, c),
+            // The Emacs keys every Mac text field answers.
+            KeyBinding::new("ctrl-a", Home, c),
+            KeyBinding::new("ctrl-e", End, c),
+            KeyBinding::new("ctrl-k", DeleteToLineEnd, c),
+            KeyBinding::new("ctrl-b", Left, c),
+            KeyBinding::new("ctrl-f", Right, c),
+            KeyBinding::new("ctrl-p", Up, c),
+            KeyBinding::new("ctrl-n", Down, c),
+            KeyBinding::new("ctrl-d", Delete, c),
+            KeyBinding::new("ctrl-h", Backspace, c),
         ]);
     } else {
         keys.extend([
@@ -260,10 +301,19 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
             KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
             KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+            KeyBinding::new("ctrl-delete", DeleteWordRight, c),
+            KeyBinding::new("ctrl-shift-backspace", DeleteToLineStart, c),
+            KeyBinding::new("ctrl-shift-delete", DeleteToLineEnd, c),
+            KeyBinding::new("ctrl-home", TextStart, c),
+            KeyBinding::new("ctrl-end", TextEnd, c),
+            KeyBinding::new("ctrl-shift-home", SelectTextStart, c),
+            KeyBinding::new("ctrl-shift-end", SelectTextEnd, c),
+            KeyBinding::new("ctrl-z", Undo, c),
+            KeyBinding::new("ctrl-shift-z", Redo, c),
+            KeyBinding::new("ctrl-y", Redo, c),
         ]);
     }
-    cx.bind_keys(keys);
-    voice::bind_keys(cx);
+    keys
 }
 
 pub struct Composer {
@@ -372,6 +422,7 @@ impl Composer {
 
     /// Replaces the text, with the cursor at the end (editing a queued prompt).
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.record(field::EditKind::Other);
         self.field.content = text.replace("\r\n", "\n");
         let end = self.field.content.len();
         self.field.selected = end..end;
@@ -423,6 +474,15 @@ impl Composer {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(Self::delete_to_line_end))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::text_start))
+            .on_action(cx.listener(Self::text_end))
+            .on_action(cx.listener(Self::select_text_start))
+            .on_action(cx.listener(Self::select_text_end))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::up))
@@ -568,5 +628,81 @@ impl Render for Composer {
                     .child(self.render_bar(action, cx)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Action, KeyContext, Keymap, Keystroke};
+
+    /// What `keys` does in the composer, resolved the way the window does:
+    /// against the whole keymap, the app's global bindings included, with
+    /// the composer focused inside the shell.
+    fn resolve(map: &Keymap, keys: &'static str) -> Option<String> {
+        let stack = [KeyContext::parse("Shell").unwrap(), KeyContext::parse(CONTEXT).unwrap()];
+        let (found, _) = map.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+        found.first().map(|b| b.action().name().to_string())
+    }
+
+    fn check(mac: bool, want: &[(&'static str, &dyn Action)]) {
+        let mut map = Keymap::new(keymap(mac));
+        // The app's own Cmd/Ctrl shortcuts (app.rs), which a field's keys
+        // must win against.
+        map.add_bindings([KeyBinding::new(if mac { "cmd-k" } else { "ctrl-k" }, Copy, None)]);
+        for (keys, action) in want {
+            assert_eq!(resolve(&map, keys).as_deref(), Some(action.name()), "{keys} on {}", if mac { "a Mac" } else { "Linux" });
+        }
+    }
+
+    #[test]
+    fn mac_text_keys_reach_the_field() {
+        check(
+            true,
+            &[
+                ("cmd-backspace", &DeleteToLineStart),
+                ("alt-backspace", &DeleteWordLeft),
+                ("alt-delete", &DeleteWordRight),
+                ("delete", &Delete),
+                ("cmd-delete", &DeleteToLineEnd),
+                ("cmd-left", &Home),
+                ("cmd-right", &End),
+                ("cmd-shift-left", &SelectHome),
+                ("cmd-shift-right", &SelectEnd),
+                ("alt-left", &WordLeft),
+                ("alt-shift-right", &SelectWordRight),
+                ("cmd-up", &TextStart),
+                ("cmd-down", &TextEnd),
+                ("cmd-shift-up", &SelectTextStart),
+                ("cmd-shift-down", &SelectTextEnd),
+                ("cmd-a", &SelectAll),
+                ("cmd-z", &Undo),
+                ("cmd-shift-z", &Redo),
+                ("ctrl-a", &Home),
+                ("ctrl-e", &End),
+                ("ctrl-k", &DeleteToLineEnd),
+            ],
+        );
+    }
+
+    #[test]
+    fn linux_text_keys_reach_the_field() {
+        check(
+            false,
+            &[
+                ("ctrl-backspace", &DeleteWordLeft),
+                ("ctrl-delete", &DeleteWordRight),
+                ("ctrl-shift-backspace", &DeleteToLineStart),
+                ("ctrl-shift-delete", &DeleteToLineEnd),
+                ("home", &Home),
+                ("shift-end", &SelectEnd),
+                ("ctrl-home", &TextStart),
+                ("ctrl-shift-end", &SelectTextEnd),
+                ("ctrl-a", &SelectAll),
+                ("ctrl-z", &Undo),
+                ("ctrl-shift-z", &Redo),
+                ("ctrl-y", &Redo),
+            ],
+        );
     }
 }

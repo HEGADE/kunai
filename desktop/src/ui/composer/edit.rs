@@ -3,6 +3,7 @@
 // keeps the box's state and its look.
 
 use super::*;
+use super::field::EditKind;
 
 impl Composer {
     pub(super) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -33,32 +34,76 @@ impl Composer {
 
     pub(super) fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.field.marked.clone().unwrap_or(self.field.selected.clone());
-        self.field.replace(range, text);
+        self.field.edit(range, text, EditKind::Other);
+        self.changed(window, cx);
+    }
+
+    /// Deletes `range`: one undo step, except that single characters taken
+    /// one after another undo together.
+    fn delete_range(&mut self, range: Range<usize>, single: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = if single && self.field.selected.is_empty() { EditKind::Deleting } else { EditKind::Other };
+        self.field.edit(range, "", kind);
         self.changed(window, cx);
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.field.selected.is_empty() {
-            let c = self.field.cursor();
-            self.field.select_to(self.field.prev_boundary(c));
-        }
-        self.insert("", window, cx);
+        let r = self.field.char_left_range();
+        self.delete_range(r, true, window, cx);
     }
 
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.field.selected.is_empty() {
-            let c = self.field.cursor();
-            self.field.select_to(self.field.next_boundary(c));
-        }
-        self.insert("", window, cx);
+        let r = self.field.char_right_range();
+        self.delete_range(r, true, window, cx);
     }
 
     pub(super) fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.field.selected.is_empty() {
-            let c = self.field.cursor();
-            self.field.select_to(self.field.prev_word(c));
+        let r = self.field.word_left_range();
+        self.delete_range(r, false, window, cx);
+    }
+
+    pub(super) fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        let r = self.field.word_right_range();
+        self.delete_range(r, false, window, cx);
+    }
+
+    pub(super) fn delete_to_line_start(&mut self, _: &DeleteToLineStart, window: &mut Window, cx: &mut Context<Self>) {
+        let r = self.field.to_line_start_range();
+        self.delete_range(r, false, window, cx);
+    }
+
+    pub(super) fn delete_to_line_end(&mut self, _: &DeleteToLineEnd, window: &mut Window, cx: &mut Context<Self>) {
+        let r = self.field.to_line_end_range();
+        self.delete_range(r, false, window, cx);
+    }
+
+    pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.marked.is_none() && self.field.undo() {
+            self.changed(window, cx);
         }
-        self.insert("", window, cx);
+    }
+
+    pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.marked.is_none() && self.field.redo() {
+            self.changed(window, cx);
+        }
+    }
+
+    pub(super) fn text_start(&mut self, _: &TextStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, false, window, cx);
+    }
+
+    pub(super) fn text_end(&mut self, _: &TextEnd, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.field.content.len();
+        self.move_to(end, false, window, cx);
+    }
+
+    pub(super) fn select_text_start(&mut self, _: &SelectTextStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, false, window, cx);
+    }
+
+    pub(super) fn select_text_end(&mut self, _: &SelectTextEnd, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.field.content.len();
+        self.select_to(end, false, window, cx);
     }
 
     pub(super) fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
@@ -306,7 +351,9 @@ impl EntityInputHandler for Composer {
         if text == "\n" || text == "\r" {
             return;
         }
-        self.field.replace(range, text);
+        // Typed over a selection is its own step; typing after it runs on.
+        let kind = if self.field.selected.is_empty() || self.field.marked.is_some() { EditKind::Typing } else { EditKind::Other };
+        self.field.edit(range, text, kind);
         self.changed(window, cx);
     }
 
@@ -323,6 +370,10 @@ impl EntityInputHandler for Composer {
             .map(|r| self.field.range_from_utf16(r))
             .or(self.field.marked.clone())
             .unwrap_or(self.field.selected.clone());
+        // A composition starting is where its undo step begins.
+        if self.field.marked.is_none() {
+            self.field.record(EditKind::Typing);
+        }
         self.field.content.replace_range(range.clone(), text);
         self.field.marked = if text.is_empty() { None } else { Some(range.start..range.start + text.len()) };
         let start16 = self.field.offset_to_utf16(range.start);
