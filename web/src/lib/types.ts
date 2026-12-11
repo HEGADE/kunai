@@ -442,6 +442,7 @@ export interface HistoryEntry {
   review?: boolean // a past pull-request review, which reopens on its findings
   snoozed_until?: number // parked on the snoozed shelf until this time (unix ms)
   snoozed_at?: number // when the snooze was set
+  cwd_gone?: boolean // the folder it ran in no longer exists (a probe's temp dir, usually)
 }
 
 // --- multi-machine ---

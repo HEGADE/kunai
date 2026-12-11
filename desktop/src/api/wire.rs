@@ -340,6 +340,8 @@ pub struct HistoryEntry {
     pub review: bool,
     pub snoozed_until: i64,
     pub snoozed_at: i64,
+    /// The folder it ran in is gone (a test probe, usually): not shown.
+    pub cwd_gone: bool,
 }
 
 /// A model-tagged capacity, so a delayed stats update cannot resize a new model.

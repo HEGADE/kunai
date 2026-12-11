@@ -13,6 +13,9 @@ pub struct Config {
     pub quick_shortcut: String,
     /// Sidebar sections the person closed: "m:<machine>" and "f:<machine>/<folder>".
     pub collapsed: Vec<String>,
+    /// Sidebar sections the person opened by hand, against a default that
+    /// would close them (a folder untouched for a week). Same keys.
+    pub expanded: Vec<String>,
     /// The keys held to talk into the box, spelled like the shortcut. Empty
     /// turns holding a key off (the mic button still works).
     pub voice_hold_key: String,
@@ -46,6 +49,7 @@ impl Default for Config {
         Config {
             quick_shortcut: default_shortcut().to_string(),
             collapsed: Vec::new(),
+            expanded: Vec::new(),
             voice_hold_key: crate::voice::default_hold_key().to_string(),
             voice_key_end: String::new(),
             capture_shortcut: default_capture_shortcut().to_string(),

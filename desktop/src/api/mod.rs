@@ -21,6 +21,7 @@ pub mod rest;
 pub mod reviews;
 pub mod settings;
 pub mod sidebar;
+pub mod sidebartree;
 pub mod socket;
 pub mod usage;
 pub mod worktrees;

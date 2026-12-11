@@ -319,23 +319,23 @@ pub(super) fn count_badge(c: String) -> gpui::Div {
         .child(c)
 }
 
-/// A section of the list (Pinned, Working), set like a machine's label:
-/// small spaced capitals, so every section heading reads the same way.
+/// A section of the list (Pinned): quiet words in sentence case, never
+/// spaced capitals, so it reads like the tree's own folder names.
 pub(super) fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
     div()
         .flex_none()
-        .pt(px(18.))
+        .pt(px(10.))
         .px(px(8.))
         .pb(px(4.))
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(theme::calm().text3)
-        .child(label.to_uppercase())
+        .child(label)
 }
 
 /// A row's right side: a blue clock while running, amber "Needs you", or a
 /// quiet note (agents still at work, a loop's count, how long ago).
-fn row_status(row: &SessionSummary, t: &Theme) -> Option<gpui::Div> {
+pub(super) fn row_status(row: &SessionSummary, t: &Theme) -> Option<gpui::Div> {
     let (text, color, weight): (String, Rgba, FontWeight) = match row.state {
         SessionState::Running => {
             let text = match row.turn_started_ms {

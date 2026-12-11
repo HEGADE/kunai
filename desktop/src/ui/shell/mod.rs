@@ -175,8 +175,9 @@ pub struct Shell {
     target: String,
     /// The sidebar shows only this machine's sessions; None is all of them.
     machine_filter: Option<String>,
-    /// Sidebar machines and folders the person folded away (sessions.rs).
-    folded: std::collections::HashSet<String>,
+    /// Sidebar machines and folders the person opened or closed by hand
+    /// (sessions.rs); everything else follows the defaults (api::sidebartree).
+    folded: crate::api::sidebartree::Overrides,
     /// Folders showing all their past sessions rather than the newest few.
     expanded: std::collections::HashSet<String>,
     /// Quota per (machine, account), read when an account menu opens. Keyed
@@ -308,7 +309,10 @@ impl Shell {
             lists: fleet::Lists::new(),
             target: String::new(),
             machine_filter: None,
-            folded: crate::config::load().collapsed.into_iter().collect(),
+            folded: {
+                let c = crate::config::load();
+                crate::api::sidebartree::Overrides { open: c.expanded.into_iter().collect(), closed: c.collapsed.into_iter().collect() }
+            },
             expanded: Default::default(),
             quotas: HashMap::new(),
             account_move: None,
@@ -1460,7 +1464,7 @@ impl Shell {
             let (working, recent): (Vec<_>, Vec<_>) = rows.iter().cloned().partition(|r| r.state != SessionState::Ended);
             return Sidebar {
                 working,
-                groups: vec![Group { label: "kunai".into(), named: false, rows: recent, live: false, path: "~/coding/kunai".into() }],
+                groups: vec![Group { label: "kunai".into(), named: false, other: false, working: false, touched_ms: 0, rows: recent, live: false, path: "~/coding/kunai".into() }],
                 more: true,
                 ..Default::default()
             };
