@@ -177,6 +177,10 @@ type AppEvent struct {
 	// the running turn ends, "" when the wait is over or withdrawn. A move
 	// respawns the process, which would cut the turn off, so it waits.
 	PendingCLI string `json:"pending_cli,omitempty"`
+	// "elsewhere" (and "hello"): the conversation is also open in another
+	// process, so this session is holding its prompts (elsewhere.go). Absent on
+	// an "elsewhere" event means the hold was released.
+	Elsewhere *Elsewhere `json:"elsewhere,omitempty"`
 }
 
 // App event type tags (the T field).
@@ -201,6 +205,11 @@ const (
 	EvRateLimit          = "rate_limit"
 	EvFailover           = "failover"
 	EvAccountPending     = "account_pending"
+	// EvElsewhere carries Elsewhere: set while the conversation is open in
+	// another process and prompts are held, absent once released. Sent live
+	// with no sequence number and never replayed, like agents; hello carries
+	// the current state.
+	EvElsewhere = "elsewhere"
 	// EvAgents carries the whole subagent board (Agents). Sent live and never
 	// replayed, like delta: hello carries the current board instead.
 	EvAgents = "agents"

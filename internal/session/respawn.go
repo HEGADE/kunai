@@ -45,6 +45,12 @@ type spawnSpec struct {
 	// mislead until the next turn corrects it.
 	contextTokens int64
 	overhead      int64
+
+	// forkFrom/forkAt: this session is a copy that has not had a turn yet (see
+	// Manager.restart). Not applied by apply(): only the no-transcript branch of
+	// restart may fork, since a copy with turns of its own resumes as itself.
+	forkFrom string
+	forkAt   string
 }
 
 // specOf reads the spawn-time state off a live session. The account fields are
@@ -67,6 +73,8 @@ func specOf(s *Session) spawnSpec {
 		unattended:      s.unattended,
 		contextTokens:   s.contextTokens,
 		overhead:        s.overhead,
+		forkFrom:        s.forkFrom,
+		forkAt:          s.forkAt,
 	}
 }
 

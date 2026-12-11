@@ -1481,7 +1481,7 @@ Contracts that must stay in sync manually:
   `AppEvent` is one flat struct shared by every event tag, so a new field means
   editing both files and saying which tag it belongs to: `tool_result`, the token
   split on `result`, `context_tokens`, `attachments`, `queued`/`unqueued`,
-  `project`, `compact`, `loop`, and `mode` all live there.
+  `project`, `compact`, `loop`, `mode` and `elsewhere` all live there.
 - Session state strings (`starting|idle|running|awaiting_permission`) appear in
   both, plus status maps in `Chat.svelte`/`Sidebar.svelte`.
 - `MachineInfo` (`machines.go`) mirrors `web/src/lib/types.ts`, and `/api/stats`
@@ -1513,6 +1513,46 @@ Behavioral invariants that were bugs before (do not regress):
   The URL is also written straight to `/dev/tty`, because the CLI captures the
   command's stdout and the link has to survive that exit. `--fork-session` was
   rejected as the default: a fork diverges silently, and the ask is to continue.
+- **One conversation, two writers, is warned about and never forced**
+  (`internal/dualwrite` for the signals, `internal/server/elsewhere.go` for the
+  wire, `internal/session/elsewhere.go` for the hold). Measured on CLI 2.1.345: a
+  terminal `claude --resume <id>` and kunai resuming the same id both append to
+  the one transcript and neither refuses, so the two contexts diverge in silence.
+  The signals are chosen for having no false positives, because a false "busy"
+  costs more than the warning buys. The primary one is the CLI's own process
+  registry, `<configDir>/sessions/<pid>.json` (pid, the session id it holds NOW,
+  entrypoint, start time): portable, and it follows a `claude -c` or an
+  in-terminal `/resume` that no command line shows. Its files outlive a killed
+  process, so an entry counts only once its pid is alive AND is the same process
+  (Linux: `/proc/<pid>/stat` start ticks equal the entry's `procStart`; elsewhere
+  `ps` lstart no later than `startedAt`), and kunai's own children never count.
+  The fallback is transcript lines stamped `"entrypoint":"cli"` appended past
+  kunai's own offset in the last ten minutes: an interactive terminal writes
+  `cli`, while kunai's driver and any `claude -p` write `sdk-cli`; it is skipped
+  when kunai's own environment would stamp `cli` too. Rejected: an open fd on the
+  transcript (the CLI opens, appends, closes) and the command line. Two cases.
+  Resuming one that is open elsewhere is refused with a 409 carrying `elsewhere`,
+  but ONLY when the client sends `check_elsewhere`, so an older app is never
+  refused; the card offers a copy (`fork`, i.e. `--fork-session` under a new id,
+  which measurably leaves the original's bytes untouched), open anyway
+  (`ignore_elsewhere`, which also ignores that process from then on) or cancel.
+  A terminal opening one kunai is driving is found by a 15s sweep plus a check at
+  every turn boundary (before a queued prompt or a loop iteration is sent), and
+  the session then HOLDS: prompts queue as they do mid-turn, Send now leaves them
+  queued, a loop pauses, the running turn finishes, nothing is killed. Dismiss
+  releases it; Continue as a copy (`POST /api/sessions/{id}/fork`) forks from
+  kunai's OWN last message (`--resume-session-at`, since the file's newest
+  message may be the terminal's) and moves the held prompts across; and the hold
+  lets itself go once the other process exits, so a client too old to show the
+  banner is never stuck behind it. A `/kunai` handoff records itself, and for two
+  minutes that conversation is not reported: the terminal handing it over is
+  still alive, and still writing its reply, when the link opens. The `elsewhere`
+  event is live-only and never replayed (like `agents`); hello carries the state.
+  Proven end to end against a real terminal `claude` and a local kunai: the 409,
+  a copy that answered from the full history while the original's md5 did not
+  move, the hold with the prompt unsent for half a minute, dismiss, the copy
+  carrying the held prompt, and the auto-release fifteen seconds after the
+  terminal closed. The Mac identity check (`ps`) is unverified on a real Mac.
 - `GET /api/sessions/{id}/file` (`sessionfile.go`) serves an image the agent made,
   so a screenshot appears in the conversation instead of as a path only the
   machine can open. It is **owner-only at every tier and must never be registered

@@ -109,6 +109,12 @@ func (s *Session) sendNow(id string, from Origin, checkOwner bool) error {
 		s.mu.Unlock()
 		return nil
 	}
+	if s.elsewhere != nil {
+		// Held because the conversation is open elsewhere: the prompt stays
+		// queued with the banner saying why, rather than slipping into the turn.
+		s.mu.Unlock()
+		return nil
+	}
 	if !s.canSteer {
 		s.mu.Unlock()
 		return ErrCannotSteer

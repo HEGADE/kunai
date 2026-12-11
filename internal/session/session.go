@@ -124,6 +124,22 @@ type Session struct {
 	// agents is the subagent board (see agents.go). Guarded by mu.
 	agents agentBoard
 
+	// elsewhere is set while the conversation is also open in another process
+	// and this session is holding its prompts (elsewhere.go). elsewhereAt is when
+	// that process was last active; elsewhereCheck is the server's turn-boundary
+	// check.
+	elsewhere      *Elsewhere
+	elsewhereAt    time.Time
+	elsewhereCheck ElsewhereCheck
+	// lastAssistantUUID is the newest top-level message this process's model
+	// wrote, where a fork of this session branches from.
+	lastAssistantUUID string
+	// forkFrom/forkAt record that this session is a copy of another
+	// conversation that has not had a turn of its own yet, so a respawn before
+	// that turn forks again instead of starting empty. See Manager.restart.
+	forkFrom string
+	forkAt   string
+
 	pending         map[string]AppEvent // unresolved permission asks, keyed by request_id
 	suggestionByReq map[string]json.RawMessage
 	closed          bool
@@ -408,6 +424,9 @@ func (s *Session) pump() {
 			// be found in the last thing the model actually said.
 			if txt := assistantText(ev.Assistant); txt != "" {
 				s.lastText = txt
+			}
+			if ev.UUID != "" {
+				s.lastAssistantUUID = ev.UUID
 			}
 			s.mu.Unlock()
 			s.broadcast(AppEvent{T: EvAssistant, Blocks: toAppBlocks(ev.Assistant), ContextTokens: ctx})
@@ -699,7 +718,10 @@ func (s *Session) Prompt(text string, content any, atts []Attachment) error {
 // already represents, so it never shows as something the user typed.
 func (s *Session) prompt(q *queuedPrompt) error {
 	s.mu.Lock()
-	if s.state == StateRunning || s.state == StateAwaiting {
+	// Held because the conversation is open elsewhere (elsewhere.go): it waits in
+	// the queue exactly as a prompt sent mid-turn does, visible and cancellable,
+	// until the person dismisses the warning or continues as a copy.
+	if s.state == StateRunning || s.state == StateAwaiting || s.elsewhere != nil {
 		q.ID = newQueueID()
 		s.queue = append(s.queue, q)
 		s.emitLocked(s.sequenceLocked(AppEvent{T: EvQueued, QueueID: q.ID, Text: q.display(), Attachments: q.Attachments, From: string(q.from)}))
@@ -854,6 +876,14 @@ func (s *Session) Projects() []project.Info {
 // after every result, so a queue runs itself down without a client attached.
 func (s *Session) drainQueue() {
 	s.mu.Lock()
+	waiting := len(s.queue) > 0
+	s.mu.Unlock()
+	// The boundary check runs only when something is about to be sent, and
+	// outside the lock: it reads the CLI's process registry.
+	if waiting && s.heldAtBoundary() {
+		return
+	}
+	s.mu.Lock()
 	next := -1
 	for i, it := range s.queue {
 		if it.steerID == "" { // a steer is already the CLI's; never send it twice
@@ -861,7 +891,12 @@ func (s *Session) drainQueue() {
 			break
 		}
 	}
-	if s.closed || s.state != StateIdle || next < 0 {
+	// Starting counts as free: a resumed session stays "starting" until its
+	// first prompt, and the driver buffers a turn until the CLI is up, which is
+	// what prompt() relies on too. The queue is only ever non-empty while
+	// starting when a hold (elsewhere.go) parked something there.
+	free := s.state == StateIdle || s.state == StateStarting
+	if s.closed || !free || next < 0 {
 		s.mu.Unlock()
 		return
 	}
@@ -1082,6 +1117,7 @@ func (s *Session) Attach(afterSeq uint64) (hello AppEvent, backlog []AppEvent, s
 		TurnStartedAt: s.turnStartedAt,
 		FailoverState: failoverStateOf(s.failingOver),
 		PendingCLI:    s.pendingCLI,
+		Elsewhere:     s.elsewhereNowLocked(),
 		ContextTokens: s.contextTokens,
 		HistBefore:    s.histBefore,
 		Loop:          s.loopStatusLocked(),

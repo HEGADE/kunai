@@ -25,6 +25,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/hegade/kunai/internal/awake"
 	"github.com/hegade/kunai/internal/cliproxy/codex"
+	"github.com/hegade/kunai/internal/dualwrite"
 	"github.com/hegade/kunai/internal/fsbrowse"
 	"github.com/hegade/kunai/internal/ghapp"
 	"github.com/hegade/kunai/internal/lanauth"
@@ -94,6 +95,9 @@ type Config struct {
 type Server struct {
 	// moves serialises the account moves of each session; see moveSession.
 	moves session.IDLocks
+	// dual watches for a conversation also open in another `claude` process
+	// (elsewhere.go). Usable at its zero value.
+	dual dualWatch
 	// funnelStatusFn reads the current Funnel config. A field so the bind-conflict
 	// diagnosis can be tested without a tailnet; nil means ask tailscale for real.
 	funnelStatusFn func(gatePort int) funnelState
@@ -294,6 +298,7 @@ func (s *Server) armSession(sess *session.Session) {
 		sess.SetRateLimitHandler(s.sched.NoteReset)
 	}
 	sess.SetLoopPersister(s.loopPersister()) // save a running loop so it survives a restart
+	s.watchSession(sess, nil)                // hold prompts if a terminal opens this conversation too
 	if s.checkpoints != nil {
 		sess.SetCheckpointHook(func(seq uint64) { s.checkpoints.capture(sess.ID, sess.Cwd, seq) })
 	}
@@ -353,6 +358,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.handleUpdateSessionMeta)
 	mux.HandleFunc("POST /api/sessions/{id}/effort", s.handleSetEffort)
 	mux.HandleFunc("POST /api/sessions/{id}/account", s.handleSetAccount)
+	mux.HandleFunc("POST /api/sessions/{id}/elsewhere/dismiss", s.handleDismissElsewhere)
+	mux.HandleFunc("POST /api/sessions/{id}/fork", s.handleForkSession)
 	mux.HandleFunc("GET /api/sessions/{id}/history", s.handleOlderTurns)
 	// An image the agent made, so a screenshot shows in the conversation. Owner
 	// side only: this must never be registered on the share gate. See
@@ -540,6 +547,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.usagePollLoop(ctx)  // feed real window reset times to the scheduler, so reset jobs fire
 	go s.loginSweepLoop(ctx) // kill abandoned account-login flows so they don't linger
 	go s.discover(true)      // warm peer discovery so the first client load sees the fleet
+	go s.elsewhereLoop(ctx)  // notice a terminal opening a conversation kunai is driving
 	// Warm the spend index too. The first pass over a large corpus takes seconds,
 	// and doing it here means the Usage page has an answer before anyone opens it
 	// rather than showing a spinner on its first visit after every upgrade.
@@ -677,9 +685,24 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		// before the process starts. Ignored for a Claude account, which has no
 		// such mapping.
 		ProviderModel string `json:"provider_model"`
+		// CheckElsewhere asks the server to refuse a resume, with a 409 that
+		// says why, when the conversation is open in another `claude` process
+		// right now (elsewhere.go). Opt-in, so an app that does not know to
+		// offer the choice is never refused.
+		CheckElsewhere bool `json:"check_elsewhere"`
+		// IgnoreElsewhere is "open anyway": resume even though another process
+		// has it, and do not raise the in-session warning for that process.
+		IgnoreElsewhere bool `json:"ignore_elsewhere"`
+		// Fork continues the Resume conversation as a copy under a new id, so
+		// the original transcript is never written by this session.
+		Fork bool `json:"fork"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Fork && req.Resume == "" {
+		writeErr(w, http.StatusBadRequest, "a copy needs a conversation to copy")
 		return
 	}
 	if req.Model == "" {
@@ -753,13 +776,49 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		opts.Seed, opts.HistBefore = loadTranscriptSeed(dir, req.Resume)
 		opts.ContextTokens, opts.Overhead = loadTranscriptContextTokens(dir, req.Resume)
 	}
+	var ignore []dualwrite.Holder
+	switch {
+	case req.Fork:
+		// A copy branches from the newest message, which is the other
+		// process's side: that is the conversation the person was looking at.
+		// HistBefore is dropped because it is a byte offset into the ORIGINAL
+		// file, and older pages are read by the copy's own id.
+		opts.ForkFrom, opts.Resume, opts.HistBefore = req.Resume, "", 0
+	case req.Resume != "" && (req.CheckElsewhere || req.IgnoreElsewhere):
+		if _, live := s.mgr.Get(req.Resume); !live {
+			e, at, hs := s.openElsewhere(cli.configDir(), req.Resume)
+			if e != nil && req.CheckElsewhere && !req.IgnoreElsewhere {
+				if !at.IsZero() {
+					e.AgoMS = time.Since(at).Milliseconds()
+				}
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":     elsewhereSentence(e),
+					"elsewhere": e,
+				})
+				return
+			}
+			ignore = hs
+		}
+	}
 	sess, err := s.mgr.Create(ctx, opts)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.armSession(sess)
+	if len(ignore) > 0 {
+		s.watchSession(sess, ignore)
+	}
 	writeJSON(w, http.StatusCreated, sess.Meta())
+}
+
+// elsewhereSentence is the refusal as a person reads it, for a client that
+// shows the error text and nothing else.
+func elsewhereSentence(e *session.Elsewhere) string {
+	if e.Terminal {
+		return "This conversation is open in a terminal. Close it there, or open a copy."
+	}
+	return "This conversation is open in another Claude Code process. Close it there, or open a copy."
 }
 
 func (s *Server) handlePushKey(w http.ResponseWriter, r *http.Request) {
@@ -803,6 +862,14 @@ func (s *Server) handlePushUnsubscribe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mgr.Close(id)
+	s.forgetSession(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// forgetSession drops what the server keeps beside a session that has ended:
+// its checkpoint tracking, its forwarded ports and its share link. Shared by
+// closing a session and by continuing one as a copy, which ends the original.
+func (s *Server) forgetSession(id string) {
 	if s.checkpoints != nil {
 		s.checkpoints.forget(id) // the shadow refs remain for git GC; drop the tracking
 	}
@@ -818,7 +885,6 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 			logShare("session %s ended, so its link was revoked", id)
 		}
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleSetEffort relaunches a live session at a new reasoning effort. Effort is

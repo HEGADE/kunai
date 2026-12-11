@@ -48,6 +48,9 @@ type Event struct {
 
 	// EventAssistant
 	Assistant *AssistantMessage
+	// UUID is the message's id in the transcript, so a fork can branch from
+	// this process's own last message (see Options.ResumeAt).
+	UUID string
 
 	// EventPermission
 	Permission *PermissionAsk
@@ -147,6 +150,11 @@ type Options struct {
 	// as --disallowedTools. Spawn-time, like everything else here, so changing it
 	// means respawning the process.
 	DisallowedTools []string
+	// ForkSession resumes Resume as a copy under SessionID, leaving the
+	// original transcript untouched; ResumeAt is the message the copy branches
+	// from (optional). See args.
+	ForkSession bool
+	ResumeAt    string
 	// ReadyTimeout bounds how long Start waits for the init handshake.
 	ReadyTimeout time.Duration
 }
@@ -245,6 +253,18 @@ func (s *Session) args() []string {
 	}
 	if s.opts.Resume != "" {
 		a = append(a, "--resume", s.opts.Resume)
+		// A fork resumes the conversation under a NEW id (the SessionID above,
+		// which the CLI accepts beside --resume only when forking) and never
+		// writes the original transcript: measured, the original's bytes are
+		// identical after a forked turn. ResumeAt pins where the copy branches
+		// from; without it the CLI continues from the newest message in the file,
+		// which, once two processes have written it, may be the other one's.
+		if s.opts.ForkSession {
+			a = append(a, "--fork-session")
+			if s.opts.ResumeAt != "" {
+				a = append(a, "--resume-session-at", s.opts.ResumeAt)
+			}
+		}
 	}
 	return a
 }
@@ -552,7 +572,7 @@ func (s *Session) route(env Envelope, raw json.RawMessage) {
 	case TypeAssistant:
 		var msg AssistantMessage
 		if err := json.Unmarshal(env.Message, &msg); err == nil {
-			s.emit(Event{Kind: EventAssistant, Assistant: &msg, Raw: raw, ParentToolUseID: env.ParentToolUseID})
+			s.emit(Event{Kind: EventAssistant, Assistant: &msg, Raw: raw, ParentToolUseID: env.ParentToolUseID, UUID: env.UUID})
 		}
 
 	case TypeResult:

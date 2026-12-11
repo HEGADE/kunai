@@ -85,6 +85,14 @@ type CreateOptions struct {
 	// without a transcript (e.g. an effort change before the first turn, where
 	// there is nothing to resume).
 	SessionID string
+	// ForkFrom, when set, continues that conversation as a COPY: the CLI is
+	// started with --resume ForkFrom --fork-session under a fresh id (or
+	// SessionID), and the original transcript is never written again by this
+	// session. It is how kunai continues a conversation that is also open in a
+	// terminal without the two writing one file. ForkAt optionally names the
+	// message the copy branches from. Exclusive with Resume.
+	ForkFrom string
+	ForkAt   string
 	// Seed pre-populates the replay buffer with past turns (used with Resume so
 	// the client sees the prior conversation).
 	Seed []SeedTurn
@@ -150,6 +158,9 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 	if fi, err := os.Stat(opts.Cwd); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("not a directory: %s", opts.Cwd)
 	}
+	if opts.ForkFrom != "" && opts.Resume != "" {
+		return nil, errors.New("a session either resumes a conversation or forks one, not both")
+	}
 	id := opts.Resume
 	if id == "" {
 		id = opts.SessionID
@@ -170,9 +181,13 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 		Bin: opts.Bin, Env: envKV(opts.Env), AppendSystemPrompt: opts.AppendSystemPrompt,
 		DisallowedTools: opts.DisallowedTools,
 	}
-	if opts.Resume != "" {
+	switch {
+	case opts.ForkFrom != "":
+		drvOpts.Resume, drvOpts.SessionID = opts.ForkFrom, id
+		drvOpts.ForkSession, drvOpts.ResumeAt = true, opts.ForkAt
+	case opts.Resume != "":
 		drvOpts.Resume = opts.Resume
-	} else {
+	default:
 		drvOpts.SessionID = id
 	}
 	drv := claude.NewSession(drvOpts)
@@ -191,6 +206,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 	s.contextTokens = opts.ContextTokens
 	s.overhead = opts.Overhead
 	s.histBefore = opts.HistBefore
+	s.forkFrom, s.forkAt = opts.ForkFrom, opts.ForkAt
 	if len(opts.Seed) > 0 {
 		s.Seed(opts.Seed)
 	}
@@ -236,6 +252,22 @@ func (m *Manager) Get(id string) (*Session, bool) {
 	s, ok := m.sessions[id]
 	return s, ok
 }
+
+// OwnsPID reports whether pid is the CLI process of one of these sessions.
+func (m *Manager) OwnsPID(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	for _, s := range m.snapshot() {
+		if s.PID() == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// Live is every live session, for a caller that has to look at each one.
+func (m *Manager) Live() []*Session { return m.snapshot() }
 
 func (m *Manager) List() []Meta {
 	m.mu.Lock()
@@ -440,6 +472,13 @@ func (m *Manager) restart(ctx context.Context, id string, ov restartOverride, se
 		opts.Resume, opts.Seed = cid, seedFn(dir, cid)
 	} else if seed := seedFn(dir, id); len(seed) > 0 {
 		opts.Resume, opts.Seed = id, seed
+	} else if spec.forkFrom != "" {
+		// A copy that has not had a turn of its own has nothing on disk under its
+		// own id yet. Respawned fresh it would lose the conversation it was copied
+		// from; resumed from the original it would write into the very file the
+		// copy exists to leave alone. So it is forked again, under the same id.
+		opts.ForkFrom, opts.ForkAt, opts.SessionID = spec.forkFrom, spec.forkAt, id
+		opts.Seed = seedFn(dir, spec.forkFrom)
 	} else {
 		opts.SessionID = id
 	}
