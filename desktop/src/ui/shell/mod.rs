@@ -1578,7 +1578,16 @@ impl Shell {
             .iter()
             .filter(|m| m.machine == self.target)
             .map(|m| [m.repo.as_str(), m.project.as_str(), m.cwd.as_str()])
-            .chain(self.history.iter().filter(|h| h.machine == self.target).map(|h| [h.repo.as_str(), h.project.as_str(), h.cwd.as_str()]));
+            // A folder that no longer exists is no place to start: offered
+            // (and picked by default, as the newest), the first Send failed
+            // with "not a directory". The sidebar hides these for the same
+            // reason.
+            .chain(
+                self.history
+                    .iter()
+                    .filter(|h| h.machine == self.target && !h.cwd_gone)
+                    .map(|h| [h.repo.as_str(), h.project.as_str(), h.cwd.as_str()]),
+            );
         for p in paths {
             if let Some(p) = p.into_iter().find(|p| !p.is_empty())
                 && !out.iter().any(|o| o == p)

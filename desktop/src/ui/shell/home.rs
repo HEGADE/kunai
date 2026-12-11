@@ -223,7 +223,8 @@ impl Shell {
             let working = matches!(crate::api::sidebar::state_of(&m.state), SessionState::Running | SessionState::AwaitingPermission);
             ([m.repo.as_str(), m.project.as_str(), m.cwd.as_str()], working as usize, m.branch.as_str())
         });
-        let recent = self.history.iter().filter(|h| h.machine == self.target).map(|h| ([h.repo.as_str(), h.project.as_str(), h.cwd.as_str()], 0, h.branch.as_str()));
+        // Not a folder that has gone (project_choices says why).
+        let recent = self.history.iter().filter(|h| h.machine == self.target && !h.cwd_gone).map(|h| ([h.repo.as_str(), h.project.as_str(), h.cwd.as_str()], 0, h.branch.as_str()));
         for (paths, working, branch) in live.chain(recent) {
             let Some(path) = paths.into_iter().find(|p| !p.is_empty()) else { continue };
             match cards.iter_mut().find(|c| c.1 == path) {
