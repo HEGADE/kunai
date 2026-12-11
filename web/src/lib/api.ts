@@ -1,5 +1,5 @@
 import type { UsageReport } from './usage'
-import type { AccountInfo, ChannelInfo, Attachment, CLIProfile, FunnelState, HistoryEntry, Job, Listing, MachineInfo, Meta, OlderTurns, PermissionMode, Provider, ProviderKindInfo, Share, ShareTier, Stats, ThermalConfig, Usage } from './types'
+import type { AccountInfo, ChannelInfo, Attachment, CLIProfile, Elsewhere, FunnelState, HistoryEntry, Job, Listing, MachineInfo, Meta, OlderTurns, PermissionMode, Provider, ProviderKindInfo, Share, ShareTier, Stats, ThermalConfig, Usage } from './types'
 
 // Every call takes a `base` origin so the client can reach any machine directly
 // over the tailnet. base === '' means the current origin (the hub), so the hub's
@@ -61,13 +61,54 @@ export function createSession(
     // this one is baked into the spawn env, so it has to be known before the
     // process starts.
     provider_model?: string
+    // check_elsewhere asks the server to refuse a resume (409) when the
+    // conversation is open in another claude process right now, so the person
+    // can choose; ignore_elsewhere is "open anyway"; fork opens a copy under a
+    // new id that never writes the original. See internal/server/elsewhere.go.
+    check_elsewhere?: boolean
+    ignore_elsewhere?: boolean
+    fork?: boolean
   },
 ): Promise<Meta> {
   return fetch(at(base, '/api/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  }).then((r) => json<Meta>(r))
+  }).then(async (r) => {
+    if (r.status === 409) {
+      // Read from a clone so the ordinary path below can still read the body.
+      const b = await r
+        .clone()
+        .json()
+        .catch(() => null)
+      if (b?.elsewhere) throw new ElsewhereError(b.error || 'This conversation is open elsewhere.', b.elsewhere)
+    }
+    return json<Meta>(r)
+  })
+}
+
+// ElsewhereError is a resume refused because the conversation is open in
+// another claude process. It carries who has it, so the caller can offer a
+// copy, open anyway, or cancel instead of showing an error.
+export class ElsewhereError extends Error {
+  elsewhere: Elsewhere
+  constructor(message: string, elsewhere: Elsewhere) {
+    super(message)
+    this.elsewhere = elsewhere
+  }
+}
+
+// dismissElsewhere is "carry on here": the session stops holding its prompts.
+export function dismissElsewhere(base: string, id: string): Promise<void> {
+  return fetch(at(base, `/api/sessions/${id}/elsewhere/dismiss`), { method: 'POST' }).then((r) => {
+    if (!r.ok) return json<unknown>(r).then(() => undefined)
+  })
+}
+
+// forkSession continues a live session as a copy under a new id, leaving the
+// original conversation to whatever else has it open. Returns the copy.
+export function forkSession(base: string, id: string): Promise<Meta> {
+  return fetch(at(base, `/api/sessions/${id}/fork`), { method: 'POST' }).then((r) => json<Meta>(r))
 }
 
 export function closeSession(base: string, id: string): Promise<void> {

@@ -268,6 +268,7 @@ export interface AppEvent {
     | 'rate_limit'
     | 'failover'
     | 'account_pending'
+    | 'elsewhere'
   // hello
   id?: string
   // hello: identifies the process behind id, and changes on every respawn (an
@@ -346,6 +347,10 @@ export interface AppEvent {
   // finished what it is doing; absent when no move waits. Moving respawns the
   // process, which would cut the running turn off, so a mid-turn switch waits.
   pending_cli?: string
+  // elsewhere (and hello): the conversation is also open in another claude
+  // process, so the session holds its prompts. Absent on an 'elsewhere' event
+  // means the hold was released. Mirrors session.Elsewhere.
+  elsewhere?: Elsewhere
   is_error?: boolean
   duration_ms?: number
   tokens?: number
@@ -574,4 +579,13 @@ export interface FunnelState {
   free: number[] | null // funnel ports not already serving something else
   in_use?: Record<string, string> // taken port -> what it currently points at
   error?: string
+}
+
+// Elsewhere is another `claude` process with the same conversation open
+// (internal/session/elsewhere.go). ago_ms is measured on the server when it was
+// sent, so a client adds only the time since it received it.
+export interface Elsewhere {
+  terminal?: boolean
+  pid?: number
+  ago_ms?: number
 }

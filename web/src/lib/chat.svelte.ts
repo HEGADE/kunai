@@ -142,6 +142,10 @@ export class ChatConnection {
   // The account a switch is waiting to move this session to once its turn is
   // over, '' when none waits (see 'account_pending').
   pendingCli = $state('')
+  // The conversation is also open in another claude process and the session
+  // is holding its prompts (see 'elsewhere'); null when it is not. activeAt is
+  // when that process was last active, on THIS device's clock.
+  elsewhere = $state<{ terminal: boolean; pid: number; activeAt: number } | null>(null)
   cwd = $state('')
   model = $state(DEFAULT_MODEL)
   title = $state('')
@@ -370,6 +374,7 @@ export class ChatConnection {
         this.failover = ev.failover_state === 'deciding' ? 'deciding' : ''
         if (this.failover) this.failoverNote = ''
         this.pendingCli = ev.pending_cli ?? ''
+        this.setElsewhere(ev.elsewhere)
         if (ev.context_tokens != null) this.contextTokens = ev.context_tokens
         for (const p of ev.pending ?? []) this.addPending(p)
         for (const q of ev.queued ?? []) this.addQueued(q)
@@ -573,6 +578,9 @@ export class ChatConnection {
       case 'account_pending':
         this.pendingCli = ev.pending_cli ?? ''
         break
+      case 'elsewhere':
+        this.setElsewhere(ev.elsewhere)
+        break
       case 'failover':
         if (ev.failover_state === 'deciding') {
           this.failover = 'deciding'
@@ -686,6 +694,15 @@ export class ChatConnection {
       ...this.agentStreaming,
       [parentID]: (this.agentStreaming[parentID] ?? '') + text,
     }
+  }
+
+  // setElsewhere applies the hold from hello or an 'elsewhere' event. The age
+  // was measured on the server when it sent this, so only the time since
+  // receipt is added here and a phone with a wrong clock still reads it right.
+  private setElsewhere(e: AppEvent['elsewhere']) {
+    this.elsewhere = e
+      ? { terminal: !!e.terminal, pid: e.pid ?? 0, activeAt: e.ago_ms ? Date.now() - e.ago_ms : 0 }
+      : null
   }
 
   private addQueued(ev: AppEvent) {

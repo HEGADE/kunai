@@ -8,6 +8,7 @@
   import PullRequests from './PullRequests.svelte'
   import Spinner from './Spinner.svelte'
   import WorktreeChoicePicker from './WorktreeChoice.svelte'
+  import ElsewhereChoice from './ElsewhereChoice.svelte'
 
   let { compact = false }: { compact?: boolean } = $props()
 
@@ -475,6 +476,12 @@
        the column's 20px gap pushed the folder and branch away from the box they
        describe and they read as a stray row belonging to nothing. -->
   <div class="starter">
+  <!-- A resume held back because the conversation is open in a terminal: the
+       choice sits on the composer, which is where the next thing happens.
+       Only on the dashboard copy, never the sidebar's compact one. -->
+  {#if app.resumeChoice && !compact && !app.chat}
+    <ElsewhereChoice mode="resume" />
+  {/if}
   <div class="scope">
     <div class="dirwrap">
       <button class="pick" class:on={dirOpen} onclick={() => (dirOpen = !dirOpen)} title={targetDir}>

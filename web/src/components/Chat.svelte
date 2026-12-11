@@ -38,6 +38,7 @@
   import TurnChanges from './TurnChanges.svelte'
   import ShareDialog from './ShareDialog.svelte'
   import Hint from './Hint.svelte'
+  import ElsewhereChoice from './ElsewhereChoice.svelte'
 
   let { chat }: { chat: ChatConnection } = $props()
 
@@ -834,6 +835,17 @@
         <span class="etext">{app.actionError}</span>
         <button class="ex" onclick={() => (app.actionError = '')} aria-label="Dismiss">✕</button>
       </div>
+    {/if}
+
+    <!-- The conversation is open in a terminal too. Either this session is
+         holding its prompts because of it (live), or a resume asked from here
+         is waiting on the choice (resume). Inline, beside the composer whose
+         sending it is about. -->
+    {#if chat.elsewhere && chat.status !== 'gone'}
+      <ElsewhereChoice mode="live" {chat} />
+    {/if}
+    {#if app.resumeChoice}
+      <ElsewhereChoice mode="resume" />
     {/if}
 
     <LoopBar {chat} />

@@ -2,6 +2,9 @@ import {
   addMachine as apiAddMachine,
   closeSession,
   createSession,
+  ElsewhereError,
+  dismissElsewhere as apiDismissElsewhere,
+  forkSession as apiForkSession,
   deleteHistory,
   discoverMachines,
   history as fetchHistory,
@@ -33,7 +36,7 @@ import {
 import { startWorktree, type WorktreeChoice } from './worktrees'
 import { FleetSocket } from './fleet'
 import { visited } from './visited.svelte'
-import type { Job, Machine, Meta, PermissionMode, Stats, TaggedHistoryEntry, TaggedJob, TaggedMeta } from './types'
+import type { Elsewhere, Job, Machine, Meta, PermissionMode, Stats, TaggedHistoryEntry, TaggedJob, TaggedMeta } from './types'
 
 // Top-level app state. One installed client can drive Claude sessions across
 // several machines on the tailnet: the machine that served the PWA is the "hub"
@@ -343,6 +346,10 @@ class AppStore {
   // a panel you cannot see from a chat, so the picker looked stuck and nothing
   // explained why. Cleared by the next action that succeeds.
   actionError = $state('')
+  // A resume the server held back because the conversation is open in another
+  // claude process right now (see resumeChecked). The card that offers the
+  // choice renders inline where the composer is; null when nothing waits.
+  resumeChoice = $state<ResumeChoice | null>(null)
   // Sidebar machine filter: 'all' or a machine id. Lets you focus one machine.
   machineFilter = $state('all')
 
@@ -1205,15 +1212,95 @@ class AppStore {
       return
     }
     try {
-      const meta = await createSession(this.baseForMachine(t.machineId), {
-        cwd,
-        resume: t.id,
-        title: conn.title || past?.title,
-        cli: conn.cli || past?.cli || undefined,
+      // Checked, because a conversation whose kunai process died may well have
+      // been picked up in a terminal since. A copy comes back under a new id,
+      // which is why the dead tab is dropped by id rather than replaced.
+      await this.resumeChecked(
+        t.machineId,
+        { cwd, resume: t.id, title: conn.title || past?.title, cli: conn.cli || past?.cli || undefined },
+        (meta) => {
+          this.closeTabFor(t.machineId, t.id, { ended: true }) // drop the dead tab
+          this.open(t.machineId, meta.id)
+          this.refresh()
+        },
+      )
+    } catch (e) {
+      this.actionError = (e as Error).message
+    }
+  }
+
+  // resumeChecked resumes a past conversation, but asks first when it is open
+  // in another claude process right now: two processes writing one transcript
+  // diverge in silence. Returns the new session's meta, or null when the
+  // choice is now on screen (resumeChoice). after runs once a session opens,
+  // whichever way the choice went. Errors other than that one are thrown.
+  async resumeChecked(machineId: string, body: ResumeBody, after?: (meta: Meta) => void): Promise<Meta | null> {
+    this.resumeChoice = null
+    try {
+      const meta = await createSession(this.baseForMachine(machineId), { ...body, check_elsewhere: true })
+      after?.(meta)
+      return meta
+    } catch (e) {
+      if (e instanceof ElsewhereError) {
+        this.resumeChoice = { machineId, body, elsewhere: e.elsewhere, receivedAt: Date.now(), after }
+        return null
+      }
+      throw e
+    }
+  }
+
+  // chooseResume answers the card: a copy (a fork under a new id, which never
+  // writes the original), open anyway, or cancel.
+  async chooseResume(choice: 'copy' | 'anyway' | 'cancel') {
+    const c = this.resumeChoice
+    if (!c) return
+    if (choice === 'cancel') {
+      this.resumeChoice = null
+      return
+    }
+    try {
+      const meta = await createSession(this.baseForMachine(c.machineId), {
+        ...c.body,
+        fork: choice === 'copy' || undefined,
+        ignore_elsewhere: choice === 'anyway' || undefined,
       })
-      this.closeTabFor(t.machineId, t.id, { ended: true }) // drop the dead tab
+      this.resumeChoice = null
+      if (c.after) c.after(meta)
+      else this.open(c.machineId, meta.id)
+      this.refresh()
+    } catch (e) {
+      this.resumeChoice = null
+      this.actionError = (e as Error).message
+    }
+  }
+
+  // continueAsCopy is the in-session banner's way out: the session is replaced
+  // by a fork of its conversation under a new id, and what was held moves with
+  // it. The old tab is closed; the conversation it pointed at is left to the
+  // other process.
+  async continueAsCopy() {
+    const t = this.activeTab
+    if (!t) return
+    this.actionError = ''
+    try {
+      const meta = await apiForkSession(this.baseForMachine(t.machineId), t.id)
+      this.closeTabFor(t.machineId, t.id, { ended: true })
       this.open(t.machineId, meta.id)
       this.refresh()
+    } catch (e) {
+      this.actionError = (e as Error).message
+    }
+  }
+
+  // dismissElsewhere is the banner's "carry on here". The banner clears at
+  // once; the server's own event confirms it.
+  async dismissElsewhere() {
+    const t = this.activeTab
+    const conn = this.chat
+    if (!t) return
+    if (conn) conn.elsewhere = null
+    try {
+      await apiDismissElsewhere(this.baseForMachine(t.machineId), t.id)
     } catch (e) {
       this.actionError = (e as Error).message
     }
@@ -1447,14 +1534,18 @@ class AppStore {
       return
     }
     try {
-      const meta = await createSession(this.baseForMachine(target.machineId), {
-        cwd: target.cwd,
-        resume: id,
-        title: target.title,
-        cli: target.cli, // reopen on the account it belongs to
-      })
-      this.open(target.machineId, meta.id)
-      this.refresh()
+      // Checked like any resume. The terminal that minted this link is still
+      // closing when it opens, and the server knows that (the handoff is
+      // recorded) and does not count it; anything ELSE holding the
+      // conversation is worth the question.
+      await this.resumeChecked(
+        target.machineId,
+        { cwd: target.cwd, resume: id, title: target.title, cli: target.cli }, // reopen on the account it belongs to
+        (meta) => {
+          this.open(target.machineId, meta.id)
+          this.refresh()
+        },
+      )
     } catch (e) {
       this.actionError = switchFailure('', e as Error)
     }
@@ -1478,3 +1569,16 @@ function sameOrigin(a: string, b: string): boolean {
 }
 
 export const app = new AppStore()
+
+// ResumeBody is what a resume sends, kept so the choice can retry it as asked.
+export type ResumeBody = { cwd: string; resume: string; title?: string; cli?: string }
+
+export interface ResumeChoice {
+  machineId: string
+  body: ResumeBody
+  elsewhere: Elsewhere
+  // When the refusal arrived, on this device's clock, so the age can be shown
+  // without trusting the server's clock.
+  receivedAt: number
+  after?: (meta: Meta) => void
+}
