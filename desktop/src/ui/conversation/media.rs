@@ -67,7 +67,7 @@ impl Pics {
     }
 }
 
-fn fetch(src: &str, server: Option<String>, id: Option<Id>) -> Pic {
+pub(crate) fn fetch(src: &str, server: Option<String>, id: Option<Id>) -> Pic {
     let bytes = if src.starts_with("http://") || src.starts_with("https://") {
         match ureq::get(src).call() {
             Ok(mut r) => r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string()),
@@ -83,11 +83,16 @@ fn fetch(src: &str, server: Option<String>, id: Option<Id>) -> Pic {
         }
     };
     match bytes {
-        Ok(b) => match sniff(&b) {
-            Some(format) => Pic::Ready(Arc::new(Image::from_bytes(format, b))),
-            None => Pic::Failed("this kind of image cannot be shown here".into()),
-        },
+        Ok(b) => picture_of(b),
         Err(e) => Pic::Failed(e),
+    }
+}
+
+/// Bytes as a picture, decoded by what they are rather than what they are called.
+pub(crate) fn picture_of(b: Vec<u8>) -> Pic {
+    match sniff(&b) {
+        Some(format) => Pic::Ready(Arc::new(Image::from_bytes(format, b))),
+        None => Pic::Failed("this kind of image cannot be shown here".into()),
     }
 }
 

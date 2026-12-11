@@ -137,6 +137,12 @@ type AppEvent struct {
 	// card rather than showing it as the main agent's own, which is what it looked
 	// like before this was carried.
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
+	// At is when a NESTED "assistant" frame arrived, in unix ms on the
+	// server's clock, so a subagent's trace can say when each step happened
+	// against AgentInfo.StartedAt (the same clock). A nested frame also
+	// carries context_tokens: the subagent's own window, which a client must
+	// never put on the session's meter.
+	At int64 `json:"at,omitempty"`
 
 	// "agents" (and "hello"): every subagent the session is running or has just
 	// finished. The whole board each time, not a delta, so a client can never

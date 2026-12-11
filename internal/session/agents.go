@@ -54,7 +54,10 @@ type AgentInfo struct {
 	// ElapsedMs is measured on the server when the board is sent, so a phone
 	// whose clock disagrees with the machine's still counts correctly: it adds
 	// only the time since it received this.
-	ElapsedMs int64  `json:"elapsed_ms"`
+	ElapsedMs int64 `json:"elapsed_ms"`
+	// StartedAt is when the board first heard of it, unix ms on the server's
+	// clock: the origin a nested frame's "at" is measured from.
+	StartedAt int64  `json:"started_at,omitempty"`
 	Running   bool   `json:"running"`
 	Status    string `json:"status,omitempty"`
 }
@@ -97,7 +100,7 @@ func (b *agentBoard) apply(f *claude.TaskFrame, now time.Time) bool {
 	if e == nil {
 		// Started, or first heard of mid-flight (a progress frame for an agent
 		// whose start was missed still deserves a row).
-		e = &agentEntry{started: now, info: AgentInfo{ID: f.TaskID, Running: true, Status: "running"}}
+		e = &agentEntry{started: now, info: AgentInfo{ID: f.TaskID, Running: true, Status: "running", StartedAt: now.UnixMilli()}}
 		b.byID[f.TaskID] = e
 		b.order = append(b.order, f.TaskID)
 	}

@@ -130,6 +130,8 @@ pub struct ChatState {
     /// `parent_tool_use_id`): its own model calls, and the words it is writing.
     nested: HashMap<String, Vec<AppBlock>>,
     nested_stream: HashMap<String, String>,
+    /// Each subagent's own context window at its newest model call.
+    nested_ctx: HashMap<String, i64>,
     /// (queue id, text, files): a queued picture with no words is still a message.
     queued: Vec<(String, String, Vec<FileChip>)>,
     /// Queue ids handed to the running turn (Send now): the CLI holds them.
@@ -193,6 +195,7 @@ impl ChatState {
             agents: Vec::new(),
             nested: HashMap::new(),
             nested_stream: HashMap::new(),
+            nested_ctx: HashMap::new(),
             queued: Vec::new(),
             steering: Default::default(),
             state: "starting".into(),
@@ -257,6 +260,7 @@ impl ChatState {
         self.agents.clear();
         self.nested.clear();
         self.nested_stream.clear();
+        self.nested_ctx.clear();
         self.queued.clear();
         self.steering.clear();
         self.pending.clear();
@@ -469,7 +473,14 @@ impl ChatState {
                     // A nested frame is the subagent's own model call: filed
                     // under the Agent call that started it, for its trace.
                     self.nested_stream.remove(&ev.parent_tool_use_id);
-                    self.nested.entry(ev.parent_tool_use_id).or_default().extend(ev.blocks);
+                    if ev.context_tokens > 0 {
+                        self.nested_ctx.insert(ev.parent_tool_use_id.clone(), ev.context_tokens);
+                    }
+                    let at = ev.at;
+                    self.nested.entry(ev.parent_tool_use_id).or_default().extend(ev.blocks.into_iter().map(|mut b| {
+                        b.at = at;
+                        b
+                    }));
                     return self.check_ready();
                 }
                 let key = self.key();
@@ -807,29 +818,49 @@ impl ChatState {
     /// trace; None once the agent is not on the board any more and nothing
     /// was recorded for it.
     pub fn agent_trace(&self, tool_use_id: &str) -> Option<crate::model::AgentTrace> {
-        use crate::model::{AgentTrace, TraceRow};
+        use crate::model::{AgentTrace, TraceRow, TraceStep};
         let entry = self.agents.iter().find(|e| e.info.tool_use_id == tool_use_id);
         let blocks = self.nested.get(tool_use_id);
         if entry.is_none() && blocks.is_none() {
             return None;
         }
+        // Step times are measured on the server's clock at both ends: from
+        // when the board first heard of the agent, or failing that (it has
+        // left the board) from its first model call.
+        let origin = entry
+            .map(|e| e.info.started_at)
+            .filter(|t| *t > 0)
+            .or_else(|| blocks.and_then(|bs| bs.iter().map(|b| b.at).find(|t| *t > 0)))
+            .unwrap_or(0);
         let rows = blocks
             .into_iter()
             .flatten()
             .filter_map(|b| match b.kind.as_str() {
-                "tool_use" => Some(TraceRow::Step(self.step(&b.name, b.input.as_ref().unwrap_or(&Value::Null), &b.id))),
+                "tool_use" => {
+                    let input = b.input.as_ref().unwrap_or(&Value::Null);
+                    Some(TraceRow::Step(TraceStep {
+                        step: self.step(&b.name, input, &b.id),
+                        at_ms: (b.at > 0 && origin > 0).then(|| (b.at - origin).max(0) as u64),
+                        description: s(input, "description"),
+                        command: if b.name == "Bash" { s(input, "command") } else { String::new() },
+                        path: ["file_path", "notebook_path"].iter().map(|k| s(input, k)).find(|p| !p.is_empty()).unwrap_or_default(),
+                    }))
+                }
                 "text" if !b.text.trim().is_empty() => Some(TraceRow::Text(b.text.clone())),
                 _ => None,
             })
             .collect();
         Some(AgentTrace {
             title: entry.map(|e| e.info.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Agent".into()),
+            kind: entry.map(|e| e.info.kind.clone()).unwrap_or_default(),
             running: entry.is_some_and(|e| e.info.running),
             elapsed_ms: entry
                 .map(|e| e.info.elapsed_ms.max(0) as u64 + if e.info.running { e.received.elapsed().as_millis() as u64 } else { 0 })
                 .unwrap_or(0),
             rows,
             streaming: self.nested_stream.get(tool_use_id).cloned().unwrap_or_default(),
+            context_tokens: self.nested_ctx.get(tool_use_id).copied().unwrap_or(0),
+            tools: entry.map(|e| e.info.tools.max(0) as usize).unwrap_or(0),
         })
     }
 
@@ -1171,7 +1202,7 @@ fn first_line(s: &str) -> String {
 }
 
 /// Drops the agent's `cd <dir> &&` boilerplate, as the web's Bash line does.
-fn strip_cd(cmd: &str) -> String {
+pub(crate) fn strip_cd(cmd: &str) -> String {
     let t = cmd.trim_start();
     if let Some(rest) = t.strip_prefix("cd ")
         && let Some((_, after)) = rest.split_once("&&")
@@ -1462,7 +1493,7 @@ mod tests {
         assert_eq!(tr.title, "Find callers");
         assert!(tr.running && tr.streaming.is_empty());
         assert!(matches!(&tr.rows[0], crate::model::TraceRow::Text(t) if t == "Looking."));
-        assert!(matches!(&tr.rows[1], crate::model::TraceRow::Step(s) if s.tool == "Grep"));
+        assert!(matches!(&tr.rows[1], crate::model::TraceRow::Step(s) if s.step.tool == "Grep"));
         // None of it reached the main conversation.
         assert!(c.conversation(0, &HashMap::new()).turns.iter().all(|t| t.blocks.is_empty()));
         assert!(c.agent_trace("nobody").is_none());

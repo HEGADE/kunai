@@ -14,6 +14,7 @@ mod browse;
 mod forms;
 mod account;
 mod agenttrace;
+mod agenttrace_parts;
 mod fleet;
 mod notify;
 mod home;
@@ -193,6 +194,8 @@ pub struct Shell {
     offline: Option<String>,
     /// Fixture mode's sidebar rows; None when talking to a server.
     fixture_rows: Option<Vec<SessionSummary>>,
+    /// The images a subagent read, for its panel's thumbnails, by path.
+    trace_pics: std::cell::RefCell<HashMap<String, crate::ui::conversation::media::Pic>>,
     open: Option<OpenSession>,
     /// The tabs, in the order they were opened (session ids). The open
     /// session is one of them; the others are parked with their sockets still
@@ -320,6 +323,7 @@ impl Shell {
             move_seq: 0,
             offline: None,
             fixture_rows: None,
+            trace_pics: Default::default(),
             open: None,
             tabs: Vec::new(),
             parked: Vec::new(),
@@ -1087,7 +1091,7 @@ impl Shell {
                 self.push_conversation(cx);
             }
             ConversationEvent::LoadOlder => self.load_older(cx),
-            ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string() }, cx),
+            ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string(), all: false }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
             ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
             // A question takes the keyboard only from an empty composer: a

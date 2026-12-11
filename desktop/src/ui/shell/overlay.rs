@@ -35,7 +35,8 @@ pub enum Overlay {
     Loop(forms::LoopForm),
     Schedule(forms::ScheduleForm),
     /// What a subagent did, by the Agent call that started it.
-    Agent { tool_use_id: String },
+    /// A subagent's trace; `all` once "Show all" has opened every step.
+    Agent { tool_use_id: String, all: bool },
 }
 
 pub struct Palette {
@@ -247,7 +248,7 @@ impl Shell {
             Overlay::Browse(b) => dialog(self.render_browse(b, cx)),
             Overlay::Loop(l) => dialog(self.render_loop(l, cx)),
             Overlay::Schedule(s) => dialog(self.render_schedule(s, cx)),
-            Overlay::Agent { tool_use_id } => dialog(self.render_agent_trace(tool_use_id, cx)),
+            Overlay::Agent { tool_use_id, all } => dialog(self.render_agent_trace(tool_use_id, *all, cx)),
         };
         let _ = window;
         Some(

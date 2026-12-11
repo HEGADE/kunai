@@ -238,6 +238,8 @@ export interface AgentInfo {
   tokens?: number
   // Measured on the server when sent; the client adds only time since receipt.
   elapsed_ms: number
+  // When the board first heard of it (unix ms, the server's clock).
+  started_at?: number
   running: boolean
   status?: string
 }
@@ -358,6 +360,9 @@ export interface AppEvent {
   // of the Agent tool call that spawned it, so its work renders under that card
   // instead of looking like the main agent's own.
   parent_tool_use_id?: string
+  // nested assistant: when it arrived (unix ms, the server's clock), measured
+  // against AgentInfo.started_at. Its context_tokens is the subagent's window.
+  at?: number
   // agents (and hello): the whole subagent board. Absent on an "agents" event
   // means the board is empty. Never replayed, so hello is the only way a client
   // attaching mid-run learns it.

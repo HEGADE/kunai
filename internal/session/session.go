@@ -377,7 +377,8 @@ func (s *Session) pump() {
 			// the whole turn and would overcount a long tool loop).
 			ctx := ev.Assistant.Usage.ContextTokens()
 			if nested {
-				s.broadcast(AppEvent{T: EvAssistant, Blocks: toAppBlocks(ev.Assistant), ParentToolUseID: ev.ParentToolUseID})
+				s.broadcast(AppEvent{T: EvAssistant, Blocks: toAppBlocks(ev.Assistant), ParentToolUseID: ev.ParentToolUseID,
+					ContextTokens: ctx, At: time.Now().UnixMilli()})
 				continue
 			}
 			s.mu.Lock()

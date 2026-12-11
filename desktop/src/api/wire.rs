@@ -79,6 +79,8 @@ pub struct AppEvent {
     pub truncated: bool,
 
     pub parent_tool_use_id: String,
+    /// A nested assistant frame: when it arrived (unix ms, server clock).
+    pub at: i64,
 
     // agents / hello
     pub agents: Vec<AgentInfo>,
@@ -114,6 +116,10 @@ pub struct AppBlock {
     pub id: String,
     pub name: String,
     pub input: Option<Value>,
+    /// Not on the wire: a nested block's arrival (unix ms, server clock),
+    /// copied from its frame so a trace can time each step.
+    #[serde(skip)]
+    pub at: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -141,6 +147,10 @@ pub struct AgentInfo {
     pub kind: String,
     pub background: bool,
     pub elapsed_ms: i64,
+    /// When the board first heard of it (unix ms, server clock).
+    pub started_at: i64,
+    /// task_progress: tool calls so far.
+    pub tools: i64,
     pub running: bool,
 }
 

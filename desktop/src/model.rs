@@ -315,18 +315,41 @@ pub struct AgentRun {
 #[derive(Clone, Debug, Default)]
 pub struct AgentTrace {
     pub title: String,
+    /// The subagent's type ("general-purpose", "Explore"); empty if unknown.
+    pub kind: String,
     pub running: bool,
     pub elapsed_ms: u64,
     pub rows: Vec<TraceRow>,
     /// The words it is writing right now.
     pub streaming: String,
+    /// Its own context window at its newest model call; 0 when none has
+    /// reported usage.
+    pub context_tokens: i64,
+    /// The tool calls the CLI counted for it (task_progress), which can run
+    /// ahead of the calls this device has seen.
+    pub tools: usize,
 }
 
 #[derive(Clone, Debug)]
 pub enum TraceRow {
     /// A tool call; `ok` is None while it runs.
-    Step(Step),
+    Step(TraceStep),
     Text(String),
+}
+
+/// One of a subagent's tool calls, with what the summary needs from its input.
+#[derive(Clone, Debug, Default)]
+pub struct TraceStep {
+    pub step: Step,
+    /// When it was asked for, measured from the agent's start; None when the
+    /// server did not say (an older server).
+    pub at_ms: Option<u64>,
+    /// Bash's own words for the command ("Find claudeVersion cache vars").
+    pub description: String,
+    /// The whole command, for a Bash call.
+    pub command: String,
+    /// The file it read or changed, for a file tool.
+    pub path: String,
 }
 
 #[derive(Clone, Debug)]

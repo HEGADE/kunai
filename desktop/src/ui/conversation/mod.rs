@@ -12,7 +12,7 @@
 pub mod markdown;
 mod mdrender;
 mod links;
-mod media;
+pub(crate) mod media;
 mod older;
 mod agentpill;
 mod parts;
