@@ -29,8 +29,12 @@ impl Onboarding {
                 vec![self.next("Begin", j, cx)],
             ),
             Kind::Machine => {
-                let ok = self.facts.server.iter().all(|c| c.ok);
-                let title = if !self.facts.read || ok {
+                // Only the first line says whether the server answers; the
+                // second (does it start at login) is advice, and titling the
+                // card "not running" over a green "server running" tick
+                // contradicted itself on every machine without a service.
+                let running = self.facts.server.first().is_none_or(|c| c.ok);
+                let title = if !self.facts.read || running {
                     format!("It runs on this {}", computer())
                 } else {
                     "kunai is not running yet".to_string()
