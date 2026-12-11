@@ -118,19 +118,19 @@ impl SettingsView {
         let n = &self.net;
         let mut group = rows::group();
         let Some(st) = n.node.clone() else {
-            group = group.child(rows::row(true).child(rows::quiet("Reading the device\u{2026}")));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Reading the device\u{2026}")));
             return rows::section("Phone", None, group).into_any_element();
         };
         let busy = n.node_busy;
         let on = st.enabled;
         group = group.child(
-            rows::row(true)
+            rows::irow(true, "line-phone")
                 .child(rows::label("Own tailnet device"))
                 .child(rows::switch_col(rows::switch("node-switch", on, !busy && !n.restarting, cx.listener(move |this, _, _, cx| this.flip_node(!on, cx))))),
         );
         let mut note: Option<gpui::Div> = None;
         if n.restarting {
-            group = group.child(rows::row(false).child(rows::label("kunai")).child(rows::col().child(rows::status(Dot::Warn, "Restarting"))));
+            group = group.child(rows::irow(false, "line-server").child(rows::label("kunai")).child(rows::col().child(rows::status(Dot::Warn, "Restarting"))));
             note = Some(rows::note("Back in a few seconds; this reconnects on its own.", None));
         } else if on && st.state == "needs_login" {
             let url = st.auth_url.clone();
@@ -138,19 +138,19 @@ impl SettingsView {
             if !url.is_empty() {
                 col = col.child(div().ml_auto().child(rows::link("node-signin", "Sign in", move |_, _, cx| cx.open_url(&url))));
             }
-            group = group.child(rows::row(false).child(rows::label(st.hostname.clone())).child(col));
+            group = group.child(rows::irow(false, "line-server").child(rows::label(st.hostname.clone())).child(col));
             note = Some(rows::note("The account you sign in with decides which tailnet it joins.", None));
         } else if on && st.state == "running" {
             if !st.url.is_empty() {
                 let copy = st.cert_ready.then(|| self.copy_link("node-copy", st.url.clone(), cx));
-                group = group.child(rows::row2(false, "Address", st.url.clone(), copy));
+                group = group.child(rows::row2(false, "line-link", "Address", st.url.clone(), copy));
             }
             let cert = if st.serving && st.cert_ready {
                 rows::status(Dot::On, "Ready")
             } else {
                 rows::status(Dot::Warn, "On its way")
             };
-            group = group.child(rows::row(false).child(rows::label("Certificate")).child(rows::col().child(cert)));
+            group = group.child(rows::irow(false, "line-shield").child(rows::label("Certificate")).child(rows::col().child(cert)));
             if st.serving && !st.cert_ready {
                 // Said, because otherwise a tab times out on a device that
                 // is up, which reads as broken.
@@ -160,18 +160,18 @@ impl SettingsView {
                 let soon = exp - clock::now_secs() < 30 * 86400;
                 let day = clock::day_local(exp, clock::local_offset());
                 let col = if soon { rows::col().child(rows::status(Dot::Warn, day)) } else { rows::col().child(rows::value(day)) };
-                group = group.child(rows::row(false).child(rows::label("Sign-in expires")).child(col));
+                group = group.child(rows::irow(false, "line-key").child(rows::label("Sign-in expires")).child(col));
                 if soon && note.is_none() {
                     note = Some(rows::warn_note("Turn off key expiry for this device in the Tailscale admin console."));
                 }
             }
         } else if on {
-            group = group.child(rows::row(false).child(rows::label(st.hostname.clone())).child(rows::col().child(rows::status(Dot::Warn, "Connecting"))));
+            group = group.child(rows::irow(false, "line-server").child(rows::label(st.hostname.clone())).child(rows::col().child(rows::status(Dot::Warn, "Connecting"))));
         }
         if st.restart_needed && !n.restarting {
             let what = if on { "Use this address everywhere" } else { "Finish turning it off" };
             group = group.child(
-                rows::row(false).child(rows::label(what)).child(rows::col().child(div().ml_auto().child(if busy {
+                rows::irow(false, "line-update").child(rows::label(what)).child(rows::col().child(div().ml_auto().child(if busy {
                     rows::idle_link("restart-kunai", "Restart").into_any_element()
                 } else {
                     rows::link("restart-kunai", "Restart", cx.listener(|this, _, _, cx| this.restart_kunai(cx))).into_any_element()

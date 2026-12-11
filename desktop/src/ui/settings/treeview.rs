@@ -72,6 +72,11 @@ pub(super) fn machine_icon(laptop: bool) -> &'static str {
     if laptop { "line-laptop" } else { "line-server" }
 }
 
+/// Whether a machine reads as a laptop: by its name, or it is this Mac.
+pub(super) fn is_laptop(label: &str, is_self: bool) -> bool {
+    crate::api::sidebartree::looks_like_laptop(label) || (is_self && cfg!(target_os = "macos"))
+}
+
 /// The white card the row on screen sits in.
 fn selected(d: Stateful<gpui::Div>, l: &Look) -> Stateful<gpui::Div> {
     let shadow = if crate::theme::is_dark() {
@@ -94,7 +99,7 @@ impl SettingsView {
                 id: m.info.id.clone(),
                 label: m.info.label.clone(),
                 online: m.online,
-                laptop: crate::api::sidebartree::looks_like_laptop(&m.info.label) || (m.info.is_self && cfg!(target_os = "macos")),
+                laptop: is_laptop(&m.info.label, m.info.is_self),
                 is_self: m.info.is_self,
             })
             .collect()

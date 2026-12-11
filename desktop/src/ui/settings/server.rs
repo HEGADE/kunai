@@ -83,7 +83,7 @@ impl SettingsView {
 
     pub(super) fn render_server(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let current = crate::app::server().unwrap_or(self.client.base()).to_string();
-        let mut group = rows::group().child(rows::row(true).child(rows::label("Connects to")).child(rows::col().child(rows::mono(current))));
+        let mut group = rows::group().child(rows::irow(true, "line-link").child(rows::label("Connects to")).child(rows::col().child(rows::mono(current))));
         if self.server.open {
             let can = !self.server.checking && !self.text(&self.inputs.server_url, cx).trim().is_empty();
             group = group.child(

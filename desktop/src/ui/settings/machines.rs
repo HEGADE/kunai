@@ -286,10 +286,9 @@ impl SettingsView {
     /// menu opens that machine's settings or removes it; Update appears on a
     /// machine that is behind.
     pub(super) fn render_fleet(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> AnyElement {
-        let l = look();
         let mut group = rows::group();
         if self.machines.is_empty() {
-            group = group.child(rows::row(true).child(rows::quiet(if self.machines_loaded { "No machines yet" } else { "Reading the fleet\u{2026}" })));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet(if self.machines_loaded { "No machines yet" } else { "Reading the fleet\u{2026}" })));
         }
         let list: Vec<(MachineInfo, bool, String)> = self.machines.iter().map(|m| (m.info.clone(), m.online, Self::machine_sub(m))).collect();
         for (i, (info, online, sub)) in list.into_iter().enumerate() {
@@ -325,7 +324,7 @@ impl SettingsView {
                     .cursor_pointer()
                     .hover(|s| s.bg(look().flow_bg))
                     .tooltip(rows::tip(&sub))
-                    .child(rows::icon_cell(rows::ico(if info.is_self { "laptop" } else { "hard-drives" }, 15., l.text2)))
+                    .child(rows::icon_cell(rows::line_icon(super::treeview::machine_icon(super::treeview::is_laptop(&info.label, info.is_self)))))
                     .child(rows::label(info.label.clone()))
                     .child(col)
                     .children(menu)

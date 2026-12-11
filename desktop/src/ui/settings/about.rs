@@ -29,7 +29,7 @@ impl SettingsView {
             Phase::Idle => rows::link("app-check", "Check now", |_, _, cx| update::check_now(cx)).into_any_element(),
         };
         group = group.child(
-            rows::row(true)
+            rows::irow(true, "line-info")
                 .child(rows::label("App"))
                 .child(rows::col().child(rows::mono(format!("{} {}", update::CHANNEL, update::VERSION))).child(app_action)),
         );
@@ -39,9 +39,9 @@ impl SettingsView {
                 Phase::Ready(b) => format!("{b} installed, restart to finish"),
                 _ => checked,
             };
-            group = group.child(rows::row(false).child(rows::label(if matches!(phase, Phase::Ready(_)) { "Update" } else { "Last checked" })).child(rows::col().child(rows::quiet(shown))));
+            group = group.child(rows::irow(false, "line-update").child(rows::label(if matches!(phase, Phase::Ready(_)) { "Update" } else { "Last checked" })).child(rows::col().child(rows::quiet(shown))));
             let on = update::state::auto_on();
-            group = group.child(rows::row(false).child(rows::label("Update automatically")).child(rows::switch_col(rows::switch(
+            group = group.child(rows::irow(false, "line-update").child(rows::label("Update automatically")).child(rows::switch_col(rows::switch(
                 "app-auto-update",
                 on,
                 true,
@@ -74,7 +74,7 @@ impl SettingsView {
             None if stats.is_some() => rows::link("check-version", "Check", cx.listener(|this, _, _, cx| this.check_version(cx))).into_any_element(),
             None => rows::idle_link("check-version", "Check").into_any_element(),
         };
-        group = group.child(rows::row(false).child(rows::label("Server")).child(rows::col().child(rows::mono(version)).child(link)));
+        group = group.child(rows::irow(false, "line-server").child(rows::label("Server")).child(rows::col().child(rows::mono(version)).child(link)));
         if let Some(e) = &self.mach.version_error {
             notes.push(rows::bad_note(e.clone()).into_any_element());
         }

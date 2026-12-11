@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, div, prelude::*};
 impl SettingsView {
     pub(super) fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sounds = crate::config::load().sounds;
-        let sound_row = rows::row(true).child(rows::label("Sounds")).child(rows::switch_col(rows::switch(
+        let sound_row = rows::irow(true, "line-sound").child(rows::label("Sounds")).child(rows::switch_col(rows::switch(
             "app-sounds",
             sounds,
             true,
@@ -21,7 +21,7 @@ impl SettingsView {
                 cx.notify();
             }),
         )));
-        let welcome_row = rows::row(false)
+        let welcome_row = rows::irow(false, "line-sparkle")
             .child(rows::label("Welcome cards"))
             .child(rows::col().child(rows::link("app-welcome-again", "Show welcome again", |_, _, cx| crate::app::show_welcome(cx))));
         rows::section(

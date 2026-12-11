@@ -246,10 +246,9 @@ impl SettingsView {
             "remove" => this.remove_voice_key(cx),
             _ => {}
         });
-        let key_row = rows::row(true)
-            .relative()
+        let key_row = rows::irow(true, "line-key")
             .child(rows::label("Deepgram key"))
-            .child(super::voicetab::value_col().child(value).children(action))
+            .child(rows::col().child(value).children(action))
             .children(menu);
         let mut group = rows::group().child(key_row);
         if let Some(input) = self.voice.input.clone() {
@@ -305,7 +304,7 @@ impl SettingsView {
         } else {
             rows::link("voice-key-change", "Change", cx.listener(|this, _, _, cx| this.voice_recording(true, cx)))
         };
-        rows::row(true)
+        rows::irow(true, "line-mic")
             .id("voice-key-row")
             .track_focus(&focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -335,6 +334,6 @@ impl SettingsView {
                 }
             }))
             .child(rows::label("Hold to talk"))
-            .child(super::voicetab::value_col().child(keycap).child(action))
+            .child(rows::col().child(keycap).child(action))
     }
 }

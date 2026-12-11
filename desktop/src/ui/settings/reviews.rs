@@ -134,7 +134,7 @@ impl SettingsView {
 
     pub(super) fn render_reviews(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(app) = self.gh.app.clone() else {
-            return vec![rows::section("App", None, rows::group().child(rows::row(true).child(rows::quiet("Checking with GitHub\u{2026}")))).into_any_element()];
+            return vec![rows::section("App", None, rows::group().child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Checking with GitHub\u{2026}")))).into_any_element()];
         };
         let busy = self.gh.busy;
         let check = app.check.clone().unwrap_or_default();
@@ -158,18 +158,18 @@ impl SettingsView {
                 rows::danger_link("app-remove", "Remove", cx.listener(|this, _, _, cx| this.clear_app(cx))).into_any_element()
             }));
         }
-        let mut group = rows::group().child(rows::row(true).child(rows::label("Status")).child(status_col));
+        let mut group = rows::group().child(rows::irow(true, "line-check").child(rows::label("Status")).child(status_col));
         if app.configured {
             let name = if check.name.is_empty() { format!("App {}", app.app_id) } else { check.name.clone() };
-            group = group.child(rows::row(false).child(rows::label("App")).child(rows::col().child(rows::value(name))));
+            group = group.child(rows::irow(false, "line-branch").child(rows::label("App")).child(rows::col().child(rows::value(name))));
             if installed {
-                group = group.child(rows::row(false).child(rows::label("Installed on")).child(rows::col().child(rows::value(check.orgs.join(", ")))));
+                group = group.child(rows::irow(false, "line-user").child(rows::label("Installed on")).child(rows::col().child(rows::value(check.orgs.join(", ")))));
             }
             if !check.install_url.is_empty() && (!installed || check.partial || !check.warning.is_empty()) {
                 let url = check.install_url.clone();
                 let what = if installed { "Change" } else { "Install it" };
                 group = group.child(
-                    rows::row(false)
+                    rows::irow(false, "line-folder")
                         .child(rows::label(if installed { "Repositories" } else { "Installation" }))
                         .child(rows::col().child(rows::value(if check.partial { "Some" } else { "None" })).child(div().ml_auto().child(rows::link("app-install", what, move |_, _, cx| cx.open_url(&url))))),
                 );
@@ -179,15 +179,15 @@ impl SettingsView {
         if form {
             let choose = rows::link("app-key-choose", "Choose file", cx.listener(|this, _, _, cx| this.choose_key(cx))).text_size(px(look::SMALL));
             group = group
-                .child(rows::row(false).child(rows::label("App id")).child(rows::col().child(self.col_field(&self.inputs.app_id, window, cx))))
+                .child(rows::irow(false, "line-key").child(rows::label("App id")).child(rows::col().child(self.col_field(&self.inputs.app_id, window, cx))))
                 .child(
-                    rows::row(false)
+                    rows::irow(false, "line-lock")
                         .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).child("Private key").child(choose))
                         .child(rows::col().child(self.col_field(&self.inputs.app_key, window, cx))),
                 );
         } else {
             group = group.child(
-                rows::row(false)
+                rows::irow(false, "line-lock")
                     .child(rows::label("Private key"))
                     .child(rows::col().child(rows::value("Saved")).child(div().ml_auto().child(rows::link("app-replace", "Replace", cx.listener(|this, _, window, cx| {
                         this.close_flows(cx);
@@ -250,8 +250,8 @@ impl SettingsView {
         let acc_pick = self.dropdown("review-account", cli_label, accounts, &cli, true, cx, |this, v, cx| this.save_review_cfg(Some(v), None, cx));
         let model_pick = self.dropdown("review-model", model_now, models, &model, true, cx, |this, v, cx| this.save_review_cfg(None, Some(v), cx));
         let group = rows::group()
-            .child(rows::row(true).child(rows::label("Account")).child(rows::col().child(acc_pick)))
-            .child(rows::row(false).child(rows::label("Model")).child(rows::col().child(model_pick)));
+            .child(rows::irow(true, "line-user").child(rows::label("Account")).child(rows::col().child(acc_pick)))
+            .child(rows::irow(false, "line-chip").child(rows::label("Model")).child(rows::col().child(model_pick)));
         out.push(
             rows::section("Reviews run on", None, div().flex().flex_col().child(group).child(rows::note("Another account keeps reviews out of your window.", None)))
                 .into_any_element(),

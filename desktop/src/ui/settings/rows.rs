@@ -117,10 +117,12 @@ pub fn irow(first: bool, icon: &str) -> Div {
 
 /// A row whose label is on top and whose (long) value runs under it, for an
 /// address that cannot fit the column.
-pub fn row2(first: bool, label: impl Into<SharedString>, value: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
+pub fn row2(first: bool, icon: &str, label: impl Into<SharedString>, value: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
     let l = look();
     div()
-        .px(px(look::INSET))
+        .pl(px(look::INSET + look::ICON_W))
+        .pr(px(look::INSET))
+        .child(div().absolute().left(px(look::INSET)).top(px(12.)).child(line_icon(icon)))
         .py(px(10.))
         .flex()
         .flex_col()
