@@ -40,6 +40,8 @@ pub const CARD_H: f32 = 500.;
 const ORIGIN_Y: f32 = CARD_H * 1.2;
 /// Room under the front card for the two behind it.
 const PEEK: f32 = 44.;
+/// How often the facts are read again while one of them is missing.
+const FACTS_AGAIN: Duration = Duration::from_secs(10);
 
 /// Where a card is drawn: its offset, its scale (drawn at that size, since a
 /// box cannot be scaled), its opacity, and how far its words have faded in.
@@ -177,15 +179,27 @@ impl Onboarding {
                     this.took_perms(perms);
                     cx.notify();
                 });
-                let read = cx.background_spawn(async move { facts::read(&server) }).await;
-                let _ = this.update(cx, |this, cx| {
-                    // Only what the server said: a permission may already have
-                    // moved on since (asked for, or answered).
-                    this.facts.server = read.server;
-                    this.facts.claude = read.claude;
-                    this.facts.read = true;
-                    cx.notify();
-                });
+                // Read again while something is missing, so installing
+                // Claude Code or signing in with the card open turns its
+                // lines green without a restart. Ends with the deck.
+                loop {
+                    let server = server.clone();
+                    let read = cx.background_spawn(async move { facts::read(&server) }).await;
+                    // The login line is advice nothing here can fix, so it is not waited on.
+                    let all_ok = read.server.iter().take(1).chain(&read.claude).all(|c| c.ok);
+                    let alive = this.update(cx, |this, cx| {
+                        // Only what the server said: a permission may already
+                        // have moved on since (asked for, or answered).
+                        this.facts.server = read.server;
+                        this.facts.claude = read.claude;
+                        this.facts.read = true;
+                        cx.notify();
+                    });
+                    if alive.is_err() || all_ok {
+                        break;
+                    }
+                    cx.background_executor().timer(FACTS_AGAIN).await;
+                }
             }));
         }
         this

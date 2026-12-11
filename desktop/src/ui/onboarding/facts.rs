@@ -121,14 +121,20 @@ pub fn read(server: &str) -> Facts {
     }
     if let Ok(s) = &stats {
         if s.claude_version.trim().is_empty() {
-            claude.push(Check::missing("Claude Code is not installed on the server's machine. Install it, then reopen kunai."));
-        } else {
-            claude.push(Check::ok(format!("claude {}", version_only(&s.claude_version))));
+            // Where to get it, and no account line under it: "no account is
+            // signed in, run claude" asks for a program the line above just
+            // said is not there.
+            let place = if local { format!("this {}", super::computer()) } else { "the server's machine".to_string() };
+            claude.push(Check::missing(format!(
+                "Claude Code is not installed on {place}. Install it from claude.com/claude-code; this card notices on its own."
+            )));
+            return Facts { read: true, server: server_lines, claude, mic: mic_status(), screen: screen_status(), access: access_status() };
         }
+        claude.push(Check::ok(format!("claude {}", version_only(&s.claude_version))));
         let accounts: Vec<AccountInfo> = api.fetch(&req::accounts()).unwrap_or_default();
         let ready: Vec<&str> = accounts.iter().filter(|a| a.ready).map(|a| a.name.as_str()).collect();
         if ready.is_empty() {
-            claude.push(Check::missing("no account is signed in. Run claude once to sign in, or add one in Settings > Accounts."));
+            claude.push(Check::missing("No account is signed in yet. Run claude once in a terminal to sign in, or add one in Settings > Accounts."));
         } else {
             claude.push(Check::ok(format!("signed in \u{b7} {}", ready.join(", ").to_lowercase())));
         }
