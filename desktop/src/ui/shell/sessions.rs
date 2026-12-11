@@ -97,6 +97,12 @@ impl Shell {
         let machines = self.tree_machines(sb);
         let rows = sidebartree::tree(&machines, &self.folded, &self.expanded, super::now_ms());
         if rows.is_empty() {
+            // With nothing at all, the sidebar's own empty state below says
+            // "No sessions yet" and where to start; saying it here as well
+            // printed it twice, one above the other, on every first run.
+            if self.live.is_empty() && self.history.is_empty() && self.fixture_rows.is_none() && self.offline.is_none() {
+                return list;
+            }
             let t = theme::calm();
             return list.child(div().px(px(10.)).py(px(6.)).text_size(px(12.5)).text_color(t.text3).child("No sessions yet"));
         }
