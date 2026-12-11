@@ -101,6 +101,25 @@ pub struct AppEvent {
     // hello / account_pending: the account a switch waits to move the session
     // to once it has finished what it is doing; empty when none waits.
     pub pending_cli: String,
+
+    // hello / elsewhere: the conversation is also open in another `claude`
+    // process, so the session holds its prompts. Absent on an `elsewhere`
+    // event means the hold was released.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// Another process that has the same conversation open: the server's
+/// `session.Elsewhere`, on a socket event and on a refused resume.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Elsewhere {
+    /// An interactive terminal `claude`; otherwise another program driving
+    /// the CLI (a `claude -p`, another kunai).
+    pub terminal: bool,
+    pub pid: i64,
+    /// How long ago that process was last active, measured on the server when
+    /// it answered; 0 when unknown.
+    pub ago_ms: i64,
 }
 
 impl AppEvent {
@@ -437,6 +456,21 @@ pub struct CreateSession {
     /// The upstream model to run when `cli` names a provider (glm-5.4).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider_model: String,
+    /// Ask the server to refuse a resume, saying why, when the conversation
+    /// is open in another `claude` process right now (rest::OpenElsewhere).
+    #[serde(skip_serializing_if = "is_false")]
+    pub check_elsewhere: bool,
+    /// "Open anyway": resume although another process has it open.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ignore_elsewhere: bool,
+    /// "Open a copy": continue `resume` as a fork under a new id, so the
+    /// original transcript is never written by this session.
+    #[serde(skip_serializing_if = "is_false")]
+    pub fork: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[cfg(test)]

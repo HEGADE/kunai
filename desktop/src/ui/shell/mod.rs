@@ -31,6 +31,7 @@ mod worktree;
 mod wtstart;
 mod sessionmenu;
 mod previews;
+mod elsewhere;
 mod quick;
 mod capture;
 mod sessions;
@@ -211,6 +212,11 @@ pub struct Shell {
     selected: Option<String>,
     /// The past session being resumed, so its row can say so.
     resuming: Option<String>,
+    /// A resume refused because the conversation is open in another process,
+    /// waiting for the person to choose (elsewhere.rs).
+    resume_ask: Option<elsewhere::ResumeAsk>,
+    /// The session being continued as a copy, while the server makes it.
+    forking: Option<String>,
     /// Whether the open session is shared by link: (session id, shared).
     shared: Option<(String, bool)>,
     /// The top bar's action icons: spread or not, Close armed or not.
@@ -352,6 +358,8 @@ impl Shell {
             capture: None,
             selected: None,
             resuming: None,
+            resume_ask: None,
+            forking: None,
             shared: None,
             acts: actions::Acts::default(),
             wt: worktree::WtCard::default(),
@@ -1160,6 +1168,11 @@ impl Shell {
         if resuming {
             self.resuming = Some(body.resume.clone());
         }
+        // Whatever was being asked about is superseded by this.
+        self.resume_ask = None;
+        // Kept to ask again from the card, if the server says the
+        // conversation is open elsewhere.
+        let retry = body.clone();
         let client = self.client_of(&on);
         // What to put back in the box if the session cannot start.
         let draft = prompt.as_ref().map(|p| p.text.clone()).unwrap_or_default();
@@ -1193,6 +1206,11 @@ impl Shell {
                         }
                         this.kick();
                     }
+                    Err(e) if e.downcast_ref::<crate::api::rest::OpenElsewhere>().is_some() => {
+                        if let Some(refused) = e.downcast_ref::<crate::api::rest::OpenElsewhere>() {
+                            this.ask_open_elsewhere(on, retry, refused, cx);
+                        }
+                    }
                     Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => {
                         this.restore_home_draft(&draft, cx);
                         this.wt_create_failed(&e, cx)
@@ -1223,7 +1241,7 @@ impl Shell {
         };
         self.selected = Some(id.to_string());
         self.clear_snooze(id, cx);
-        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
+        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, check_elsewhere: true, ..Default::default() };
         self.create(h.machine, body, None, None, cx);
     }
 
@@ -1231,7 +1249,7 @@ impl Shell {
     fn resume_entry(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(h) = self.overlay_history().into_iter().find(|h| h.id == id) else { return };
         self.selected = Some(id.to_string());
-        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
+        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, check_elsewhere: true, ..Default::default() };
         self.create(h.machine, body, None, None, cx);
     }
 
@@ -1747,6 +1765,10 @@ impl Shell {
     fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let full = |child: gpui::AnyElement| div().flex_1().min_h_0().flex().flex_col().child(child).into_any_element();
         let previews = if self.screen == Screen::Session { self.render_previews(cx) } else { None };
+        // Above the composer, before the previews: each is a decision about
+        // the conversation itself (elsewhere.rs).
+        let ask = if self.screen == Screen::Session { self.render_resume_ask(cx) } else { None };
+        let banner = if self.screen == Screen::Session { self.render_elsewhere_banner(cx) } else { None };
         match self.screen {
             Screen::Home => self.render_home(window, cx),
             Screen::Session => div()
@@ -1762,7 +1784,18 @@ impl Shell {
                         .px(px(28.))
                         .pt(px(6.))
                         .pb(px(18.))
-                        .child(div().w_full().max_w(px(760.)).mx_auto().flex().flex_col().children(previews).child(self.composer.clone())),
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(760.))
+                                .mx_auto()
+                                .flex()
+                                .flex_col()
+                                .children(ask)
+                                .children(banner)
+                                .children(previews)
+                                .child(self.composer.clone()),
+                        ),
                 )
                 .into_any_element(),
             Screen::Usage => match &self.usage_view {

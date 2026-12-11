@@ -2,7 +2,7 @@
 // the UI thread, from a background thread or GPUI's background executor.
 
 use super::wire::{
-    Attachment, Checkpoint, CreateSession, HistoryEntry, Meta, OlderTurns, RevertPreview, RevertResult, Stats, Usage,
+    Attachment, Checkpoint, CreateSession, Elsewhere, HistoryEntry, Meta, OlderTurns, RevertPreview, RevertResult, Stats, Usage,
 };
 use anyhow::{Context as _, Result};
 use serde::de::DeserializeOwned;
@@ -88,6 +88,19 @@ impl Client {
         self.post_json("/api/sessions", Some(&serde_json::to_value(body)?))
     }
 
+    /// POST /api/sessions/{id}/elsewhere/dismiss: carry on here although the
+    /// conversation is also open elsewhere; what the session held runs now.
+    pub fn dismiss_elsewhere(&self, id: &str) -> Result<()> {
+        self.call::<serde_json::Value>("POST", &format!("/api/sessions/{id}/elsewhere/dismiss"), None).map(|_| ())
+    }
+
+    /// POST /api/sessions/{id}/fork: continue the session as a copy under a
+    /// NEW id (the returned Meta's); the old one closes, and what it held
+    /// moves to the copy.
+    pub fn fork_session(&self, id: &str) -> Result<Meta> {
+        self.post_json(&format!("/api/sessions/{id}/fork"), None)
+    }
+
     /// GET a JSON answer. A refusal comes back as the server's own sentence
     /// (`{"error": "..."}`), which is what a screen should show rather than
     /// "HTTP 400".
@@ -123,6 +136,12 @@ impl Client {
         let status = res.status();
         let text = res.body_mut().with_config().limit(64 << 20).read_to_string().with_context(|| format!("read {url}"))?;
         if !status.is_success() {
+            // A resume refused because the conversation is open in another
+            // process carries what is needed to offer the choice, so it is
+            // handed back typed rather than flattened to its sentence.
+            if let Some(e) = open_elsewhere(status.as_u16(), &text) {
+                return Err(anyhow::Error::new(e));
+            }
             anyhow::bail!("{}", refusal(status.as_u16(), &text));
         }
         let text = if text.trim().is_empty() { "null" } else { text.as_str() };
@@ -255,6 +274,40 @@ pub fn refusal(status: u16, body: &str) -> String {
 }
 
 
+/// A resume the server refused because the conversation is open in another
+/// `claude` process right now. Nothing was started; the caller offers a copy,
+/// "open anyway", or cancel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenElsewhere {
+    /// The server's sentence, for anywhere that shows only the error.
+    pub message: String,
+    pub elsewhere: Elsewhere,
+}
+
+impl std::fmt::Display for OpenElsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OpenElsewhere {}
+
+/// Reads a 409 whose body names an `elsewhere`; any other refusal is None and
+/// keeps its ordinary path.
+pub fn open_elsewhere(status: u16, body: &str) -> Option<OpenElsewhere> {
+    if status != 409 {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Body {
+        #[serde(default)]
+        error: String,
+        elsewhere: Option<Elsewhere>,
+    }
+    let b: Body = serde_json::from_str(body).ok()?;
+    Some(OpenElsewhere { message: b.error, elsewhere: b.elsewhere? })
+}
+
 /// A JSON answer, or the server's own sentence for why not.
 fn answer<T: DeserializeOwned>(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<T, String> {
     let mut res = res.map_err(|e| format!("could not reach kunai: {e}"))?;
@@ -301,6 +354,19 @@ mod tests {
     fn a_refusal_reads_the_servers_sentence() {
         assert_eq!(refusal(409, r#"{"error":"this review has already been posted"}"#), "this review has already been posted");
         assert_eq!(refusal(502, "<html>"), "HTTP 502");
+    }
+
+    #[test]
+    fn a_resume_refused_as_open_elsewhere_is_typed() {
+        let e = open_elsewhere(409, r#"{"error":"This conversation is open in a terminal. Close it there, or open a copy.","elsewhere":{"terminal":true,"pid":4242,"ago_ms":12000}}"#).unwrap();
+        assert_eq!(e.elsewhere, Elsewhere { terminal: true, pid: 4242, ago_ms: 12000 });
+        assert!(e.to_string().contains("open in a terminal"));
+        // Fields are optional on the wire.
+        assert_eq!(open_elsewhere(409, r#"{"error":"x","elsewhere":{}}"#).unwrap().elsewhere, Elsewhere::default());
+        // Any other refusal keeps the ordinary path.
+        assert!(open_elsewhere(409, r#"{"error":"Claude Code is not installed"}"#).is_none());
+        assert!(open_elsewhere(400, r#"{"error":"x","elsewhere":{}}"#).is_none());
+        assert!(open_elsewhere(409, "<html>").is_none());
     }
 
     #[test]

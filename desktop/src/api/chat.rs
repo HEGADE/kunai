@@ -6,7 +6,7 @@
 // same way. `conversation()` turns it into a crate::model::Conversation; that
 // is the only place wire shapes meet view shapes.
 
-use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, LoopStatus, ProjectInfo};
+use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, Elsewhere, LoopStatus, ProjectInfo};
 use crate::model::{
     AgentRun, Block, Conversation, DiffKind, DiffLine, Divider, FileChip, FileDiff, Id, LiveActivity, LoopRun, PermissionAsk,
     Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter,
@@ -160,6 +160,10 @@ pub struct ChatState {
     /// over; empty when none waits. A move respawns the process, so a switch
     /// made mid-turn waits rather than cutting the work off.
     pub pending_cli: String,
+    /// The conversation is also open in another `claude` process and the
+    /// session is holding its prompts, with when that process was last active
+    /// (unix ms, this device's clock; 0 when unknown). None when not held.
+    pub elsewhere: Option<(Elsewhere, i64)>,
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
@@ -211,6 +215,7 @@ impl ChatState {
             failover: false,
             failover_note: String::new(),
             pending_cli: String::new(),
+            elsewhere: None,
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
@@ -374,6 +379,17 @@ impl ChatState {
         })
     }
 
+    /// Records the hold. The server measured `ago_ms` when it sent the event,
+    /// so the moment of activity is placed on this device's clock by
+    /// subtracting it from the time of receipt: a wrong clock on either side
+    /// cannot skew "active 12s ago".
+    fn set_elsewhere(&mut self, e: Option<Elsewhere>, now_ms: i64) {
+        self.elsewhere = e.map(|e| {
+            let at = if e.ago_ms > 0 { now_ms - e.ago_ms } else { 0 };
+            (e, at)
+        });
+    }
+
     pub fn apply(&mut self, ev: AppEvent, now_ms: i64) {
         if ev.seq != 0 {
             self.last_seq = self.last_seq.max(ev.seq);
@@ -428,6 +444,9 @@ impl ChatState {
                     self.failover_note.clear();
                 }
                 self.pending_cli = ev.pending_cli.clone();
+                // Assigned like the failover line: a hello is the whole truth,
+                // so an attach after the hold was released clears the banner.
+                self.set_elsewhere(ev.elsewhere.clone(), now_ms);
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
@@ -566,6 +585,7 @@ impl ChatState {
                 }
             }
             "account_pending" => self.pending_cli = ev.pending_cli,
+            "elsewhere" => self.set_elsewhere(ev.elsewhere, now_ms),
             "failover" => {
                 self.failover = ev.failover_state == "deciding";
                 if self.failover {
@@ -1640,6 +1660,26 @@ mod tests {
         assert!(c.conversation(0, &HashMap::new()).failover.is_none());
         c.apply(ev(r#"{"t":"account_pending","pending_cli":"personal"}"#), 0);
         assert!(c.conversation(0, &HashMap::new()).failover.unwrap().1.contains("personal"));
+    }
+
+    // The conversation opened in a terminal too: the hold arrives on its own
+    // event or on a hello, and is released by an event with nothing in it or a
+    // hello that no longer carries it.
+    #[test]
+    fn a_hold_for_a_conversation_open_elsewhere_is_tracked() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","state":"idle"}"#), 1_000_000);
+        assert!(c.elsewhere.is_none());
+        c.apply(ev(r#"{"t":"elsewhere","elsewhere":{"terminal":true,"pid":42,"ago_ms":12000}}"#), 1_000_000);
+        let (e, at) = c.elsewhere.clone().unwrap();
+        assert!(e.terminal && e.pid == 42);
+        assert_eq!(at, 1_000_000 - 12_000, "activity is placed on this device's clock");
+        c.apply(ev(r#"{"t":"elsewhere"}"#), 1_000_500);
+        assert!(c.elsewhere.is_none());
+        c.apply(ev(r#"{"t":"hello","state":"idle","elsewhere":{"pid":7}}"#), 5);
+        assert_eq!(c.elsewhere, Some((Elsewhere { terminal: false, pid: 7, ago_ms: 0 }, 0)));
+        c.apply(ev(r#"{"t":"hello","state":"idle"}"#), 5);
+        assert!(c.elsewhere.is_none());
     }
 
     // A picture queued with no words drew an empty dashed bubble: the queue

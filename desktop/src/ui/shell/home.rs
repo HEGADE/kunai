@@ -101,6 +101,9 @@ impl Shell {
                 div()
                     .w_full()
                     .max_w(px(680.))
+                    // A resume refused because the conversation is open in a
+                    // terminal asks here when it was started from home.
+                    .children(self.render_resume_ask(cx))
                     .child(self.home_composer.clone())
                     .child(pills)
                     .children(repo.then(|| self.render_wt_setup_note()).flatten())
