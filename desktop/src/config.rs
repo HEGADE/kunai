@@ -42,6 +42,8 @@ pub struct Config {
     /// The welcome card to come back to after the deck restarts the app
     /// (a Screen Recording grant needs one). 0 once it is finished.
     pub onboarding_card: usize,
+    /// "light", "dark", or "system" to follow the computer's own setting.
+    pub appearance: String,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for Config {
             onboarded: true,
             sounds: true,
             onboarding_card: 0,
+            appearance: "system".into(),
         }
     }
 }

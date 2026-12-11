@@ -180,7 +180,7 @@ impl ConversationView {
                 div()
                     .w_full()
                     .rounded(px(8.))
-                    .bg(rgb(parts::DEL_BG))
+                    .bg(theme::calm().del_bg)
                     .overflow_hidden()
                     .child(
                         scroll_box(
@@ -195,7 +195,7 @@ impl ConversationView {
                         .font_family(theme::MONO)
                         .text_size(px(12.5))
                         .line_height(px(19.))
-                        .text_color(rgb(parts::DEL_T)),
+                        .text_color(theme::calm().del_ink),
                     )
                     .into_any_element()
             } else {

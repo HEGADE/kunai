@@ -10,7 +10,7 @@ use crate::model::LoopRun;
 use crate::theme;
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, ImageSource, IntoElement, ParentElement, PathBuilder,
-    PathPromptOptions, SharedString, Styled, anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, svg,
+    PathPromptOptions, SharedString, Styled, anchored, canvas, deferred, div, img, point, prelude::*, px, svg,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -222,7 +222,7 @@ impl Composer {
         let frac = if window > 0 { (used as f32 / window as f32).clamp(0., 1.) } else { 0. };
         // A ring on its own read as a loading spinner; the number beside it
         // makes it a gauge. It warms as the window fills, when it matters.
-        let fill = if frac >= 0.9 { t.ask } else if frac >= 0.75 { rgb(0xc98a4a) } else { t.text2 };
+        let fill = if frac >= 0.9 { t.ask } else if frac >= 0.75 { theme::pick(0xc98a4a, 0xd9974f) } else { t.text2 };
         let track = t.line_strong;
         let pct = (frac * 100.).round() as i64;
         let ring = canvas(

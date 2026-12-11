@@ -8,7 +8,7 @@
 // right. Live rows keep their tinted square and "Needs you" or a timer; past
 // rows are a title alone, with their age on hover.
 
-use super::sidebar::{HOVER, SELECTED, group_label, ico, row_status};
+use super::sidebar::{hover, selected, group_label, ico, row_status};
 use super::{SessionSummary, Shell};
 use crate::api::sidebar::Sidebar;
 use crate::api::sidebartree::{self, MachineIn, Node, Row};
@@ -16,7 +16,7 @@ use crate::model::SessionState;
 use crate::theme;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Stateful, div,
-    prelude::*, px, rgb,
+    prelude::*, px,
 };
 
 /// Each level's indent, and where its guide runs inside it (under the
@@ -24,7 +24,6 @@ use gpui::{
 const INDENT: f32 = 26.;
 const GUIDE_X: f32 = 15.;
 const ROW_H: f32 = 28.;
-const GUIDE: u32 = 0xd6d0c5;
 
 impl Shell {
     /// Opens or closes a machine or folder, and remembers that it was by hand.
@@ -124,7 +123,7 @@ impl Shell {
     /// One row of the tree: its guides, then its content at its indent.
     fn tree_row(&mut self, r: Row, gap: bool, opened: Option<std::time::Instant>, cx: &mut Context<Self>) -> AnyElement {
         let indent = r.depth as f32 * INDENT;
-        let line = || div().absolute().w(px(1.)).bg(rgb(GUIDE));
+        let line = || div().absolute().w(px(1.)).bg(theme::calm().guide);
         let mut el = div().relative().flex_none().h(px(ROW_H)).flex().when(gap, |d| d.mt(px(3.)));
         for (j, &goes_on) in r.rails.iter().enumerate() {
             let x = j as f32 * INDENT + GUIDE_X;
@@ -142,7 +141,7 @@ impl Shell {
                         .h(px(15.))
                         .border_l_1()
                         .border_b_1()
-                        .border_color(rgb(GUIDE))
+                        .border_color(theme::calm().guide)
                         .rounded_bl(px(6.)),
                 );
             }
@@ -192,7 +191,7 @@ impl Shell {
             None
         };
         let dot = div().size(px(6.)).flex_none().rounded_full().ml(px(7.));
-        let dot = if offline { dot.border(px(1.2)).border_color(rgb(0xb3ada2)) } else { dot.bg(rgb(0x3d8a63)) };
+        let dot = if offline { dot.border(px(1.2)).border_color(theme::calm().faint) } else { dot.bg(theme::calm().ok) };
         let m = machine.clone();
         div()
             .id(SharedString::from(format!("mh-{key}")))
@@ -204,7 +203,7 @@ impl Shell {
             .flex()
             .items_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(hover()))
             .child(ico(if laptop { "tree-laptop" } else { "tree-server" }, 16., t.text2))
             .child(
                 div()
@@ -230,7 +229,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .hover(|s| s.bg(selected()))
                         .child(ico("plus", 12., t.text2))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -268,7 +267,7 @@ impl Shell {
             .flex()
             .items_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(hover()))
             .child(ico(if open { "tree-folder-open" } else { "tree-folder" }, 16., t.text3))
             .child(
                 div()
@@ -301,7 +300,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(rgb(SELECTED)))
+                            .hover(|s| s.bg(selected()))
                             .child(ico("plus", 12., t.text2))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
@@ -343,8 +342,8 @@ impl Shell {
             .items_center()
             .text_size(px(13.))
             .cursor_pointer()
-            .when(on, |d| d.bg(rgb(SELECTED)).shadow_xs())
-            .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .when(on, |d| d.bg(selected()).border_1().border_color(theme::calm().sel_line).when(!theme::is_dark(), |d| d.shadow_xs()))
+            .when(!on, |d| d.hover(|s| s.bg(hover())))
             .when(!ended, |d| {
                 d.child(div().flex_none().ml(px(-2.)).mr(px(10.)).child(super::rowmotion::status(&row.id, row.state, change, now)))
             })
@@ -388,7 +387,7 @@ impl Shell {
             .text_size(px(12.5))
             .text_color(t.text3)
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)).text_color(theme::calm().text2))
+            .hover(|s| s.bg(hover()).text_color(theme::calm().text2))
             .child(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if !this.expanded.remove(&key) {

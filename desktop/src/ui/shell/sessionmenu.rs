@@ -21,7 +21,7 @@ use crate::theme;
 use crate::ui::motion;
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, KeyDownEvent, Pixels, Point, Rgba, SharedString,
-    Stateful, Window, div, prelude::*, px, relative, rgb,
+    Stateful, Window, div, prelude::*, px, relative,
 };
 
 const MENU_W: f32 = 264.;
@@ -31,17 +31,31 @@ const SNOOZE_W: f32 = 276.;
 const ROW_H: f32 = 32.;
 
 /// Hover and press grounds, a step and two below the panel's white.
-const HOVER: u32 = 0xf3f1ec;
-const PRESS: u32 = 0xe9e6df;
+fn hover_bg() -> Rgba {
+    theme::pick(0xf3f1ec, 0x161616)
+}
+fn press_bg() -> Rgba {
+    theme::pick(0xe9e6df, 0x222222)
+}
 /// The destructive rows' grounds: warm for Close, the error colour's own
 /// tint for Delete, so the hover itself says which kind of thing this is.
-const CLOSE_HOVER: u32 = 0xf6eee8;
-const CLOSE_PRESS: u32 = 0xefe2d9;
+fn close_hover() -> Rgba {
+    theme::pick(0xf6eee8, 0x1f1008)
+}
+fn close_press() -> Rgba {
+    theme::pick(0xefe2d9, 0x2e170c)
+}
 /// Close's icon: the clay of the accent, quieted, so it reads as "ends
 /// something" a step before Delete's red.
-const CLOSE_INK: u32 = 0x9c5a3c;
-const DEL_HOVER: u32 = 0xf9e9e5;
-const DEL_PRESS: u32 = 0xf3d9d2;
+fn close_ink() -> Rgba {
+    theme::pick(0x9c5a3c, 0xe0895f)
+}
+fn del_hover() -> Rgba {
+    theme::pick(0xf9e9e5, 0x2a0c0a)
+}
+fn del_press() -> Rgba {
+    theme::pick(0xf3d9d2, 0x3a1210)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
@@ -84,9 +98,9 @@ fn entry(
 ) -> Stateful<Div> {
     let t = theme::calm();
     let (ink, glyph, hover, press) = match tone {
-        Tone::Plain => (t.text, t.text2, HOVER, PRESS),
-        Tone::Close => (t.text, rgb(CLOSE_INK), CLOSE_HOVER, CLOSE_PRESS),
-        Tone::Delete => (t.del, t.del, DEL_HOVER, DEL_PRESS),
+        Tone::Plain => (t.text, t.text2, hover_bg(), press_bg()),
+        Tone::Close => (t.text, close_ink(), close_hover(), close_press()),
+        Tone::Delete => (t.del, t.del, del_hover(), del_press()),
     };
     div()
         .id(id.into())
@@ -99,9 +113,9 @@ fn entry(
         .py(px(4.))
         .rounded(px(8.))
         .cursor_pointer()
-        .when(open, |d| d.bg(rgb(HOVER)))
-        .hover(move |s| s.bg(rgb(hover)))
-        .active(move |s| s.bg(rgb(press)))
+        .when(open, |d| d.bg(hover_bg()))
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(press))
         .child(div().size(px(18.)).flex_none().flex().items_center().justify_center().child(ico(icon, 16., glyph)))
         .child(
             div()
@@ -577,7 +591,7 @@ impl Shell {
                             .size(px(30.))
                             .flex_none()
                             .rounded_full()
-                            .bg(rgb(DEL_HOVER))
+                            .bg(del_hover())
                             .flex()
                             .items_center()
                             .justify_center()

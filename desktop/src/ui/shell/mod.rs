@@ -35,6 +35,7 @@ mod capture;
 mod sessions;
 pub(crate) mod tint;
 mod rail;
+mod reveal;
 mod rowmotion;
 
 use crate::api::Client;
@@ -55,7 +56,7 @@ use crate::ui::usage::UsageView;
 use futures::StreamExt;
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    Stateful, Subscription, Task, Window, div, point, prelude::*, px, rgba,
+    Stateful, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1715,7 +1716,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
-        let side_bg = gpui::rgb(SIDE_BG);
+        let side_bg = theme::calm().side;
         // Open or folded, the sidebar runs the full height (its top holds the
         // window buttons on a Mac) and the page beside it carries the top bar.
         let (sidebar, main) = if self.collapsed {
@@ -1740,7 +1741,7 @@ impl Render for Shell {
                 // The sidebar is a shade warmer than the page and the page starts at a
                 // hairline, so the two read as separate places without a heavy rule.
                 .border_l_1()
-                .border_color(gpui::rgb(SIDE_EDGE))
+                .border_color(theme::calm().side_line)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
             (Some(self.render_open_sidebar(window, cx)), page)
@@ -1807,10 +1808,8 @@ impl Render for Shell {
 
 /// The sidebar's ground (the window behind it), a shade warmer than the page,
 /// and the hairline where the page begins.
-pub(super) const SIDE_BG: u32 = 0xf3f0ea;
-pub(super) const SIDE_EDGE: u32 = 0xe6e1d8;
 
 /// The scrim behind a dialog.
 pub(crate) fn scrim_color() -> gpui::Rgba {
-    rgba(0x1f1e1c2e)
+    theme::calm().scrim
 }

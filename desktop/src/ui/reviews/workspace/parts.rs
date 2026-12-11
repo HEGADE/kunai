@@ -64,7 +64,7 @@ pub(super) fn diff_panel(f: &ReviewFinding, hunk: &[HunkLine], t: &Theme) -> imp
         let num = if l.kind == "-" { l.old } else { l.new };
         let bg: Rgba = match l.kind.as_str() {
             "+" => t.run_soft,
-            "-" => gpui::rgb(0xf6e4de),
+            "-" => t.del_bg,
             _ => t.box_bg,
         };
         lines = lines.child(

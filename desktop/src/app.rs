@@ -18,6 +18,7 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --session ID      open this live session at start
   --sidebar closed  start with the sidebar closed
   --fixture         show the reference screen without a server
+  --appearance X    light, dark or system for this run (not saved)
   --onboarding      show the welcome cards first, as a first run does
   --self-update     check this app's channel for a newer build of the app,
                     install it if there is one, and exit
@@ -82,6 +83,7 @@ fn parse_args() -> Options {
             "--session" => opts.session = Some(value("--session")),
             "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
             "--fixture" => opts.fixture = true,
+            "--appearance" => crate::ui::appearance::force(crate::ui::appearance::Choice::parse(&value("--appearance"))),
             "--onboarding" => ONBOARDING.store(true, std::sync::atomic::Ordering::Relaxed),
             "--server-check" => {
                 match crate::local::paths() {
@@ -142,6 +144,7 @@ pub fn run() {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
         crate::ui::motion::init(cx);
+        crate::ui::appearance::init(cx);
         // Cmd on macOS, Ctrl elsewhere. (KeyBinding::new cannot resolve
         // "secondary" without an OS, so it is spelled out.)
         let keys: [&'static str; 4] = if cfg!(target_os = "macos") {
@@ -196,6 +199,10 @@ pub fn run() {
             cx.bind_keys([KeyBinding::new(ks, ToggleQuick, None)]);
         }
         keep_on_close(window, cx);
+        // Match system: follow the computer when it turns dark at dusk.
+        let _ = window.update(cx, |_, window, cx| {
+            cx.observe_window_appearance(window, |_, window, cx| crate::ui::appearance::system_changed(window.appearance(), cx)).detach();
+        });
         MAIN_WINDOW.with(|m| m.set(Some(window.into())));
         let main = window;
         let installed = crate::hotkey::install(

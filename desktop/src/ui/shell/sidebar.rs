@@ -13,7 +13,7 @@ use crate::model::{SessionState, SessionSummary};
 use crate::theme::{self, Theme};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Rgba, SharedString, Window,
-    div, point, prelude::*, px, rgb, svg,
+    div, point, prelude::*, px, svg,
 };
 
 pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
@@ -22,13 +22,16 @@ pub(super) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoEle
 
 // On the sidebar's warm ground (shell/mod.rs SIDE_BG), a hovered row lifts a
 // step lighter and the selected one lighter still, so neither sinks into it.
-pub(super) const HOVER: u32 = 0xf8f6f2;
-pub(super) const SELECTED: u32 = 0xfdfcfa;
+pub(super) fn hover() -> Rgba {
+    theme::calm().hov
+}
+pub(super) fn selected() -> Rgba {
+    theme::calm().sel
+}
 /// The open sidebar's width.
 pub(super) const SIDEBAR_W: f32 = 268.;
 /// The active nav row: a soft fill a step darker than the sidebar's ground,
 /// across the whole row.
-const NAV_ON: u32 = 0xe6e2da;
 
 impl Shell {
     pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -40,7 +43,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(hover()))
             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)))
             .child(ico("sidebar-simple", 18., t.text2))
     }
@@ -220,8 +223,8 @@ impl Shell {
             .child(square)
             .text_size(px(13.5))
             .cursor_pointer()
-            .when(on, |d| d.bg(rgb(SELECTED)).shadow_xs())
-            .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .when(on, |d| d.bg(selected()).border_1().border_color(theme::calm().sel_line).when(!theme::is_dark(), |d| d.shadow_xs()))
+            .when(!on, |d| d.hover(|s| s.bg(hover())))
             .children(mark)
             .child(
                 div()
@@ -260,13 +263,15 @@ impl Shell {
 }
 
 /// The quota bar's empty track, under the open card and the rail's mark.
-pub(super) const QUOTA_TRACK: u32 = 0xece8e1;
+pub(super) fn quota_track() -> Rgba {
+    theme::calm().track
+}
 
 /// The quota bar's fill for a fraction used: clay, warming to amber and then
 /// the ask colour as the window runs out.
 pub(super) fn quota_color(f: f32) -> Rgba {
     let t = theme::calm();
-    if f >= 0.9 { t.ask } else if f >= 0.75 { rgb(0xc98a4a) } else { t.accent }
+    if f >= 0.9 { t.ask } else if f >= 0.75 { theme::pick(0xc98a4a, 0xd9974f) } else { t.accent }
 }
 
 pub(super) fn shortcut(key: &str) -> String {
@@ -292,8 +297,8 @@ pub(super) fn nav_item(
         .gap(px(10.))
         .text_size(px(14.))
         .cursor_pointer()
-        .when(active, |d| d.bg(rgb(NAV_ON)).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(rgb(HOVER))))
+        .when(active, |d| d.bg(theme::calm().nav_on).font_weight(FontWeight::MEDIUM))
+        .when(!active, |d| d.hover(|s| s.bg(hover())))
         .child(icon)
         .child(label)
         .children(hint.map(|h| div().ml_auto().text_size(px(12.)).text_color(t.text3).child(h)))
@@ -309,13 +314,13 @@ pub(super) fn count_badge(c: String) -> gpui::Div {
         .rounded(px(9.))
         // A count is the one loud thing in the nav, in the same warm red
         // as its square.
-        .bg(rgb(0xef6a4c))
+        .bg(theme::calm().badge)
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xffffff))
+        .text_color(theme::calm().on_accent)
         .child(c)
 }
 
@@ -344,7 +349,7 @@ pub(super) fn row_status(row: &SessionSummary, t: &Theme) -> Option<gpui::Div> {
             };
             (text, t.run, FontWeight::NORMAL)
         }
-        SessionState::AwaitingPermission => (row.note.clone().unwrap_or_else(|| "Needs you".into()), t.ask, FontWeight::MEDIUM),
+        SessionState::AwaitingPermission => (row.note.clone().unwrap_or_else(|| "Needs you".into()), if t.dark { t.text2 } else { t.ask }, FontWeight::MEDIUM),
         // Back from a snooze and not yet looked at: amber, because you asked
         // to be shown it again.
         _ if row.note.as_deref() == Some(crate::api::sidebar::WOKE) => (row.note.clone()?, t.ask, FontWeight::MEDIUM),

@@ -41,11 +41,14 @@ impl Brand {
     }
 
     pub fn color(self) -> Rgba {
+        // The black marks turn white on a black page: the mark is the
+        // identity, not its ink.
+        let dark = crate::theme::is_dark();
         rgb(match self {
             Brand::Claude => 0xd97757,
-            Brand::OpenAi | Brand::Xai => 0x000000,
-            Brand::Zai => 0x2d2d2d,
-            Brand::Other => 0x77736b,
+            Brand::OpenAi | Brand::Xai => if dark { 0xf2f2f2 } else { 0x000000 },
+            Brand::Zai => if dark { 0xd9d9d9 } else { 0x2d2d2d },
+            Brand::Other => if dark { 0x8c8c8c } else { 0x77736b },
         })
     }
 

@@ -12,13 +12,6 @@ use crate::ui::brand::Brand;
 use crate::ui::shell::tint::Tint;
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, svg};
 
-// Colours the mockup uses that are not shared tokens.
-pub const DEL_BG: u32 = 0xf8ebe6;
-pub const DEL_T: u32 = 0x8e3420;
-pub const OK_BG: u32 = 0xebf3ea;
-pub const OK_T: u32 = 0x2c6a3c;
-pub const QUEUED_LINE: u32 = 0xd8d2c5;
-
 /// Width of the avatar column plus its gap: replies and the live line
 /// start here.
 pub const GUTTER: f32 = 28. + 14.;
@@ -58,6 +51,8 @@ pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme) ->
                 div()
                     .max_w(px(560.))
                     .bg(t.me_bg)
+                    .border_1()
+                    .border_color(t.me_line)
                     .rounded(px(16.))
                     .px(px(16.))
                     .py(px(11.))

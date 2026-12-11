@@ -13,7 +13,7 @@
 use super::Shell;
 use crate::ui::motion;
 use crate::ui::settings::{SettingsEvent, SettingsView};
-use gpui::{AnyElement, Context, Entity, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Entity, Window, div, prelude::*, px};
 use std::time::Instant;
 
 /// The panel's width when open (the panel's own look says the same).
@@ -161,7 +161,7 @@ impl Shell {
                 .w(px((WIDTH * p).round()))
                 .overflow_hidden()
                 .border_l_1()
-                .border_color(rgb(0xe3e1dc))
+                .border_color(crate::theme::calm().line)
                 .child(div().w(px(INNER)).h_full().child(view))
                 .into_any_element(),
         )

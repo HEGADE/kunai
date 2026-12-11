@@ -3,12 +3,12 @@
 // fields, a checklist, else the input as JSON), then what came back.
 
 use super::markdown::selectable_text;
-use super::parts::{DEL_BG, DEL_T, OK_BG, OK_T, ic};
+use super::parts::ic;
 use super::scrollbox::scroll_box;
 use super::select::SelHandle;
 use crate::model::{DiffKind, DiffLine, StepBody, StepOutput, Todo};
 use crate::theme::{self, Theme};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
 /// Output lines shown before the box scrolls instead of growing.
 pub const OUTPUT_LINES: usize = 18;
@@ -62,8 +62,8 @@ pub fn diff_rows(lines: &[DiffLine], max: usize, t: &Theme) -> gpui::Div {
         .line_height(px(21.))
         .children(lines.iter().take(max).map(|l| {
             let (bg, fg, mark) = match l.kind {
-                DiffKind::Removed => (Some(rgb(DEL_BG)), rgb(DEL_T), "\u{2212}"),
-                DiffKind::Added => (Some(rgb(OK_BG)), rgb(OK_T), "+"),
+                DiffKind::Removed => (Some(theme::calm().del_bg), theme::calm().del_ink, "\u{2212}"),
+                DiffKind::Added => (Some(theme::calm().add_bg), theme::calm().add_ink, "+"),
                 DiffKind::Context => (None, t.text, " "),
             };
             div()

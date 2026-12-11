@@ -125,6 +125,7 @@ impl SettingsView {
 
     pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![
+            render_appearance(),
             self.render_shortcut(Which::Quick, window, cx),
             self.render_server(window, cx),
             self.render_fleet(window, cx),
@@ -273,4 +274,17 @@ fn render_background(cx: &gpui::App) -> Option<AnyElement> {
         );
     }
     Some(rows::section("Background service", None, div().flex().flex_col().child(group).child(rows::note(note, None))).into_any_element())
+}
+
+/// Light, Dark, or whatever the computer is set to. The moon and sun in the
+/// top bar choose Light or Dark too; this is where Match system lives.
+fn render_appearance() -> AnyElement {
+    use crate::ui::appearance::{self, Choice};
+    let current = appearance::choice();
+    let options: Vec<(&str, &str)> = [Choice::Light, Choice::Dark, Choice::System].iter().map(|c| (c.as_str(), c.label())).collect();
+    let control = rows::segmented("appearance", &options, current.as_str(), |value, _, cx| {
+        appearance::set_choice(Choice::parse(&value), cx);
+    });
+    let row = rows::row(true).child(rows::label("Theme")).child(rows::col().child(control));
+    rows::section("Appearance", None, rows::group().child(row)).into_any_element()
 }

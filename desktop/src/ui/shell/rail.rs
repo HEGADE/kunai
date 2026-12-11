@@ -8,14 +8,14 @@
 // bar's content starts after them (`bar_pad`), and the hairline starts under
 // the title row, since through it the hairline would cut the green button.
 
-use super::sidebar::{QUOTA_TRACK, count_badge, quota_color, shortcut};
+use super::sidebar::{quota_track, count_badge, quota_color, shortcut};
 use super::tint::{self, Tint, square};
-use super::{SIDE_EDGE, Screen, Shell, lights_inset};
+use super::{Screen, Shell, lights_inset};
 use crate::app::{NewSession, Search};
 use crate::theme;
 use crate::ui::tip::tip;
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, SharedString, Stateful, Div, Window, div, point, prelude::*, px, rgb,
+    AnyElement, ClickEvent, Context, IntoElement, SharedString, Stateful, Div, Window, div, point, prelude::*, px,
 };
 
 /// The rail's column. 62 puts each square's centre at x=31, exactly where the
@@ -112,7 +112,7 @@ impl Shell {
         // The account floats at the foot, outside that balance.
         let account = div().absolute().bottom(px(12.)).left_0().w(px(COLUMN)).flex().justify_center().child(self.rail_account(cx));
         // The hairline before the page, from under the title row down.
-        let hairline = div().absolute().top(px(TOP_H)).bottom_0().right_0().w(px(1.)).bg(rgb(SIDE_EDGE));
+        let hairline = div().absolute().top(px(TOP_H)).bottom_0().right_0().w(px(1.)).bg(theme::calm().side_line);
 
         div()
             .id("rail")
@@ -159,7 +159,7 @@ impl Shell {
                     .w(px(22.))
                     .h(px(3.))
                     .rounded(px(2.))
-                    .bg(rgb(QUOTA_TRACK))
+                    .bg(quota_track())
                     .when(f > 0., |d| d.child(div().h_full().w(gpui::relative(f.max(0.04))).rounded(px(2.)).bg(quota_color(f))))
             }))
             .tooltip(move |_, cx| tip(title.clone(), note.clone(), cx))

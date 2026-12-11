@@ -19,7 +19,7 @@ use crate::ui::shell::input::{InputEvent, TextInput};
 use gpui::{
     AnimationExt as _, MouseButton, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, Render, Rgba, SharedString, Subscription, Window, actions, div,
-    prelude::*, px, rgb, rgba, svg,
+    prelude::*, px, rgba, svg,
 };
 use std::time::Instant;
 mod ask;

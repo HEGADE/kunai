@@ -212,7 +212,7 @@ impl ConversationView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::hsla(40. / 360., 0.15, 0.12, 0.28))
+                .bg(theme::calm().scrim)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sheet = None;
                     cx.notify();

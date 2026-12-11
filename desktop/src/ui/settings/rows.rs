@@ -201,7 +201,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool, on_click: impl 
         .top(px(2.))
         .size(px(14.))
         .rounded_full()
-        .bg(l.group)
+        .bg(if crate::theme::is_dark() { l.text } else { l.group })
         .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.2), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false }])
         .with_spring(ElementId::Name(format!("{id}-knob").into()), SpringAnimation::new(motion::spring::TOGGLE).to(if on { 14. } else { 2. }), |d, x| d.left(px(x)));
     let mut s = div()
@@ -416,7 +416,7 @@ pub fn input_box(input: impl IntoElement, focused: bool, mono_text: bool) -> Div
 }
 
 fn rgba_border() -> Rgba {
-    gpui::rgba(0x00000033)
+    crate::theme::pick_a(0x00000033, 0xffffff33)
 }
 
 /// The small blue button a flow ends on.
@@ -483,7 +483,7 @@ pub fn segmented(id: &str, options: &[(&str, &str)], current: &str, pick: impl F
                 .text_size(px(12.))
                 .text_color(if on { l.text } else { l.text2 })
                 .when(on, |d| {
-                    d.bg(l.group).font_weight(FontWeight::MEDIUM).shadow(vec![BoxShadow {
+                    d.bg(crate::theme::pick(0xffffff, 0x2a2a2a)).font_weight(FontWeight::MEDIUM).shadow(vec![BoxShadow {
                         color: hsla(0., 0., 0., 0.13),
                         offset: point(px(0.), px(1.)),
                         blur_radius: px(2.),

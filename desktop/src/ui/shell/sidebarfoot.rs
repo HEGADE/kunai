@@ -2,14 +2,13 @@
 // rows, then the account new work runs on. They are places you go now and
 // then, so they sit out of the way of the session list rather than above it.
 
-use super::sidebar::{HOVER, ico, nav_item};
+use super::sidebar::{hover, ico, nav_item};
 use super::tint::{self, Tint, square};
 use super::{Screen, Shell};
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, prelude::*, px};
 
 /// The hairline between the session list and the foot.
-const RULE: u32 = 0xe2ded6;
 
 impl Shell {
     /// The hairline and everything pinned under it.
@@ -19,7 +18,7 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
-            .child(div().h(px(1.)).mt(px(10.)).mb(px(8.)).bg(rgb(RULE)))
+            .child(div().h(px(1.)).mt(px(10.)).mb(px(8.)).bg(theme::calm().rule))
             .child(
                 div()
                     .flex()
@@ -76,7 +75,7 @@ impl Shell {
             .gap(px(10.))
             .text_size(px(14.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(hover()))
             .child(tint::mark_square(mark))
             .child(
                 div()

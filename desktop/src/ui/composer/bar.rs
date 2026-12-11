@@ -2,11 +2,11 @@
 // the account and the model (with its effort) on the right. Each opens its
 // menu (menu.rs). While the mic is held the row becomes the voice bar.
 
-use super::{Composer, Menu, YOLO, YOLO_INK, icon_button, mode_word};
+use super::{Composer, Menu, YOLO, icon_button, mode_word};
 use crate::assets::icon;
 use crate::theme;
 use crate::ui::brand;
-use gpui::{AnyElement, Context, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, rgb, svg};
+use gpui::{AnyElement, Context, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, svg};
 
 /// What the account pill says: the account, or while a move is under way the
 /// one it is going to, with an ellipsis, so a pick that takes a second or two
@@ -91,7 +91,7 @@ impl Composer {
     pub(super) fn mode_pill(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let t = theme::calm();
         let mode = self.choices.mode.as_str();
-        let ink = if mode == YOLO { rgb(YOLO_INK) } else { t.text2 };
+        let ink = if mode == YOLO { theme::calm().yolo } else { t.text2 };
         div()
             .id("settings")
             .relative()

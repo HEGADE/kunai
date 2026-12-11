@@ -74,6 +74,9 @@ pub struct Look {
 }
 
 pub fn look() -> Look {
+    if crate::theme::is_dark() {
+        return dark();
+    }
     Look {
         bg: rgb(0xf7f7f7),
         group: rgb(0xffffff),
@@ -97,5 +100,33 @@ pub fn look() -> Look {
         ok: rgb(0x3d8a52),
         warn: rgb(0xd9822b),
         off: rgb(0xcfcac0),
+    }
+}
+
+/// Settings on black: the groups are hairlines rather than white cards, as
+/// every other surface is in the dark theme.
+fn dark() -> Look {
+    Look {
+        bg: rgb(0x000000),
+        group: rgb(0x0a0a0a),
+        flow_bg: rgb(0x111111),
+        group_border: rgba(0xffffff1f),
+        hairline: rgb(0x1e1e1e),
+        text: rgb(0xf2f2f2),
+        text2: rgb(0xa9a9a9),
+        text3: rgb(0x7c7c7c),
+        placeholder: rgb(0x6a6a6a),
+        accent: rgb(0x4f9dff),
+        ring: rgba(0x4f9dff33),
+        danger: rgb(0xff6b62),
+        tab_bg: rgb(0x161616),
+        tag_bg: rgb(0x1a1a1a),
+        control_border: rgba(0xffffff26),
+        switch_off: rgb(0x333333),
+        button_off: rgb(0x262626),
+        hover: rgb(0x141414),
+        ok: rgb(0x4fdc86),
+        warn: rgb(0xffab4d),
+        off: rgb(0x4a4a4a),
     }
 }

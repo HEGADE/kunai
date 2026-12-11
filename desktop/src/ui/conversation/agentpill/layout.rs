@@ -40,9 +40,7 @@ pub(super) const NAME_SIZE: f32 = 13.;
 pub(super) const MONO_SIZE: f32 = 12.;
 pub(super) const NUM_SIZE: f32 = 11.;
 /// A running item's circle: clay on a clay tint. A finished one is grey.
-pub(super) const RUN_FILL: u32 = 0xf6e3d8;
 /// The spinner's resting ring, the clay tint one step deeper.
-pub(super) const SPIN_RING: u32 = 0xf1d9cf;
 
 /// What the pill says at rest. Agents and background commands are counted
 /// apart: the CLI reports both as tasks, and "3 agents working" for one agent

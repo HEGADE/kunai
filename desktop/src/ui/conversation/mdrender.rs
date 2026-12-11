@@ -131,7 +131,7 @@ pub fn render_sized(blocks: &[MdBlock], cx: &MdCx, size: f32, line: f32) -> AnyE
         .flex()
         .flex_col()
         .gap(px((size * 0.7).round()))
-        .font_family(theme::SERIF)
+        .font_family(theme::reply_font())
         .text_size(px(size))
         .line_height(px(line))
         .text_color(t.text)
@@ -148,7 +148,7 @@ fn render_block(b: &MdBlock, t: &Theme, cx: &MdCx, n: &mut usize, color: gpui::H
     match b {
         MdBlock::Para(inline) => {
             let k = next(n);
-            div().child(inline_element(cx, k, inline, theme::SERIF, FontWeight::NORMAL, t, color)).into_any_element()
+            div().child(inline_element(cx, k, inline, theme::reply_font(), FontWeight::NORMAL, t, color)).into_any_element()
         }
         MdBlock::Heading(level, inline) => {
             let (size, line, top) = match level {
@@ -162,7 +162,7 @@ fn render_block(b: &MdBlock, t: &Theme, cx: &MdCx, n: &mut usize, color: gpui::H
                 .pt(px(top))
                 .text_size(px(size))
                 .line_height(px(line))
-                .child(inline_element(cx, k, inline, theme::SERIF, FontWeight::MEDIUM, t, color))
+                .child(inline_element(cx, k, inline, theme::reply_font(), FontWeight::MEDIUM, t, color))
                 .into_any_element()
         }
         MdBlock::Code { lang, text, links } => {

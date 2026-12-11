@@ -20,7 +20,7 @@ use crate::theme;
 use crate::ui::motion;
 use gpui::{
     Anchor, AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement, MouseButton, Pixels,
-    Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, div, point, prelude::*, px, rgb,
+    Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, div, point, prelude::*, px,
 };
 
 pub enum Overlay {
@@ -200,7 +200,7 @@ pub(super) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .font_weight(FontWeight::MEDIUM)
         // The main action is clay, as Send and Allow are: one colour for "do it"
         // across the app, not black in dialogs and clay in the conversation.
-        .when(primary && enabled, |d| d.bg(t.accent).text_color(rgb(0xffffff)))
+        .when(primary && enabled, |d| d.bg(t.accent).text_color(t.on_accent))
         .when(primary && !enabled, |d| d.bg(t.sunk).text_color(t.text3))
         .when(!primary, |d| d.border_1().border_color(t.line_strong).bg(t.box_bg).text_color(if enabled { t.text } else { t.text3 }))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)).active(|s| s.opacity(crate::ui::motion::press::DIM)))

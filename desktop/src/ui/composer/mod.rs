@@ -148,7 +148,6 @@ const YOLO: &str = "bypassPermissions";
 /// What Yolo is written in: the border, the caret and the words being typed,
 /// so nobody composes a message without seeing it. A deeper step of the warning
 /// hue than the dot colour, because here it carries prose: 5.7:1 on the box.
-const YOLO_INK: u32 = 0x99500a;
 
 /// The pill's word for a mode: the web's `modePill`, a word rather than a
 /// label, since "Accept edits" does not fit beside the model.
@@ -211,8 +210,6 @@ actions!(
 const CONTEXT: &str = "KunaiComposer";
 const FIELD_SIZE: f32 = 16.5;
 const FIELD_LINE: f32 = 16.5 * 1.6;
-const PLACEHOLDER: u32 = 0x8f8b82;
-const BOX_LINE: u32 = 0xdcd8ce;
 
 /// Binds the composer's keys. Called on first render, so the window needs
 /// nothing; safe to call again.
@@ -515,7 +512,7 @@ impl Composer {
 
     fn field_element(&self, placeholder: &'static str, size: f32, line: f32, cx: &mut Context<Self>) -> FieldElement {
         let t = theme::calm();
-        let ink: gpui::Hsla = if self.bare.is_none() && self.choices.mode == YOLO { rgb(YOLO_INK).into() } else { t.text.into() };
+        let ink: gpui::Hsla = if self.bare.is_none() && self.choices.mode == YOLO { theme::calm().yolo.into() } else { t.text.into() };
         let mut text_font = font(theme::SANS);
         text_font.weight = FontWeight::NORMAL;
         FieldElement {
@@ -525,7 +522,7 @@ impl Composer {
             line_height: px(line),
             color: ink,
             placeholder: SharedString::new_static(placeholder),
-            placeholder_color: rgb(PLACEHOLDER).into(),
+            placeholder_color: theme::calm().placeholder.into(),
             cursor_color: if self.voice.listening() { rgb(voice::CLAY).into() } else { ink },
             selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
             interim_color: rgb(voice::INTERIM).into(),
@@ -571,14 +568,14 @@ impl Render for Composer {
 
         let mut shadow = vec![
             BoxShadow {
-                color: hsla(40. / 360., 0.33, 0.18, 0.04),
+                color: hsla(40. / 360., 0.33, 0.18, 0.04 * t.shadow),
                 offset: point(px(0.), px(1.)),
                 blur_radius: px(2.),
                 spread_radius: px(0.),
                 inset: false,
             },
             BoxShadow {
-                color: hsla(40. / 360., 0.33, 0.18, 0.07),
+                color: hsla(40. / 360., 0.33, 0.18, 0.07 * t.shadow),
                 offset: point(px(0.), px(4.)),
                 blur_radius: px(14.),
                 spread_radius: px(0.),
@@ -614,7 +611,7 @@ impl Render for Composer {
                     .max_w(px(760.))
                     .bg(t.box_bg)
                     .border_1()
-                    .border_color(if let Some((line, _)) = ring { line } else if yolo { rgb(YOLO_INK) } else { rgb(BOX_LINE) })
+                    .border_color(if let Some((line, _)) = ring { line } else if yolo { theme::calm().yolo } else { theme::calm().comp_line })
                     .rounded(px(22.))
                     .shadow(shadow)
                     // Files dropped on the box are attached.

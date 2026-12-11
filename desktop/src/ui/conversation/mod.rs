@@ -40,7 +40,7 @@ use crate::ui::motion;
 use gpui::{
     AnimationExt as _, AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyBinding, ListAlignment, ListHorizontalSizingBehavior, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Render, SharedString, Window, actions, div, list, prelude::*, px, rgb, uniform_list,
+    MouseMoveEvent, Pixels, Render, SharedString, Window, actions, div, list, prelude::*, px, uniform_list,
 };
 use markdown::{MdBlock, MdCx};
 use media::Pics;

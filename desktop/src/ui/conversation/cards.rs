@@ -3,13 +3,9 @@
 
 use super::*;
 
-/// The ask's warm amber wash and edge, quieter than the status colour itself.
-pub(super) const ASK_BG: u32 = 0xfdf3e6;
-
-pub(super) const ASK_LINE: u32 = 0xf1d6b0;
-
+/// The ask: a warm amber wash and edge, quieter than the status colour itself.
 pub(super) fn ask_card() -> gpui::Div {
-    div().flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(16.)).bg(rgb(ASK_BG)).border_1().border_color(rgb(ASK_LINE))
+    div().flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(16.)).bg(theme::calm().ask_bg).border_1().border_color(theme::calm().ask_line)
 }
 
 pub(super) fn ask_head(label: &'static str, tool: Option<String>, more: usize, t: &Theme) -> gpui::Div {
@@ -42,7 +38,7 @@ pub(super) fn ask_button(id: impl Into<ElementId>, label: impl Into<SharedString
         .cursor_pointer()
         .text_size(px(13.5))
         .font_weight(FontWeight::MEDIUM)
-        .when(primary, |d| d.bg(t.accent).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.9)))
+        .when(primary, |d| d.bg(t.accent).text_color(t.on_accent).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.bg(t.box_bg).border_1().border_color(t.line_strong).text_color(t.text).hover(|s| s.bg(theme::calm().sunk)))
         .child(label.into())
         .active(|s| s.opacity(motion::press::DIM))
@@ -116,7 +112,7 @@ impl ConversationView {
                     .max_w(px(560.))
                     .border(px(1.5))
                     .border_dashed()
-                    .border_color(rgb(parts::QUEUED_LINE))
+                    .border_color(theme::calm().queued_line)
                     .rounded(px(16.))
                     .px(px(16.))
                     .py(px(10.))
@@ -201,7 +197,7 @@ impl ConversationView {
                         .rounded(px(10.))
                         .bg(t.box_bg)
                         .border_1()
-                        .border_color(rgb(ASK_LINE))
+                        .border_color(theme::calm().ask_line)
                         .font_family(theme::MONO)
                         .text_size(px(12.5))
                         .line_height(px(19.))
