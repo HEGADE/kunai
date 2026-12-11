@@ -23,6 +23,7 @@ fn subtitle(tab: Tab) -> &'static str {
         Tab::Channels => "Ways to reach this machine that are not the app.",
         Tab::Automation => "Prompts that run on their own, and work left running.",
         Tab::GitHub => "The GitHub App reviews post as, and what they run on.",
+        Tab::Xray => "Whether X-ray sends call metadata to your own PostHog, and exactly what.",
         Tab::App => "How kunai looks and listens on this computer.",
         Tab::Appearance => "Light, dark, or whatever this computer is set to.",
         Tab::Voice => "Talking to kunai, and pointing at things on screen.",
@@ -97,6 +98,7 @@ impl SettingsView {
             Tab::Channels => self.render_channels(window, cx),
             Tab::Automation => self.render_automation(window, cx),
             Tab::GitHub => self.render_reviews(window, cx),
+            Tab::Xray => self.render_xray_export(window, cx),
             _ => Vec::new(),
         }
     }

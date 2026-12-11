@@ -14,6 +14,7 @@
 //   usage    the Usage screen: cost report, fleet, quota
 //   reviews  the Reviews screen: pull requests and review drafts
 //   worktrees  a checkout of its own for a session: make, land, remove
+//   xray     the X-ray screen: where an agent's tokens went, one session taken apart
 
 pub mod chat;
 pub mod poller;
@@ -28,5 +29,6 @@ pub mod socket;
 pub mod usage;
 pub mod worktrees;
 pub mod wire;
+pub mod xray;
 
 pub use rest::Client;

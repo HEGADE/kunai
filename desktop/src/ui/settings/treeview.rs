@@ -30,7 +30,7 @@ pub(super) fn tint(tab: Tab, l: &Look) -> (Rgba, Rgba) {
         Tab::Accounts | Tab::Quick => l.tint_blue,
         Tab::Network | Tab::Updates => l.tint_green,
         Tab::Channels | Tab::Voice => l.tint_purple,
-        Tab::Automation => l.tint_peach,
+        Tab::Automation | Tab::Xray => l.tint_peach,
         Tab::GitHub | Tab::App | Tab::Appearance => l.tint_grey,
     }
 }
@@ -43,6 +43,7 @@ pub(super) fn icon(tab: Tab) -> &'static str {
         Tab::Channels => "line-chat-b",
         Tab::Automation => "line-clock-b",
         Tab::GitHub => "line-branch-b",
+        Tab::Xray => "line-pulse-b",
         Tab::App => "line-monitor-b",
         Tab::Appearance => "line-theme-b",
         Tab::Voice => "line-mic-b",

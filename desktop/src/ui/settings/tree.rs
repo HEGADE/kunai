@@ -75,7 +75,7 @@ impl Folds {
 /// The app's pages, in the tree's order.
 pub const APP_PAGES: [Tab; 4] = [Tab::Appearance, Tab::Voice, Tab::Quick, Tab::Updates];
 /// Every machine's pages, in the tree's order.
-pub const MACHINE_PAGES: [Tab; 5] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub];
+pub const MACHINE_PAGES: [Tab; 6] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::Xray];
 
 fn kids(depth: usize, n: usize) -> impl Iterator<Item = (usize, Vec<bool>)> {
     (0..n).map(move |i| (depth + 1, vec![i + 1 < n]))
@@ -137,8 +137,8 @@ mod tests {
     fn only_the_current_machine_is_open() {
         let rows = rows(&fleet(), "macbook", &Folds::default());
         assert_eq!(open_machines(&rows), ["macbook"]);
-        // This app and its four pages, three machine headings, one machine's five pages.
-        assert_eq!(rows.len(), 1 + 4 + 3 + 5);
+        // This app and its four pages, three machine headings, one machine's six pages.
+        assert_eq!(rows.len(), 1 + 4 + 3 + 6);
         // The folded ones are a single row each.
         let after_linux: Vec<_> = rows.iter().skip_while(|r| !matches!(&r.node, Node::Machine { id, .. } if id == "linux")).collect();
         assert!(matches!(after_linux[1].node, Node::Machine { ref id, .. } if id == "ubuntu"));
@@ -181,8 +181,8 @@ mod tests {
     fn guides_run_on_past_every_page_but_the_last() {
         let rows = rows(&fleet(), "macbook", &Folds::default());
         let mac: Vec<&Row> = rows.iter().filter(|r| matches!(&r.node, Node::Page { machine: Some(m), .. } if m == "macbook")).collect();
-        assert_eq!(mac.len(), 5);
-        assert!(mac[..4].iter().all(|r| r.rails == [true] && r.depth == 1));
-        assert_eq!(mac[4].rails, [false]);
+        assert_eq!(mac.len(), 6);
+        assert!(mac[..5].iter().all(|r| r.rails == [true] && r.depth == 1));
+        assert_eq!(mac[5].rails, [false]);
     }
 }

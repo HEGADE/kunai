@@ -24,6 +24,7 @@
 //   schedules.rs  scheduled prompts; schedules/form.rs the form
 //   unattended.rs keep awake, lid, the thermal guard
 //   reviews.rs    the GitHub App reviews post as, and what they run on
+//   xrayexport.rs whether X-ray events leave the machine, and what one holds
 //   voicetab.rs   Voice: talking, pointing, the speech key, permissions;
 //                 voice.rs the talk and key groups, permissions.rs the Mac's
 //   app.rs        This app: appearance, the quick panel, the machines, About
@@ -58,6 +59,7 @@ mod voice;
 mod voicetab;
 mod welcome;
 pub mod widgets;
+mod xrayexport;
 
 use crate::api::Client;
 use crate::api::settings::{Api, MachineInfo, MachineStats, Req, ThermalConfig, req};
@@ -76,6 +78,8 @@ pub enum Tab {
     /// "This app" itself: every one of the app's sections on one page.
     App,
     Appearance,
+    /// Whether X-ray events leave the machine.
+    Xray,
     /// Talking, pointing, and what they need from the system.
     Voice,
     /// The quick panel's shortcut.
@@ -85,12 +89,13 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 10] = [
+    pub const ALL: [Tab; 11] = [
         Tab::Accounts,
         Tab::Network,
         Tab::Channels,
         Tab::Automation,
         Tab::GitHub,
+        Tab::Xray,
         Tab::App,
         Tab::Appearance,
         Tab::Voice,
@@ -107,6 +112,7 @@ impl Tab {
             Tab::GitHub => "GitHub",
             Tab::App => "This app",
             Tab::Appearance => "Appearance",
+            Tab::Xray => "X-ray",
             Tab::Voice => "Voice",
             Tab::Quick => "Quick panel",
             Tab::Updates => "Updates",
@@ -160,6 +166,8 @@ pub(crate) struct Inputs {
     sched_offset: Entity<TextInput>,
     sched_at: Entity<TextInput>,
     server_url: Entity<TextInput>,
+    xray_key: Entity<TextInput>,
+    xray_host: Entity<TextInput>,
 }
 
 pub struct SettingsView {
@@ -201,6 +209,7 @@ pub struct SettingsView {
     net: network::State,
     unatt: unattended::State,
     gh: reviews::State,
+    xray: xrayexport::State,
     app: app::State,
     voice: voice::State,
     perms: permissions::State,
@@ -231,6 +240,8 @@ impl SettingsView {
             sched_offset: field(cx, "1", TextInput::digits),
             sched_at: field(cx, "2026-12-06 09:30", TextInput::mono),
             server_url: field(cx, "https://host.tailnet.ts.net:8443", TextInput::mono),
+            xray_key: field(cx, "phc_...", TextInput::secret),
+            xray_host: field(cx, "https://us.i.posthog.com", TextInput::mono),
         };
         Self::on_enter(&inputs.machine_url, cx, |this, cx| this.add_machine(cx));
         Self::on_enter(&inputs.account_name, cx, |this, cx| this.begin_account_link(cx));
@@ -262,6 +273,8 @@ impl SettingsView {
             &inputs.sched_offset,
             &inputs.sched_at,
             &inputs.server_url,
+            &inputs.xray_key,
+            &inputs.xray_host,
         ] {
             // A field answers Escape itself, so the shell never sees it: the
             // field passes it on here, where it cancels the open flow first
@@ -319,6 +332,7 @@ impl SettingsView {
             net: Default::default(),
             unatt: Default::default(),
             gh: Default::default(),
+            xray: Default::default(),
             app: Default::default(),
             voice: Default::default(),
             perms: Default::default(),
@@ -504,6 +518,7 @@ impl SettingsView {
         if self.fixture {
             self.seed_fixture_state();
         }
+        self.xray = Default::default();
     }
 
     /// Reads what the open tab shows.
@@ -519,6 +534,7 @@ impl SettingsView {
             Tab::GitHub => self.load_reviews(cx),
             Tab::Voice | Tab::App => self.read_permissions(cx),
             Tab::Appearance | Tab::Quick | Tab::Updates => {}
+            Tab::Xray => self.load_xray_export(cx),
         }
     }
 
@@ -531,6 +547,9 @@ impl SettingsView {
         self.poll_provider_login(cx);
         if self.tab == Tab::Network {
             self.poll_network(cx);
+        }
+        if self.tab == Tab::Xray {
+            self.poll_xray_export(cx);
         }
         // A permission granted in System Settings turns its row On by itself.
         if matches!(self.tab, Tab::Voice | Tab::App) {

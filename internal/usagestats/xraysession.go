@@ -17,17 +17,28 @@ import (
 // SessionX is one session's drill-down.
 type SessionX struct {
 	SessionXR
-	Turns    int          `json:"turns"`
-	Spend    float64      `json:"spend_all_time"`
-	Timeline []Point      `json:"timeline"`
-	Bucket   int          `json:"bucket"` // calls per timeline point
-	Carried  []Item       `json:"carried_items"`
-	Tools    []ToolRoll   `json:"tools"`
-	Files    []FileRoll   `json:"files"`
-	Agents   []AgentRoll  `json:"agents"`
-	Compacts []Compaction `json:"compactions"`
-	Findings []Finding    `json:"findings"`
-	TookMS   int64        `json:"took_ms"`
+	Turns    int           `json:"turns"`
+	Spend    float64       `json:"spend_all_time"`
+	Timeline []Point       `json:"timeline"`
+	Bucket   int           `json:"bucket"` // calls per timeline point
+	Carried  []CarriedItem `json:"carried_items"`
+	Tools    []ToolRoll    `json:"tools"`
+	Files    []FileRoll    `json:"files"`
+	Agents   []AgentRoll   `json:"agents"`
+	Compacts []Compaction  `json:"compactions"`
+	Findings []Finding     `json:"findings"`
+	TookMS   int64         `json:"took_ms"`
+}
+
+// CarriedItem is a tool result and what re-reading it cost, in the wire's
+// spelling (the index spells the same record tersely).
+type CarriedItem struct {
+	Call    int     `json:"call"` // the call that asked for it, 0-based
+	Tool    string  `json:"tool"`
+	Target  string  `json:"target,omitempty"`
+	Tokens  int64   `json:"tokens"`
+	Later   int     `json:"later_calls"`
+	Carried float64 `json:"carried"`
 }
 
 // Point is a run of consecutive calls on the timeline.
@@ -174,7 +185,10 @@ func (c *Collector) Session(id string) (*SessionX, error) {
 	if len(items) > 25 {
 		items = items[:25]
 	}
-	out.Carried = items
+	out.Carried = make([]CarriedItem, 0, len(items))
+	for _, it := range items {
+		out.Carried = append(out.Carried, CarriedItem{Call: it.Call, Tool: it.Tool, Target: it.Target, Tokens: it.Tok, Later: it.Later, Carried: it.Carried})
+	}
 
 	for name, ta := range x.Tools {
 		out.Tools = append(out.Tools, ToolRoll{Name: name, Calls: ta.N, Errors: ta.Err, Tokens: ta.Tok, Carried: ta.Carried})
@@ -198,7 +212,7 @@ func (c *Collector) Session(id string) (*SessionX, error) {
 
 	// Subagents come from the index; their summaries are enough here.
 	// The drill-down is the session's whole life, so its findings are too.
-	s := &session{x: x, wCalls: int64(x.Calls), wCarried: x.Carried, wMiss: x.Miss, wExcess: x.Excess}
+	s := &session{x: x, wCalls: int64(x.Calls), wCarried: x.Carried, wMiss: x.Miss, wExcess: x.Excess, span: "in all"}
 	for _, fs := range agents {
 		a := fs.X
 		cost := 0.0

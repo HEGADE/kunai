@@ -25,6 +25,7 @@
 pub mod palette;
 pub mod quota;
 pub mod report;
+pub mod xray;
 
 use crate::api::Client;
 use crate::api::usage::{Machine, UsageReport};
@@ -33,9 +34,10 @@ use crate::assets::icon;
 use crate::theme::{self, Theme};
 use crate::ui::conversation::spinner::Spinner;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, Render, Rgba, SharedString, Task, Window, deferred,
-    div, prelude::*, px, svg,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, Hsla, IntoElement, Render, Rgba, SharedString, Task, Window,
+    deferred, div, prelude::*, px, svg,
 };
+use xray::XrayView;
 use palette::agent_color;
 use report::{Metric, PERIODS, compact, day_label, money, percent, signed_pct, tick, total_tokens};
 use std::collections::HashMap;
@@ -73,6 +75,13 @@ enum Split {
     Day,
 }
 
+/// Which page the screen shows: what the work cost, or where it went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Report,
+    Xray,
+}
+
 /// Which machines are asked: the whole fleet, or one.
 #[derive(Clone, PartialEq, Eq)]
 enum Scope {
@@ -107,6 +116,8 @@ pub struct UsageView {
     /// Bumped by every load, so an answer to an older question is dropped.
     generation: u64,
     quota_generation: u64,
+    tab: Tab,
+    xray: Entity<XrayView>,
     _load: Option<Task<()>>,
     _quota: Option<Task<()>>,
     _poll: Option<Task<()>>,
@@ -116,7 +127,7 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
+pub(crate) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
     svg().path(icon(name)).size(px(size)).flex_none().text_color(color)
 }
 
@@ -128,8 +139,13 @@ fn clock_of(ms: i64) -> String {
 }
 
 impl UsageView {
-    pub fn new(client: Client, _cx: &mut Context<Self>) -> Self {
+    pub fn new(client: Client, cx: &mut Context<Self>) -> Self {
+        let xray = cx.new(XrayView::new);
+        // The header shows the X-ray's own loading state and reading time.
+        cx.observe(&xray, |_, _, cx| cx.notify()).detach();
         Self {
+            tab: Tab::Report,
+            xray,
             client,
             machines: Vec::new(),
             picked: None,
@@ -209,8 +225,28 @@ impl UsageView {
     /// Reads the reports and the quota. `force` skips the cache (the Refresh
     /// button).
     fn load(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.tab == Tab::Xray {
+            self.load_xray(force, cx);
+            return;
+        }
         self.load_reports(force, false, cx);
         self.load_quota(cx);
+    }
+
+    /// Hands the X-ray tab the same machines and period the report reads.
+    fn load_xray(&mut self, force: bool, cx: &mut Context<Self>) {
+        let targets = self.targets().into_iter().map(|(id, label, client)| xray::Target { id, label, client }).collect();
+        let period = self.period;
+        self.xray.update(cx, |x, cx| x.show(targets, period, force, cx));
+    }
+
+    fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.menu = false;
+            self.load(false, cx);
+            cx.notify();
+        }
     }
 
     /// Reads the reports. A scan poll (`poll`) re-reads quietly: the screen
@@ -450,7 +486,10 @@ impl Render for UsageView {
             .text_color(t.text)
             .font_family(theme::SANS)
             .child(self.header(&answered, &t, cx))
-            .child(div().id("usage-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body))
+            .child(match self.tab {
+                Tab::Report => div().id("usage-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body).into_any_element(),
+                Tab::Xray => div().flex_1().min_w_0().min_h_0().child(self.xray.clone()).into_any_element(),
+            })
     }
 }
 
@@ -468,6 +507,13 @@ impl UsageView {
 
     fn header(&self, answered: &[&Source], t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut filters = div().flex().items_center().gap(px(8.)).flex_none();
+        // The page: the cost report, or X-ray's account of where it went.
+        filters = filters.child(seg_toggle(
+            "usage-tab",
+            &[("Report", self.tab == Tab::Report), ("X-ray", self.tab == Tab::Xray)],
+            cx.listener(|this, i: &usize, _, cx| this.set_tab(if *i == 0 { Tab::Report } else { Tab::Xray }, cx)),
+            t,
+        ));
         if self.machines.len() > 1 {
             let label = match self.scope() {
                 Scope::All => "All machines".to_string(),
@@ -519,6 +565,10 @@ impl UsageView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.period = d;
                         this.hover = None;
+                        // The report slices what it holds; X-ray asks again.
+                        if this.tab == Tab::Xray {
+                            this.load_xray(false, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -526,10 +576,17 @@ impl UsageView {
         filters = filters.child(seg);
         // Re-reading is an act, not a timer, and the label is an absolute
         // time: a relative one would have to tick to stay true.
-        let label = if self.loading {
+        let (loading, read_at) = match self.tab {
+            Tab::Report => (self.loading, self.read_at),
+            Tab::Xray => {
+                let x = self.xray.read(cx);
+                (x.loading(), x.read_at())
+            }
+        };
+        let label = if loading {
             "Reading\u{2026}".to_string()
-        } else if self.read_at > 0 {
-            format!("Read at {}", clock_of(self.read_at))
+        } else if read_at > 0 {
+            format!("Read at {}", clock_of(read_at))
         } else {
             "Read again".to_string()
         };
@@ -550,7 +607,11 @@ impl UsageView {
                 .child(ico("arrows-clockwise", 14., t.text3))
                 .child(label)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if !this.loading {
+                    let busy = match this.tab {
+                        Tab::Report => this.loading,
+                        Tab::Xray => this.xray.read(cx).loading(),
+                    };
+                    if !busy {
                         this.load(true, cx);
                     }
                 })),
@@ -1103,11 +1164,11 @@ impl UsageView {
     }
 }
 
-fn card(t: &Theme) -> gpui::Div {
+pub(crate) fn card(t: &Theme) -> gpui::Div {
     div().flex().flex_col().mb(px(14.)).px(px(18.)).pt(px(15.)).pb(px(16.)).rounded(px(14.)).border_1().border_color(t.line).bg(t.box_bg)
 }
 
-fn card_head(title: &str, hint: Option<&str>, t: &Theme) -> impl IntoElement {
+pub(crate) fn card_head(title: &str, hint: Option<&str>, t: &Theme) -> impl IntoElement {
     div()
         .flex()
         .items_baseline()
@@ -1117,7 +1178,7 @@ fn card_head(title: &str, hint: Option<&str>, t: &Theme) -> impl IntoElement {
         .children(hint.map(|h| div().text_size(px(11.5)).text_color(t.text3).child(h.to_string())))
 }
 
-fn tile(label: &str, value: String, detail: String, t: &Theme) -> impl IntoElement {
+pub(crate) fn tile(label: &str, value: String, detail: String, t: &Theme) -> impl IntoElement {
     div()
         .flex_1().min_w_0()
         .flex()

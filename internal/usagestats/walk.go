@@ -222,11 +222,11 @@ type ToolCall struct {
 
 // Compaction is a boundary as the walker saw it.
 type Compaction struct {
-	At      int64
-	Trigger string
-	Pre     int64
-	Post    int64
-	Call    int // calls before it
+	At      int64  `json:"at"`
+	Trigger string `json:"trigger,omitempty"` // manual | auto
+	Pre     int64  `json:"pre_tokens,omitempty"`
+	Post    int64  `json:"post_tokens,omitempty"`
+	Call    int    `json:"call"` // calls before it
 }
 
 // walker turns lines into state. The callbacks are nil on the scan path.

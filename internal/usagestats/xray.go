@@ -150,6 +150,7 @@ type session struct {
 	wCarried float64
 	wMiss    float64
 	wExcess  float64
+	span     string // what the w* figures cover: "in the period" or "in all"
 }
 
 // XRay builds the summary for a window from the current index. It does not
@@ -231,7 +232,7 @@ func buildXRay(files map[string]*fileState, tbl *Table, q XRayQuery, now time.Ti
 			continue
 		}
 		s := get(x.Sess)
-		s.path, s.x = path, x
+		s.path, s.x, s.span = path, x, "in the period"
 		s.cost += cost
 		s.calls += calls
 		s.wCalls += calls
@@ -341,7 +342,7 @@ func buildXRay(files map[string]*fileState, tbl *Table, q XRayQuery, now time.Ti
 			Kind:     "overhead",
 			Title:    fmt.Sprintf("Every call in %s starts with ~%s tokens", proj, kTok(avg)),
 			Dollars:  o.dollars,
-			Evidence: fmt.Sprintf("%d sessions, %d calls; the first call of each already carried %s on average (largest %s)", o.sessions, o.calls, kTok(avg), kTok(o.maxTok)),
+			Evidence: fmt.Sprintf("%s, %d calls; the first call of each already carried %s on average (largest %s)", plural(o.sessions, "session"), o.calls, kTok(avg), kTok(o.maxTok)),
 			Fix:      fmt.Sprintf("That is the system prompt, tool definitions, CLAUDE.md and memory, re-read on every call. Trimming CLAUDE.md and unused MCP servers or skills saves about $%.2f here per 10k tokens removed.", per10k),
 			Session:  o.maxID,
 			Project:  proj,
@@ -437,7 +438,7 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 			fix = "It compacts only when the window is nearly full, so most calls re-read a huge context. Compacting earlier at a natural break, or a fresh session per task, keeps each call's re-read small. What a call re-reads past the first 150k is what this figure counts."
 		}
 		f("long_context", title, s.wExcess,
-			fmt.Sprintf("%s: %d calls in the period, compacted %d times over its life", label, s.wCalls, x.Comp),
+			fmt.Sprintf("%s: %s %s, compacted %s over its life", label, plural(int(s.wCalls), "call"), s.span, plural(x.Comp, "time")),
 			fix, -1, "")
 	}
 
@@ -532,4 +533,11 @@ func dur(sec int64) string {
 		return fmt.Sprintf("%d minutes", sec/60)
 	}
 	return fmt.Sprintf("%d seconds", sec)
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }
