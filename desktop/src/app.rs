@@ -263,6 +263,9 @@ pub fn run() {
         if !opts_fixture || std::env::var_os("KUNAI_DESKTOP_UPDATE_PREVIEW").is_some() {
             crate::update::start(cx);
         }
+        // The menu bar, last: it reads each item's shortcut from the keymap,
+        // so every key above has to be bound first.
+        crate::menus::install(cx);
         if let Some(script) = DRIVE.get() {
             crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);
         }
@@ -329,9 +332,18 @@ thread_local! {
 }
 
 /// Brings kunai to the front with its main window showing.
-fn show_main_window(cx: &mut App) {
+pub fn show_main_window(cx: &mut App) {
     cx.activate(true);
     if let Some(w) = MAIN_WINDOW.with(|m| m.get()) {
         let _ = w.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// Runs `f` on the main window's shell (the menu bar's way in). Not from
+/// inside that window's own update: see `show_welcome`.
+pub fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>)) {
+    let Some(w) = MAIN_WINDOW.with(|m| m.get()).and_then(|w| w.downcast::<Main>()) else { return };
+    if let Err(e) = w.update(cx, |root, window, cx| root.shell.update(cx, |shell, cx| f(shell, window, cx))) {
+        eprintln!("kunai: the menu could not reach the main window: {e:#}");
     }
 }

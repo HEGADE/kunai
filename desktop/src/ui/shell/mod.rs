@@ -247,6 +247,28 @@ pub fn now_ms() -> i64 {
 }
 
 impl Shell {
+    /// Cmd+\ and View > Toggle Sidebar.
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.collapsed = !self.collapsed;
+        self.sidebar_set_by_hand();
+        cx.notify();
+    }
+
+    /// Cmd+N and File > New Session: home, with the box ready to type in.
+    pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_home(cx);
+        self.home_composer.update(cx, |c, cx| c.focus(window, cx));
+    }
+
+    /// Cmd+K and Edit > Search Sessions: the palette, or away again.
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some(Overlay::Palette(_))) {
+            self.close_overlay(window, cx);
+        } else {
+            self.open_palette(false, window, cx);
+        }
+    }
+
     pub fn new(opts: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let conversation = cx.new(|_| ConversationView::new(Conversation::default()));
         let composer = cx.new(|_| Composer::new());
@@ -1794,23 +1816,10 @@ impl Render for Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| this.menu_key(ev, window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.collapsed = !this.collapsed;
-                this.sidebar_set_by_hand();
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &crate::app::ToggleQuick, _, cx| this.toggle_quick(cx)))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                this.go_home(cx);
-                this.home_composer.update(cx, |c, cx| c.focus(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &Search, window, cx| {
-                if matches!(this.overlay, Some(Overlay::Palette(_))) {
-                    this.close_overlay(window, cx);
-                } else {
-                    this.open_palette(false, window, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
             // The mic with no voice key: Settings, at the row that takes one.
             .on_action(cx.listener(|this, _: &crate::ui::composer::OpenVoiceSettings, window, cx| {

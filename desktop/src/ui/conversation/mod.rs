@@ -615,6 +615,7 @@ impl Render for ConversationView {
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::copy_selection))
+            .on_action(cx.listener(|this, _: &crate::menus::Copy, w, cx| this.copy_selection(&CopySelection, w, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

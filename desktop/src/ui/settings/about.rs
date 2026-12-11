@@ -9,6 +9,11 @@ use crate::update::{self, Phase};
 use gpui::{AnyElement, Context, div, prelude::*};
 
 impl SettingsView {
+    /// The menu bar's About kunai: the tab that holds this section.
+    pub fn open_about(&mut self, cx: &mut Context<Self>) {
+        self.go(super::Tab::App, cx);
+    }
+
     pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut group = rows::group();
         let mut notes: Vec<AnyElement> = Vec::new();

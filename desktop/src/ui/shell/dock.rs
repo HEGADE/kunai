@@ -109,8 +109,15 @@ impl Shell {
         self.move_dock(false, cx);
     }
 
+    /// kunai > About kunai: Settings, at the App tab, where the version and
+    /// its updates already live.
+    pub fn show_about(&mut self, cx: &mut Context<Self>) {
+        let v = self.open_settings(cx);
+        v.update(cx, |v, cx| v.open_about(cx));
+    }
+
     /// The sidebar's Settings item and Cmd+, : the same button both ways.
-    pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         if self.dock.open {
             self.close_settings(cx);
         } else {

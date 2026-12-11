@@ -504,6 +504,13 @@ impl Composer {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            // The menu bar's Edit items, which are the app's and not the box's.
+            .on_action(cx.listener(|this, _: &crate::menus::Undo, w, cx| this.undo(&Undo, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Redo, w, cx| this.redo(&Redo, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Cut, w, cx| this.cut(&Cut, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Copy, w, cx| this.copy(&Copy, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Paste, w, cx| this.paste(&Paste, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::SelectAll, w, cx| this.select_all(&SelectAll, w, cx)))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::submit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

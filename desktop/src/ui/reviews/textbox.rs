@@ -482,6 +482,11 @@ impl Render for TextBox {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            // The menu bar's Edit items.
+            .on_action(cx.listener(|this, _: &crate::menus::Cut, w, cx| this.cut(&Cut, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Copy, w, cx| this.copy(&Copy, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Paste, w, cx| this.paste(&Paste, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::SelectAll, w, cx| this.select_all(&SelectAll, w, cx)))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::cancel))

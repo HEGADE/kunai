@@ -2660,6 +2660,13 @@ workspace and is not part of the Go build or the release workflow yet.
   (`window_name`, `pct_label`, `trouble_of`), so a window is called by its
   length there too and a dead login reads as its state, not "Quota
   unavailable". The PWA's Home still calls the long slot "weekly".
+- **The menu bar** (`src/menus.rs`): kunai, File, Edit, View, Window, Help,
+  set last in startup because a Mac menu reads each item's shortcut from the
+  keymap. Every item sends an action the app already answers. The Edit items
+  are menu actions every text box also answers, bound with no context, so a
+  box's own binding for the same key still wins and an item greys out where
+  nothing can take it. Shell items have a global fallback so they work with
+  the quick panel in front. `set_menus` draws nothing on Linux or Windows.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not
