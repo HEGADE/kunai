@@ -703,6 +703,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cli := s.prepareCodexProfile(ctx, s.resolveCLI(req.CLI))
+	// A CLI that is not there is refused here, while the person is still
+	// looking at the box they typed into. Spawned anyway, it fails in the
+	// background before any client has attached, the session ends, and the
+	// app opens onto an empty conversation marked Ended with nothing saying
+	// why: exactly what a first run on a machine without Claude Code saw.
+	if why := missingCLI(cli.Bin); why != "" {
+		writeErr(w, http.StatusConflict, why)
+		return
+	}
 	opts := session.CreateOptions{
 		Cwd: req.Cwd, Title: req.Title, Model: req.Model, Effort: req.Effort, Resume: req.Resume,
 		CLIName: cli.Name, Bin: cli.Bin, Env: cli.effectiveEnv(),
