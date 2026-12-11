@@ -16,7 +16,8 @@
 //   wait:MS        pause
 //   drag:X1,Y1,X2,Y2  press, move with the button held, release
 //   down:X,Y / up:X,Y the left button pressed and left down, then released
-//   wheel:X,Y,DY   the wheel turned there (positive DY scrolls up)
+//   wheel:X,Y,DY[,DX] the wheel turned there (positive DY scrolls up,
+//                  positive DX scrolls left)
 //   drop:X,Y,PATH  a file dragged in and dropped there
 //   clip:PATH      a PNG put on the clipboard as an image
 //   clipout:PATH   write the clipboard's text to PATH (what a copy produced)
@@ -139,14 +140,18 @@ async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
     // wheel:X,Y,DY -- the wheel turned over that point; positive DY scrolls up.
     if let Some(rest) = step.strip_prefix("wheel:") {
         let v: Vec<f32> = rest.split(',').filter_map(|s| s.parse().ok()).collect();
-        let [x, y, dy] = v[..] else { return };
+        let (x, y, dy, dx) = match v[..] {
+            [x, y, dy] => (x, y, dy, 0.),
+            [x, y, dy, dx] => (x, y, dy, dx),
+            _ => return,
+        };
         let _ = cx.update_window(window, |_, w, cx| {
             let position = point(px(x), px(y));
             w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
             w.dispatch_event(
                 PlatformInput::Scroll(gpui::ScrollEvent {
                     position,
-                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    delta: gpui::ScrollDelta::Pixels(point(px(dx), px(dy))),
                     ..Default::default()
                 }),
                 cx,

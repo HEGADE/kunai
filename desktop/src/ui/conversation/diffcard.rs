@@ -163,7 +163,7 @@ impl ConversationView {
                 // While it moves, the body is clipped to a share of its height
                 // and fades with it; at rest it takes its own height.
                 .when(open < 1., |el| el.h(px(full * open)).opacity(open))
-                .child(div().id("diff-body").flex_none().overflow_x_scroll().child(tools::diff_lines(&d.lines, INLINE_DIFF, t)))
+                .child(scroll_box(format!("diff-body-{ix}-{i}"), None, tools::diff_lines(&d.lines, INLINE_DIFF, t)).flex_none())
                 .when(more > 0, |el| {
                     el.child(
                         div()

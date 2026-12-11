@@ -405,9 +405,10 @@ pub fn fixture() -> Conversation {
         },
         Step {
             tool: "Bash".into(),
-            body: StepBody::Command { description: String::new(), command: "go test ./internal/session".into() },
-            output: out("ok  \tkunai/internal/session\t0.214s"),
-            ..step(StepKind::Check, "Tested", "go test ./internal/session", "passed", Some(true))
+            body: StepBody::Command { description: String::new(), command: "go test -v -run TestRing ./internal/session".into() },
+            // Long enough to need scrolling, with one line wider than the box.
+            output: out(&fixture_test_log()),
+            ..step(StepKind::Check, "Tested", "go test -v -run TestRing ./internal/session", "passed", Some(true))
         },
     ];
     Conversation {
@@ -443,6 +444,20 @@ pub fn fixture() -> Conversation {
         queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![] }],
         ..Default::default()
     }
+}
+
+/// A `go test -v` log for the fixture: long enough that its output box has to
+/// scroll, with one line wider than the box.
+fn fixture_test_log() -> String {
+    let mut log = String::new();
+    for (i, name) in ["Empty", "Grow", "Wrap", "Since", "SinceGap", "Full", "Evict", "Replay"].iter().enumerate() {
+        for n in 0..4 {
+            log.push_str(&format!("=== RUN   TestRing{name}/case_{n}\n--- PASS: TestRing{name}/case_{n} (0.0{i}s)\n"));
+        }
+    }
+    log.push_str("    ring_test.go:142: wrapped at head=7999 with 8000 slots; oldest seq 12 evicted, newest seq 8011 kept, since(11) replayed 7999 events in order\n");
+    log.push_str("PASS\nok  \tkunai/internal/session\t0.214s");
+    log
 }
 
 /// The reference screen's sidebar.

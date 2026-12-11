@@ -20,6 +20,8 @@ mod question;
 pub mod select;
 pub mod spinner;
 mod tools;
+mod scrollbox;
+use scrollbox::scroll_box;
 mod rows;
 mod steps;
 mod diffcard;
@@ -117,8 +119,6 @@ pub struct ConversationView {
     all_steps_open: bool,
     /// Single steps opened to their detail, by (turn key, block, step).
     open_step: HashSet<(u64, usize, usize)>,
-    /// Outputs shown in full rather than clamped.
-    full_output: HashSet<(u64, usize, usize)>,
     /// Changed-file cards the reader folded or opened, by (turn key, path).
     diff_open: HashMap<(u64, u64), diffcard::Fold>,
     /// Turns whose changed-files list shows every file, by turn key.
@@ -180,7 +180,6 @@ impl ConversationView {
             open_steps: HashSet::new(),
             all_steps_open: false,
             open_step: HashSet::new(),
-            full_output: HashSet::new(),
             diff_open: HashMap::new(),
             changes_all: HashSet::new(),
             file_hover: None,
@@ -244,7 +243,6 @@ impl ConversationView {
             self.shown += 1;
             self.open_steps.clear();
             self.open_step.clear();
-            self.full_output.clear();
             self.diff_open.clear();
             self.changes_all.clear();
             self.file_hover = None;
@@ -608,6 +606,7 @@ impl Render for ConversationView {
             .flex_col()
             .text_color(t.text)
             .font_family(theme::SANS)
+            .font_features(theme::no_ligatures())
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::copy_selection))

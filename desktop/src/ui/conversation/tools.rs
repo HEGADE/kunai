@@ -4,15 +4,20 @@
 
 use super::markdown::selectable_text;
 use super::parts::{DEL_BG, DEL_T, OK_BG, OK_T, ic};
+use super::scrollbox::scroll_box;
 use super::select::SelHandle;
 use crate::model::{DiffKind, DiffLine, StepBody, StepOutput, Todo};
 use crate::theme::{self, Theme};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
 
-/// Output lines shown before "Show N more lines".
+/// Output lines shown before the box scrolls instead of growing.
 pub const OUTPUT_LINES: usize = 18;
+/// How tall a box of mono text grows before it scrolls: OUTPUT_LINES lines of
+/// 19px plus the box's own 8px above and below.
+pub const MONO_MAX_H: f32 = OUTPUT_LINES as f32 * 19. + 16.;
 
-/// A mono box: a command, code, raw JSON, or a tool's output.
+/// A mono box: a command, code, raw JSON, or a tool's output. Long lines
+/// scroll sideways and a long text scrolls inside the box (scrollbox.rs).
 pub fn mono_box(sel: &SelHandle, key: (usize, usize), label: Option<&str>, text: &str, t: &Theme) -> AnyElement {
     div()
         .w_full()
@@ -23,19 +28,25 @@ pub fn mono_box(sel: &SelHandle, key: (usize, usize), label: Option<&str>, text:
             d.child(div().px(px(12.)).pt(px(7.)).text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(l))
         })
         .child(
-            div()
-                .id(SharedString::from(format!("mono-{}-{}", key.0, key.1)))
-                .overflow_x_scroll()
-                .px(px(12.))
-                .py(px(8.))
-                .font_family(theme::MONO)
-                .text_size(px(12.5))
-                .line_height(px(19.))
-                .text_color(t.text)
-                .child(div().whitespace_nowrap().child(selectable_text(sel, key, text.trim_end_matches('\n').replace('\t', "    "), None))),
+            scroll_box(
+                format!("mono-{}-{}", key.0, key.1),
+                Some(MONO_MAX_H),
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .whitespace_nowrap()
+                    .child(selectable_text(sel, key, text.trim_end_matches('\n').replace('\t', "    "), None)),
+            )
+            .font_family(theme::MONO)
+            .text_size(px(12.5))
+            .line_height(px(19.))
+            .text_color(t.text),
         )
         .into_any_element()
 }
+
+/// How tall a step's diff grows before it scrolls: 16 lines of 21px.
+pub const DIFF_MAX_H: f32 = 16. * 21. + 12.;
 
 /// Diff lines in the card's style; `max` caps how many are drawn.
 pub fn diff_lines(lines: &[DiffLine], max: usize, t: &Theme) -> AnyElement {
@@ -137,13 +148,12 @@ pub fn body(b: &StepBody, sel: &SelHandle, key: (usize, usize), t: &Theme) -> Op
             .child(path_line(path, t))
             .child(
                 div()
-                    .id(SharedString::from(format!("sdiff-{}-{}", key.0, key.1)))
                     .rounded(px(8.))
                     .border_1()
                     .border_color(t.line)
                     .bg(t.canvas)
-                    .overflow_x_scroll()
-                    .child(diff_lines(lines, 400, t)),
+                    .overflow_hidden()
+                    .child(scroll_box(format!("sdiff-box-{}-{}", key.0, key.1), Some(DIFF_MAX_H), diff_lines(lines, 400, t))),
             )
             .into_any_element(),
         StepBody::Code { path, text } => {

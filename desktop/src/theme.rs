@@ -12,6 +12,12 @@ pub const SANS: &str = "Inter";
 pub const SERIF: &str = "Newsreader";
 pub const MONO: &str = "JetBrains Mono";
 
+/// Ligatures off, because the code shown must be the code: JetBrains Mono
+/// joins `===`, `!=` and `->` into single glyphs the file does not contain.
+pub fn no_ligatures() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)]))
+}
+
 pub static FONT_FILES: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Inter-400.ttf"),
     include_bytes!("../assets/fonts/Inter-500.ttf"),
