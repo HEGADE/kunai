@@ -179,8 +179,11 @@ pub struct Shell {
     folded: std::collections::HashSet<String>,
     /// Folders showing all their past sessions rather than the newest few.
     expanded: std::collections::HashSet<String>,
-    /// Quota per account, read when the account menu opens.
-    quotas: HashMap<String, Usage>,
+    /// Quota per (machine, account), read when an account menu opens. Keyed
+    /// by machine because two machines give one name ("Claude") to two
+    /// different logins: keyed by name alone, the Mac's signed-out Claude was
+    /// shown against Linux's signed-in one, whichever answered last.
+    quotas: HashMap<(String, String), Usage>,
     /// The account move under way, if any (account.rs).
     account_move: Option<account::Moving>,
     move_seq: u64,
@@ -426,10 +429,16 @@ impl Shell {
         self.selected = Some("s1".into());
         self.screen = Screen::Session;
         self.stats.hostname = "linux".into();
+        // The window runs on the Mac (the hub) and is pointed at Linux, with
+        // a third machine that is not answering: the case that is hardest to
+        // read, so the account card is drawn for it.
         self.machines = vec![
-            net::Machine { id: "linux".into(), label: "linux".into(), url: String::new(), is_self: true },
-            net::Machine { id: "mac".into(), label: "mac".into(), url: "https://mac.example.ts.net:8443".into(), is_self: false },
+            net::Machine { id: "mac".into(), label: "subrahmanyas-MacBook-Pro".into(), url: String::new(), is_self: true },
+            net::Machine { id: "linux".into(), label: "linux".into(), url: "https://linux.example.ts.net:8443".into(), is_self: false },
+            net::Machine { id: "ubuntu".into(), label: "ubuntu".into(), url: "https://ubuntu.example.ts.net".into(), is_self: false },
         ];
+        self.target = "linux".into();
+        self.lists.insert("ubuntu".into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
         self.usage = Some(Usage {
             session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
             cli: "work".into(),

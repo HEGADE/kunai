@@ -615,8 +615,11 @@ impl Shell {
         self.set_overlay(Overlay::Account { at: point(px(x), px(h - 64.)) }, cx);
         // Each account's quota, read now (the server caches them a minute).
         self.refresh_quotas(None, cx);
-        // The fleet may have grown since start.
-        self.refresh_machines(cx);
+        // The fleet may have grown since start. Not in fixture mode, whose
+        // fleet is made up: asking a real server replaced it.
+        if self.fixture_rows.is_none() {
+            self.refresh_machines(cx);
+        }
     }
 
     /// "Add a machine", from the machine picker. Once it is added, a session

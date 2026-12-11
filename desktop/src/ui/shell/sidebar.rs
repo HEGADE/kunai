@@ -249,8 +249,12 @@ impl Shell {
     }
 
     /// How much of `account`'s 5-hour window is gone, in percent, if known.
+    /// On the machine the account menus are about; the polled `usage` is the
+    /// target's, so it only stands in when that is the same machine.
     pub(super) fn session_quota(&self, account: &str) -> Option<f64> {
-        let quota = self.quotas.get(account).or(self.usage.as_ref().filter(|u| u.cli.is_empty() || u.cli == account));
+        let machine = self.menu_machine();
+        let polled = self.usage.as_ref().filter(|u| machine == self.target && (u.cli.is_empty() || u.cli == account));
+        let quota = self.quota_on(&machine, account).or(polled);
         quota.and_then(|u| u.session.as_ref()).map(|w| w.percent)
     }
 }
