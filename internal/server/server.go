@@ -700,7 +700,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			s.pinProviderModel(p, m)
 		}
 	}
-	cli := s.resolveCLI(req.CLI)
+	cli := s.prepareCodexProfile(ctx, s.resolveCLI(req.CLI))
 	opts := session.CreateOptions{
 		Cwd: req.Cwd, Title: req.Title, Model: req.Model, Effort: req.Effort, Resume: req.Resume,
 		CLIName: cli.Name, Bin: cli.Bin, Env: cli.effectiveEnv(),

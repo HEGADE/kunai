@@ -342,6 +342,14 @@ pub struct HistoryEntry {
     pub snoozed_at: i64,
 }
 
+/// A model-tagged capacity, so a delayed stats update cannot resize a new model.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProviderContextWindow {
+    pub model: String,
+    pub window: i64,
+}
+
 /// GET /api/stats, the few fields the shell shows.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -351,6 +359,7 @@ pub struct Stats {
     pub model_versions: std::collections::HashMap<String, String>,
     /// Provider name -> the model it serves ("Codex" -> "gpt-5.4").
     pub provider_models: std::collections::HashMap<String, String>,
+    pub provider_context_windows: std::collections::HashMap<String, ProviderContextWindow>,
     /// Provider name -> which product it is ("codex", "grok", "glm", "kimi").
     pub provider_kinds: std::collections::HashMap<String, String>,
 }

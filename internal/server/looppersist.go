@@ -98,6 +98,7 @@ func (s *Server) resumeOneLoop(ctx context.Context, rec session.LoopPersist) {
 	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
+	rec.Env = s.prepareLoopCodexEnv(cctx, rec.CLIName, rec.Env)
 	ctxTokens, overhead := loadTranscriptContextTokens(rec.Env["CLAUDE_CONFIG_DIR"], rec.SessionID)
 	sess, err := s.mgr.Create(cctx, session.CreateOptions{
 		Cwd:           rec.Cwd,

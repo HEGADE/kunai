@@ -986,6 +986,7 @@
         <Context
           tokens={chat.contextTokens}
           model={providerModel || chat.model}
+          reportedWindow={providerModel ? app.machines.find((m) => m.id === app.activeMachineId)?.stats?.provider_context_windows?.[chat.cli] : undefined}
           onCompact={() => chat.sendPrompt('/compact')}
         />
         <!-- While a turn runs you can still send: it queues behind it. Stop stays

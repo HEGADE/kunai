@@ -83,8 +83,10 @@ func (p *Proxy) handleMessages(w http.ResponseWriter, r *http.Request) {
 	// session working. Only when even the latest turn cannot fit do we return the
 	// clean prompt-too-long.
 	baseModel := codexModelOrFallback(ParseSuffix(model).ModelName)
-	if fitted, dropped, ok := FitContextToWindow(baseModel, inbound); !ok {
-		est, win := EstimateTokens(inbound), ModelWindow(baseModel)
+	p.RefreshModels(r.Context())
+	budget := p.ContextLimits(baseModel).InputBudget
+	if fitted, dropped, ok := FitContextToBudget(budget, inbound); !ok {
+		est, win := EstimateTokens(inbound), budget
 		log.Printf("codex: request over window for %s and cannot be trimmed to fit (est %d > %d)", baseModel, est, win)
 		WriteAnthropicError(w, http.StatusBadRequest, "invalid_request_error", PromptTooLongMessage(est, win))
 		return

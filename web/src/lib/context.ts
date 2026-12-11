@@ -1,6 +1,6 @@
-// Context-window usage derived from a session's latest result.usage. The claude
-// CLI does not report the model's window size over the wire, so it is a
-// best-effort per-family constant here; the used-token count itself is exact.
+// Context usage uses the latest per-call token count. Native providers report a
+// model-tagged capacity from their server's catalog; older servers and other
+// routes retain conservative local fallbacks.
 
 const WINDOWS: { family: string; window: number }[] = [
   { family: 'opus', window: 1_000_000 },
@@ -25,7 +25,12 @@ const DEFAULT_WINDOW = 200_000
 
 // contextWindow returns the model's context-window size in tokens. Accepts an
 // alias ("opus") or a full CLI id ("claude-opus-4-8").
-export function contextWindow(model: string): number {
+export interface ReportedContextWindow { model: string; window: number }
+
+export function contextWindow(model: string, reported?: ReportedContextWindow): number {
+  if (reported?.model === model && Number.isSafeInteger(reported.window) && reported.window > 0) {
+    return reported.window
+  }
   const m = model.toLowerCase()
   if (m.endsWith(ONE_M_SUFFIX)) return 1_000_000
   return WINDOWS.find((w) => m.includes(w.family))?.window ?? DEFAULT_WINDOW
@@ -49,8 +54,8 @@ export interface ContextUsage {
 }
 
 // contextUsage computes the meter's derived numbers for a token count + model.
-export function contextUsage(tokens: number, model: string): ContextUsage {
-  const window = contextWindow(model)
+export function contextUsage(tokens: number, model: string, reported?: ReportedContextWindow): ContextUsage {
+  const window = contextWindow(model, reported)
   const used = Math.max(0, tokens)
   const usedFrac = window > 0 ? Math.min(1, used / window) : 0
   const usedPct = usedFrac * 100

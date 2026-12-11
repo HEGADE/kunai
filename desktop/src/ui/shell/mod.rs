@@ -720,10 +720,12 @@ impl Shell {
         };
         // On a provider the chip reads the real upstream model (gpt-5.5), not
         // the Claude slot it was spawned under, and the menu switches it.
-        if let Some((_, current)) = self.provider_of(&open_id) {
-            // And the context meter divides by that model's window, not the
-            // slot's: a session spawned as "opus" on glm-5.4 has 200k, not 1M.
-            let window = crate::api::chat::context_window(&current);
+        if let Some((provider, current)) = self.provider_of(&open_id) {
+            // Prefer the owning server's model-tagged capacity. Older servers
+            // retain the conservative model-family fallback, not the Claude slot.
+            let window = crate::api::chat::context_window_reported(
+                &current, self.stats_on(&self.machine_of(&open_id)).provider_context_windows.get(&provider),
+            );
             conv.context_window = window;
             conv.context = (conv.context_tokens > 0).then(|| (conv.context_tokens as f32 / window as f32).clamp(0.0, 1.0));
             model_label = current.clone();
@@ -783,9 +785,11 @@ impl Shell {
     fn note_provider_model(&mut self, machine: &str, provider: &str, model: &str) {
         if machine == self.target {
             self.stats.provider_models.insert(provider.to_string(), model.to_string());
+            self.stats.provider_context_windows.remove(provider);
         }
         if let Some(s) = self.lists.get_mut(machine).and_then(|l| l.stats.as_mut()) {
             s.provider_models.insert(provider.to_string(), model.to_string());
+            s.provider_context_windows.remove(provider);
         }
     }
 

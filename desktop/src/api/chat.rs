@@ -1338,6 +1338,12 @@ pub fn effort_label(effort: &str) -> Option<String> {
     )
 }
 
+/// Prefer a matching server capacity. Older servers retain the local fallback.
+pub fn context_window_reported(model: &str, reported: Option<&super::wire::ProviderContextWindow>) -> i64 {
+    reported.filter(|w| w.model == model && w.window > 0)
+        .map(|w| w.window).unwrap_or_else(|| context_window(model))
+}
+
 /// The model's context window in tokens, per family (web/src/lib/context.ts).
 pub fn context_window(model: &str) -> i64 {
     let m = model.to_lowercase();
@@ -1365,6 +1371,23 @@ pub fn context_window(model: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_capacity_is_server_reported_and_model_scoped() {
+        use super::super::wire::ProviderContextWindow;
+        let mut reported = ProviderContextWindow { model: "gpt-large".into(), window: 1_000_000 };
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 1_000_000);
+        assert_eq!(context_window_reported("gpt-small", Some(&reported)), 272_000);
+        assert_eq!(context_window_reported("gpt-large", None), 272_000);
+        reported.window = 0;
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 272_000);
+        reported.window = -1;
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 272_000);
+        reported.window = 200_000;
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 200_000);
+        let old: super::super::wire::Stats = serde_json::from_str("{}").unwrap();
+        assert!(old.provider_context_windows.is_empty());
+    }
 
     // A GLM model has the 1M window only with z.ai's [1m] suffix.
     #[test]

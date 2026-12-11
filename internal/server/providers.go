@@ -350,9 +350,9 @@ func (s *Server) handleSetProviderModel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.pinProviderModel(p, model)
-	prof := s.providerProfile(*p)
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	prof := s.prepareCodexProfile(ctx, s.providerProfile(*p))
 	restarted, err := s.mgr.RestartWithAccount(ctx, id, prof.Name, prof.Bin, prof.effectiveEnv(), loadTranscriptTurns)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

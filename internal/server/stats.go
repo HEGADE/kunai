@@ -69,6 +69,9 @@ type Stats struct {
 	// client can label a provider session with its real model (gpt-5.5) instead
 	// of the Claude slot it was spawned under (Opus). Only proxy providers appear.
 	ProviderModels map[string]string `json:"provider_models,omitempty"`
+	// ProviderContextWindows carries model-tagged, effective native capacities.
+	// Absent on older servers or routes without authoritative capability data.
+	ProviderContextWindows map[string]providerContextWindow `json:"provider_context_windows,omitempty"`
 	// ProviderKinds maps a provider name to which product it is ("codex", "grok",
 	// "glm", "kimi"), so a client draws the right brand mark without guessing from
 	// a name the owner typed.
@@ -137,8 +140,12 @@ func (s *Server) collectStats() *Stats {
 	if provs := s.providerList(); len(provs) > 0 {
 		st.ProviderModels = make(map[string]string, len(provs))
 		st.ProviderKinds = make(map[string]string, len(provs))
+		st.ProviderContextWindows = make(map[string]providerContextWindow)
 		for _, p := range provs {
 			st.ProviderModels[p.Name] = providerDisplayModel(p)
+			if capacity, ok := s.providerContext(p); ok {
+				st.ProviderContextWindows[p.Name] = capacity
+			}
 			if k := providerKind(p); k != "" {
 				st.ProviderKinds[p.Name] = k
 			}

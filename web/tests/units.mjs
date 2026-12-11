@@ -9,6 +9,7 @@
 // waiting to happen, and the group summary decides what the sidebar claims about
 // agents nobody is watching, which is the worst thing to be wrong about quietly.
 
+import { contextWindow, contextUsage } from '../src/lib/context.ts'
 import { shortAgo, longAgo, secondsSince } from '../src/lib/reltime.ts'
 import { groupSessions, groupStartTarget, projectName, visibleGroups } from '../src/lib/grouping.ts'
 import { summarise, isAwaiting, isWorking } from '../src/lib/sidebar.ts'
@@ -41,6 +42,19 @@ function eq(name, got, want) {
   if (ok) pass++
   else fails.push(`${name}\n     got  ${JSON.stringify(got)}\n     want ${JSON.stringify(want)}`)
 }
+
+// --- provider context -------------------------------------------------------
+const largeContext = { model: 'gpt-large', window: 1_000_000 }
+eq('server capacity overrides the old GPT constant', contextWindow('gpt-large', largeContext), 1_000_000)
+eq('large-context meter uses that capacity', contextUsage(68_100, 'gpt-large', largeContext).usedPct, 6.81)
+eq('old server keeps conservative fallback', contextWindow('gpt-large'), 272_000)
+eq('stale model metadata is ignored', contextWindow('gpt-small', largeContext), 272_000)
+for (const window of [0, -1, NaN, Infinity, 1.5]) {
+  eq(`invalid context window ${window}`, contextWindow('gpt-large', { model: 'gpt-large', window }), 272_000)
+}
+eq('separate machines can report different capacities', contextWindow('gpt-large', { model: 'gpt-large', window: 200_000 }), 200_000)
+eq('server limit takes precedence over a one-million suffix', contextWindow('gpt-large[1m]', { model: 'gpt-large[1m]', window: 200_000 }), 200_000)
+eq('over-full context stays clamped', contextUsage(1_200_000, 'gpt-large', largeContext).usedPct, 100)
 
 // --- reltime ----------------------------------------------------------------
 // A fixed "now" rather than Date.now(), so a slow machine cannot fail the suite.

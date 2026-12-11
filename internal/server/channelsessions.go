@@ -29,7 +29,7 @@ type channelSessions struct{ srv *Server }
 const recentForChannel = 8
 
 func (c channelSessions) Start(ctx context.Context, cwd string) (*session.Session, error) {
-	cli := c.srv.resolveCLI("")
+	cli := c.srv.prepareCodexProfile(ctx, c.srv.resolveCLI(""))
 	return c.create(ctx, session.CreateOptions{
 		Cwd:     cwd,
 		Model:   c.srv.model(),
@@ -55,7 +55,7 @@ func (c channelSessions) Resume(ctx context.Context, id string) (*session.Sessio
 	if !ok {
 		return nil, errors.New("no session with that id")
 	}
-	cli := c.srv.resolveCLI(entry.CLI)
+	cli := c.srv.prepareCodexProfile(ctx, c.srv.resolveCLI(entry.CLI))
 	dir := cli.configDir()
 	opts := session.CreateOptions{
 		Cwd:     entry.Cwd,

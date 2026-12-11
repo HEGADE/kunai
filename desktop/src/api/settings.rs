@@ -296,6 +296,7 @@ pub struct MachineStats {
     pub rate_resets: HashMap<String, i64>,
     pub clis: Vec<String>,
     pub provider_models: HashMap<String, String>,
+    pub provider_context_windows: HashMap<String, super::wire::ProviderContextWindow>,
     pub model_versions: HashMap<String, String>,
 }
 

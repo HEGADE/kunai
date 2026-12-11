@@ -188,7 +188,7 @@ func (s *Server) startReview(ctx context.Context, repoDir string, number int, re
 	// a review is chunky and unattended, so spending the window you are working in
 	// is the wrong default once you review more than occasionally.
 	rc := s.reviewCfg.get()
-	cli := s.resolveCLI(rc.CLI)
+	cli := s.prepareCodexProfile(ctx, s.resolveCLI(rc.CLI))
 	model := rc.Model
 	if model == "" {
 		model = s.model()
