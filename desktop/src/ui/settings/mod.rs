@@ -1,23 +1,21 @@
-// Settings: a panel docked on the right edge of the main window (the shell
-// slides it in and out, ui/shell/dock.rs). It holds the desktop app's own
-// settings and every kunai machine's (accounts, providers, channels,
-// schedules, network, unattended work, the GitHub App).
+// Settings: a place of its own. Opening it swaps the app's sidebar for the
+// Settings tree (treeview.rs) and the main area for the page picked in it
+// (page.rs), and "Back to sessions" (or Escape) swaps them back. The tree is
+// "This app" and its pages, then every kunai machine with its own: the
+// machine the window is pointed at open, the others folded (tree.rs).
 //
 // Contract with the shell (do not change the signatures without changing the
 // shell): `SettingsView::new(client, cx)` builds it, the shell calls `refresh`
-// each time the panel opens, `open_accounts_for` lands on one machine's
-// accounts, `dismiss` answers Escape (a menu, then a flow, before the panel
-// itself), and the view emits `SettingsEvent::Close` when its X is pressed.
-//
-// Seven tabs across the top; under them, for every tab but Voice and App
-// (this computer's app, not a machine), the machine card says which machine
-// the switches change, and Switch picks another.
+// each time Settings opens, `open_accounts_for` lands on one machine's
+// accounts, `dismiss` answers Escape (a menu, then a flow, before Settings
+// itself), and the view emits `SettingsEvent::Close` for Back to sessions.
 //
 // Files:
-//   mod.rs        state, plumbing, which tab is up and what it loads
+//   mod.rs        state, plumbing, which page is up and what it loads
+//   tree.rs       the tree as data and its fold rule; treeview.rs draws it
+//   page.rs       the content pane: breadcrumb, the page's head, its sections
 //   controls.rs   inputs, drop-downs and row menus; one flow open at a time
-//   panel.rs      the frame: header, tabs, the machine card, the body
-//   look.rs       the panel's colours and geometry; rows.rs its pieces
+//   look.rs       the colours and geometry; rows.rs the pieces
 //   accounts.rs   Claude accounts, the account a session starts on, failover;
 //                 accounts/flow.rs adding one and signing one in again
 //   providers.rs  Codex, Grok, Kimi, GLM; providers/flow.rs adds one
@@ -28,8 +26,9 @@
 //   reviews.rs    the GitHub App reviews post as, and what they run on
 //   voicetab.rs   Voice: talking, pointing, the speech key, permissions;
 //                 voice.rs the talk and key groups, permissions.rs the Mac's
-//   app.rs        This app: the quick panel's shortcut, the machines, About
+//   app.rs        This app: appearance, the quick panel, the machines, About
 //   machines.rs   the fleet: reading it, updating, adding, removing
+//   fixture.rs    the reference fleet, for --fixture screenshots
 //   widgets.rs    pieces the Add a machine sheet shares; clock.rs dates
 // The one-line text field is the app's own (ui/shell/input).
 
@@ -44,7 +43,10 @@ mod look;
 mod machines;
 mod network;
 mod server;
-mod panel;
+mod page;
+mod fixture;
+pub mod tree;
+mod treeview;
 mod permissions;
 mod providers;
 mod reviews;
@@ -63,6 +65,7 @@ use crate::ui::shell::input::{InputEvent, TextInput};
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Window, prelude::*};
 use std::time::{Duration, Instant};
 
+/// A page of Settings: one of a machine's, or one of this app's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Accounts,
@@ -70,14 +73,30 @@ pub enum Tab {
     Channels,
     Automation,
     GitHub,
+    /// "This app" itself: every one of the app's sections on one page.
+    App,
+    Appearance,
     /// Talking, pointing, and what they need from the system.
     Voice,
-    /// The desktop app itself on this computer, and the fleet.
-    App,
+    /// The quick panel's shortcut.
+    Quick,
+    /// The app's version and the fleet's.
+    Updates,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::Voice, Tab::App];
+    pub const ALL: [Tab; 10] = [
+        Tab::Accounts,
+        Tab::Network,
+        Tab::Channels,
+        Tab::Automation,
+        Tab::GitHub,
+        Tab::App,
+        Tab::Appearance,
+        Tab::Voice,
+        Tab::Quick,
+        Tab::Updates,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -86,31 +105,32 @@ impl Tab {
             Tab::Channels => "Channels",
             Tab::Automation => "Automation",
             Tab::GitHub => "GitHub",
+            Tab::App => "This app",
+            Tab::Appearance => "Appearance",
             Tab::Voice => "Voice",
-            Tab::App => "App",
+            Tab::Quick => "Quick panel",
+            Tab::Updates => "Updates",
         }
     }
 
-    fn icon(self) -> &'static str {
-        match self {
-            Tab::Accounts => "user-circle",
-            Tab::Network => "globe-simple",
-            Tab::Channels => "chat-circle-text",
-            Tab::Automation => "clock-counter-clockwise",
-            Tab::GitHub => "git-branch",
-            Tab::Voice => "microphone",
-            Tab::App => "gear-six",
-        }
+    /// About this computer's app rather than a kunai machine.
+    pub fn is_app(self) -> bool {
+        matches!(self, Tab::App | Tab::Appearance | Tab::Voice | Tab::Quick | Tab::Updates)
     }
 
-    /// For a command line: "network" -> Network.
+    /// For a command line: "network" -> Network, "app" -> This app,
+    /// "quick" -> Quick panel.
     pub fn parse(s: &str) -> Option<Tab> {
-        Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(s))
+        match s.to_ascii_lowercase().as_str() {
+            "app" => Some(Tab::App),
+            "quick" => Some(Tab::Quick),
+            _ => Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(s)),
+        }
     }
 }
 
 pub enum SettingsEvent {
-    /// The panel's own X: the shell slides it away.
+    /// Back to sessions: the shell puts the sidebar and its screen back.
     Close,
 }
 
@@ -167,6 +187,12 @@ pub struct SettingsView {
     /// from a menu pick, which has no window to focus it with.
     focus_next: Option<Entity<TextInput>>,
     inputs: Inputs,
+    /// Which machines the tree has open or folded by hand.
+    folds: tree::Folds,
+    /// Drawing the reference fleet rather than reading a server.
+    fixture: bool,
+    /// The top of the tree was pressed: a move now drags the window.
+    dragging: bool,
     mach: machines::State,
     acc: accounts::State,
     prov: providers::State,
@@ -282,6 +308,9 @@ impl SettingsView {
             focus_drawn: Default::default(),
             focus_next: None,
             inputs,
+            folds: Default::default(),
+            fixture: false,
+            dragging: false,
             mach: Default::default(),
             acc: Default::default(),
             prov: Default::default(),
@@ -300,6 +329,18 @@ impl SettingsView {
     /// Called by the shell whenever the panel opens.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.drawn = Instant::now();
+        // Settings opens on the machine the window is pointed at.
+        if self.picked.is_some() {
+            let before = self.sel_id();
+            self.close_flows(cx);
+            self.picked = None;
+            self.clear_machine_state();
+            self.folds.switch_current(&before, &self.sel_id());
+        }
+        if self.fixture {
+            cx.notify();
+            return;
+        }
         self.load_machines(true, cx);
         cx.notify();
     }
@@ -314,7 +355,9 @@ impl SettingsView {
     /// The list is re-read, since that machine may be new to it.
     pub fn open_accounts_for(&mut self, id: &str, cx: &mut Context<Self>) {
         self.close_flows(cx);
+        let before = self.sel_id();
         self.picked = Some(id.to_string());
+        self.folds.switch_current(&before, id);
         self.clear_machine_state();
         self.tab = Tab::Accounts;
         self.menu = None;
@@ -381,6 +424,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
     ) {
+        if self.fixture {
+            return;
+        }
         let Some(m) = self.sel() else { return };
         let (api, id) = (m.api.clone(), m.info.id.clone());
         self.spawn(cx, move || api.fetch::<T>(&r), move |this, res, cx| {
@@ -432,6 +478,7 @@ impl SettingsView {
     fn pick_machine(&mut self, id: String, cx: &mut Context<Self>) {
         if self.sel_id() != id {
             self.close_flows(cx);
+            self.folds.switch_current(&self.sel_id(), &id);
             self.picked = Some(id);
             self.clear_machine_state();
             self.to_top();
@@ -454,6 +501,9 @@ impl SettingsView {
         self.net = Default::default();
         self.unatt = Default::default();
         self.gh = Default::default();
+        if self.fixture {
+            self.seed_fixture_state();
+        }
     }
 
     /// Reads what the open tab shows.
@@ -467,8 +517,8 @@ impl SettingsView {
             Tab::Channels => self.load_channels(cx),
             Tab::Automation => self.load_schedules(cx),
             Tab::GitHub => self.load_reviews(cx),
-            Tab::Voice => self.read_permissions(cx),
-            Tab::App => {}
+            Tab::Voice | Tab::App => self.read_permissions(cx),
+            Tab::Appearance | Tab::Quick | Tab::Updates => {}
         }
     }
 
@@ -483,7 +533,7 @@ impl SettingsView {
             self.poll_network(cx);
         }
         // A permission granted in System Settings turns its row On by itself.
-        if self.tab == Tab::Voice {
+        if matches!(self.tab, Tab::Voice | Tab::App) {
             self.read_permissions(cx);
         }
         // Anyone waiting to be let in should appear without a refresh: a code
@@ -498,6 +548,9 @@ impl SettingsView {
     /// open tab. `tab` false reloads only the list (after a change to a
     /// machine's own state, which the tab has already applied).
     fn load_machines(&mut self, tab: bool, cx: &mut Context<Self>) {
+        if self.fixture {
+            return;
+        }
         let hub = self.hub.clone();
         let base = self.client.base().to_string();
         let known: Vec<(MachineInfo, Api)> = self.machines.iter().map(|m| (m.info.clone(), m.api.clone())).collect();
@@ -524,6 +577,9 @@ impl SettingsView {
 
     /// Re-reads one machine's stats after something changed it.
     fn reload_stats(&mut self, cx: &mut Context<Self>) {
+        if self.fixture {
+            return;
+        }
         let Some(m) = self.sel() else { return };
         let (api, id) = (m.api.clone(), m.info.id.clone());
         self.spawn(cx, move || api.fetch::<MachineStats>(&req::stats()), move |this, res, _| {

@@ -45,6 +45,14 @@ fn avatar(name: &str) -> impl IntoElement {
 }
 
 impl SettingsView {
+    /// The fixture's channels (fixture.rs), as if the machine had answered.
+    pub(super) fn seed_channels(&mut self, list: Vec<ChannelInfo>) {
+        self.chan.loaded = true;
+        self.chan.channels = list;
+    }
+}
+
+impl SettingsView {
     pub(super) fn load_channels(&mut self, cx: &mut Context<Self>) {
         self.call(req::channels(), cx, |this, res: anyhow::Result<Vec<ChannelInfo>>, _| {
             this.chan.loaded = true;

@@ -14,6 +14,7 @@ use crate::api::sidebar::Sidebar;
 use crate::api::sidebartree::{self, MachineIn, Node, Row};
 use crate::model::SessionState;
 use crate::theme;
+use crate::ui::treeguide::{self, Guides};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Stateful, div,
     prelude::*, px,
@@ -129,33 +130,9 @@ impl Shell {
     /// One row of the tree: its guides, then its content at its indent.
     fn tree_row(&mut self, r: Row, gap: bool, opened: Option<std::time::Instant>, cx: &mut Context<Self>) -> AnyElement {
         let indent = r.depth as f32 * INDENT;
-        let line = || div().absolute().w(px(1.)).bg(theme::calm().guide);
-        let mut el = div().relative().flex_none().h(px(ROW_H)).flex().when(gap, |d| d.mt(px(3.)));
-        for (j, &goes_on) in r.rails.iter().enumerate() {
-            let x = j as f32 * INDENT + GUIDE_X;
-            if goes_on {
-                el = el.child(line().left(px(x)).top_0().h(px(ROW_H)));
-            }
-            if j + 1 == r.depth {
-                // The elbow: down from the top, a rounded corner, across.
-                el = el.child(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top_0()
-                        .w(px(INDENT - GUIDE_X - 2.))
-                        .h(px(15.))
-                        .border_l_1()
-                        .border_b_1()
-                        .border_color(theme::calm().guide)
-                        .rounded_bl(px(6.)),
-                );
-            }
-        }
-        if r.kids {
-            // From under this row's icon down to its first child.
-            el = el.child(line().left(px(indent + GUIDE_X)).top(px(21.)).h(px(ROW_H - 21.)));
-        }
+        let el = div().relative().flex_none().h(px(ROW_H)).flex().when(gap, |d| d.mt(px(3.)));
+        let guides = Guides { indent: INDENT, x: GUIDE_X, row_h: ROW_H, kid_from: 21., color: theme::calm().guide };
+        let el = treeguide::draw(el, &r.rails, r.depth, r.kids, guides);
         let machine = r.machine.clone();
         let content = match r.node {
             Node::Machine { key, label, offline, laptop, open, needs, working, empty } => {

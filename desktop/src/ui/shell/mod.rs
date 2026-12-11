@@ -129,7 +129,7 @@ fn short_host(host: &str) -> String {
 
 /// Room the Mac's window buttons take at the top left of the sidebar header.
 /// None in full screen, where macOS hides them, and none on other systems.
-pub(super) fn lights_inset(window: &Window) -> f32 {
+pub(crate) fn lights_inset(window: &Window) -> f32 {
     if cfg!(target_os = "macos") && !window.is_fullscreen() { 76. } else { 0. }
 }
 
@@ -250,7 +250,6 @@ impl Shell {
     /// Cmd+\ and View > Toggle Sidebar.
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
-        self.sidebar_set_by_hand();
         cx.notify();
     }
 
@@ -1813,7 +1812,12 @@ impl Render for Shell {
             (Some(self.render_open_sidebar(window, cx)), page)
         };
 
-        let dock = self.render_dock(window, cx);
+        // Settings takes the whole window: its tree where the sidebar was,
+        // its page where the screen was.
+        let (sidebar, main) = match self.render_settings(window, cx) {
+            Some(settings) => (None, div().flex_1().min_w_0().h_full().child(settings)),
+            None => (sidebar, main),
+        };
         let overlay = self.render_overlay(window, cx);
         let add_machine = crate::ui::addmachine::render(cx);
         let page_left = if self.collapsed { rail::RAIL_W } else { sidebar::SIDEBAR_W };
@@ -1847,6 +1851,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &crate::ui::composer::OpenVoiceSettings, window, cx| {
                 let v = this.open_settings(cx);
                 v.update(cx, |v, cx| v.open_voice(window, cx));
+                // The key's field has the keyboard; Settings must not take it.
+                this.dock.focus = false;
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.overlay.is_some() {
@@ -1863,7 +1869,6 @@ impl Render for Shell {
             .font_family(theme::SANS)
             .children(sidebar)
             .child(main)
-            .children(dock)
             .children(crate::ui::wincontrols::render(window, cx))
             .children(overlay)
             .children(add_machine)

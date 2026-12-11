@@ -77,10 +77,10 @@ impl SettingsView {
     }
 
     /// An input that sits in a row's column the way a drop-down does: its box
-    /// starts left of the column's text edge so its text lands on that edge.
+    /// fills the column.
     pub(super) fn col_field(&self, input: &Entity<TextInput>, window: &Window, cx: &App) -> gpui::Div {
         use gpui::{Styled, px};
-        self.field(input, window, cx).ml(px(-look::COL_TEXT)).w(px(look::COL_W)).pl(px(look::COL_TEXT)).h(px(look::CONTROL_H))
+        self.field(input, window, cx).w_full().h(px(look::CONTROL_H))
     }
 
     /// A callback for a widget that picks a value, routed back into the view.

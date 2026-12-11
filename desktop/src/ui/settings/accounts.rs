@@ -17,7 +17,6 @@ use super::look::look;
 use super::rows::{self, Dot, Item};
 use super::{SettingsView, fail};
 use crate::api::settings::{AccountInfo, Api, LoginStart, LoginStatus, req};
-use crate::ui::brand::{self, Brand};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -74,6 +73,12 @@ pub fn with_default_first(list: Vec<serde_json::Value>, name: &str) -> Vec<serde
 }
 
 impl SettingsView {
+    /// The fixture's accounts (fixture.rs), as if the machine had answered.
+    pub(super) fn seed_accounts(&mut self, list: Vec<AccountInfo>) {
+        self.acc.loaded = true;
+        self.acc.rows = list.into_iter().map(|a| Row { name: a.name, default: a.default, ready: Some(a.ready) }).collect();
+    }
+
     /// Seeds the list from the machine's cached account names so it paints at
     /// once, then asks for the real status. Providers are filtered out: the
     /// cached list is what a New Session picker offers, accounts AND providers.
@@ -314,9 +319,9 @@ impl SettingsView {
         let a = &self.acc;
         let mut group = rows::group();
         if a.rows.is_empty() && !a.loaded {
-            group = group.child(rows::row(true).child(rows::quiet("Checking\u{2026}")));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Checking\u{2026}")));
         } else if a.rows.is_empty() && a.step == Step::Idle {
-            group = group.child(rows::row(true).child(rows::quiet("No accounts yet")));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet("No accounts yet")));
         }
         let signing = (a.step != Step::Idle && a.reauth).then(|| a.name.clone());
         let rows_now = a.rows.clone();
@@ -329,12 +334,19 @@ impl SettingsView {
             } else {
                 match r.ready {
                     None => col = col.child(rows::quiet("Checking\u{2026}")),
-                    Some(true) => col = col.child(rows::status(Dot::On, "Signed in")),
+                    Some(true) => {
+                        // The row's own menu, offered where it can be seen.
+                        let k = key.clone();
+                        let open = self.menu.as_deref() == Some(key.as_str());
+                        col = col
+                            .child(rows::status(Dot::On, "Signed in"))
+                            .child(rows::more(SharedString::from(format!("{key}-more")), open, cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx))));
+                    }
                     Some(false) => {
                         let name = r.name.clone();
-                        col = col.child(rows::status(Dot::Warn, "Signed out")).child(
-                            div().ml_auto().child(rows::link(SharedString::from(format!("signin-{i}")), "Sign in", cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx)))),
-                        );
+                        col = col
+                            .child(rows::status(Dot::Warn, "Signed out"))
+                            .child(rows::link(SharedString::from(format!("signin-{i}")), "Sign in", cx.listener(move |this, _, _, cx| this.sign_in_again(name.clone(), cx))));
                     }
                 }
             }
@@ -354,7 +366,7 @@ impl SettingsView {
                 .relative()
                 .cursor_pointer()
                 .hover(|s| s.bg(look().flow_bg))
-                .child(rows::icon_cell(div().when(r.ready != Some(true), |d| d.opacity(0.35)).child(brand::mark(Brand::Claude, 15.))))
+                .child(rows::icon_cell(rows::line_icon("line-claude")))
                 .child(
                     div()
                         .flex_1()
@@ -381,7 +393,7 @@ impl SettingsView {
             group = group
                 .child(
                     rows::row(a.rows.is_empty())
-                        .child(rows::icon_cell(div().opacity(0.35).child(brand::mark(Brand::Claude, 15.))))
+                        .child(rows::icon_cell(rows::line_icon("line-claude")))
                         .child(rows::label(a.name.clone()))
                         .child(rows::col().child(rows::value("Signing in\u{2026}"))),
                 )
@@ -418,7 +430,7 @@ impl SettingsView {
             let entries = accounts.iter().map(|a| Item::new(a.clone(), a.clone())).collect();
             let busy = self.acc.default_busy;
             let pick = self.dropdown("default-account", current.clone(), entries, &current, !busy, cx, |this, v, cx| this.set_default_account(v, cx));
-            group = group.child(rows::row(first).child(rows::label("New sessions start on")).child(rows::col().child(pick)));
+            group = group.child(rows::irow(first, "line-start").child(rows::label("New sessions start on")).child(rows::col().child(pick)));
             first = false;
         }
         if anywhere {
@@ -427,7 +439,7 @@ impl SettingsView {
             let shown = if stats.failover { "Move to another" } else { "Stay on it" };
             let busy = self.acc.failover_busy;
             let pick = self.dropdown("failover", shown, entries, current, !busy, cx, |this, v, cx| this.set_failover(v == "move", cx));
-            group = group.child(rows::row(first).child(rows::label("At the limit")).child(rows::col().child(pick)));
+            group = group.child(rows::irow(first, "line-gauge").child(rows::label("At the limit")).child(rows::col().child(pick)));
         }
         Some(rows::section("Behaviour", None, group).into_any_element())
     }

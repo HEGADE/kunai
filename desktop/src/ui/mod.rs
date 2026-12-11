@@ -13,5 +13,6 @@ pub mod serversetup;
 pub mod settings;
 pub mod shell;
 pub mod tip;
+pub mod treeguide;
 pub mod usage;
 pub mod wincontrols;

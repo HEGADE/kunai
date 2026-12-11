@@ -1,16 +1,18 @@
-// The Settings panel on its own, docked at the right of an empty window as
-// the app docks it, against a real server, so it can be developed and
+// Settings on its own, filling a window as it fills the app's, against a
+// real server (or the reference fleet), so it can be developed and
 // screenshot without the rest of the app.
 //
 //   cargo run --example settings -- --server http://127.0.0.1:8894 [flags]
 //
 //   --server URL      the kunai server (default http://127.0.0.1:8443)
-//   --section NAME    open this tab (accounts, network, channels,
-//                     automation, github, voice, app)
+//   --section NAME    open this page (accounts, network, channels,
+//                     automation, github, app, appearance, voice, quick,
+//                     updates)
+//   --fixture         the reference fleet instead of a server
 //   --drive SCRIPT    after 3s, click and type through the window's own input
 //                     dispatch (see src/drive.rs)
 
-use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size};
+use gpui::{App, Bounds, Context, Entity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size};
 use kunai_desktop::api::Client;
 use kunai_desktop::assets::Assets;
 use kunai_desktop::theme;
@@ -24,12 +26,7 @@ struct Root {
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .bg(theme::calm().canvas)
-            .child(div().flex_1())
-            .child(div().w(px(400.)).h_full().border_l_1().border_color(rgb(0xe3e1dc)).child(self.settings.clone()))
+        div().size_full().child(self.settings.clone())
     }
 }
 
@@ -41,12 +38,14 @@ fn main() {
     let mut server = "http://127.0.0.1:8443".to_string();
     let mut open = None;
     let mut drive = None;
+    let mut fixture = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--server" => server = args.next().unwrap_or(server),
             "--section" => open = args.next().as_deref().and_then(section),
             "--drive" => drive = args.next(),
+            "--fixture" => fixture = true,
             other => {
                 eprintln!("settings: unknown argument {other}");
                 std::process::exit(2)
@@ -62,6 +61,9 @@ fn main() {
             .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
                 let settings = cx.new(|cx| {
                     let mut v = SettingsView::new(client, cx);
+                    if fixture {
+                        v.use_fixture();
+                    }
                     v.refresh(cx);
                     if let Some(s) = open {
                         v.show(s, cx);
