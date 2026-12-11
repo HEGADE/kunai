@@ -87,8 +87,9 @@ type Stats struct {
 
 var (
 	serverStart     = time.Now()
-	claudeVerOnce   sync.Once
+	claudeVerMu     sync.Mutex
 	claudeVerCached string
+	claudeVerTried  time.Time
 	kunaiVerOnce    sync.Once
 	kunaiVerCached  string
 )
@@ -185,18 +186,30 @@ func kunaiVersion() string {
 	return kunaiVerCached
 }
 
-// claudeVersion shells out once and caches (the binary is the source of truth).
+// claudeVersion shells out and caches a version once it has one (the binary
+// is the source of truth). A failure is NOT cached for good: on a first run
+// Claude Code is often installed after kunai is already running, and a
+// remembered failure kept telling the welcome cards it was missing until the
+// server restarted, which on a Mac nobody does (it runs in the background).
+// So a miss is retried, at most every claudeVerRetry.
 func claudeVersion() string {
-	claudeVerOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "claude", "--version").Output()
-		if err == nil {
-			claudeVerCached = strings.TrimSpace(strings.Fields(string(out))[0])
-		}
-	})
+	claudeVerMu.Lock()
+	defer claudeVerMu.Unlock()
+	if claudeVerCached != "" || time.Since(claudeVerTried) < claudeVerRetry {
+		return claudeVerCached
+	}
+	claudeVerTried = time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "claude", "--version").Output()
+	if f := strings.Fields(string(out)); err == nil && len(f) > 0 {
+		claudeVerCached = strings.TrimSpace(f[0])
+	}
 	return claudeVerCached
 }
+
+// claudeVerRetry is how long a failed version check is believed.
+const claudeVerRetry = 15 * time.Second
 
 // hostUptimeLoad, memInfo, and diskInfo are platform-specific (stats_unix.go for
 // darwin/linux, stats_windows.go for Windows); they return zero for values the
