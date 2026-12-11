@@ -18,6 +18,7 @@
   import AgentStrip from './AgentStrip.svelte'
   import Previews from './Previews.svelte'
   import FileChips from './FileChips.svelte'
+  import { foldUser } from '../lib/userFold'
   import ProjectCard from './ProjectCard.svelte'
   import CompactDivider from './CompactDivider.svelte'
   import LoopCard from './LoopCard.svelte'
@@ -81,6 +82,21 @@
   let firstVisible = $state(0)
   const turns = $derived(allTurns.slice(firstVisible))
 
+  // Long messages the reader opened in full, by their text (lib/userFold.ts).
+  let openUser = $state(new Set<string>())
+  async function toggleUser(text: string, ev: MouseEvent) {
+    const next = new Set(openUser)
+    const opening = !next.delete(text)
+    if (opening) next.add(text)
+    openUser = next
+    // Folding a message whose top has scrolled away puts its top back in view,
+    // rather than leaving the reader in whatever fills the space it gave up.
+    if (!opening) {
+      const bubble = (ev.currentTarget as HTMLElement | null)?.closest('.turn')
+      await tick()
+      bubble?.scrollIntoView({ block: 'nearest' })
+    }
+  }
 
   let draft = $state('')
   // A finding picked in the review view arrives here as the start of a message,
@@ -653,7 +669,18 @@
                 {#if turn.userFiles?.length}
                   <FileChips files={turn.userFiles} />
                 {/if}
-                {#if turn.user}<span class="utext">{turn.user}</span>{/if}
+                {#if turn.user}
+                  {@const fold = foldUser(turn.user)}
+                  {#if fold && !openUser.has(turn.user)}
+                    <span class="utext folded">{fold.preview}</span>
+                    <button type="button" class="ufold" onclick={(e) => toggleUser(turn.user ?? '', e)}>Show all · {fold.size}</button>
+                  {:else}
+                    <span class="utext">{turn.user}</span>
+                    {#if fold}
+                      <button type="button" class="ufold" onclick={(e) => toggleUser(turn.user ?? '', e)}>Show less</button>
+                    {/if}
+                  {/if}
+                {/if}
               </div>
             </div>
           {/if}
@@ -1276,6 +1303,26 @@
   .utext {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  /* A folded long message fades out at its foot, so the last lines shown read
+     as "there is more" rather than as the end of it. */
+  .utext.folded {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+  }
+  .ufold {
+    align-self: flex-start;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .ufold:hover {
+    color: var(--text);
   }
   .assistant {
     display: flex;

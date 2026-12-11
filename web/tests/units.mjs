@@ -33,6 +33,7 @@ import {
   byAgent, byModel, compact, dailyCost, money, percent, pricedShare, totals,
   totalTokens, window_,
 } from '../src/lib/usage.ts'
+import { foldUser, FOLD_LINES, FOLD_CHARS } from '../src/lib/userFold.ts'
 import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
 
 let pass = 0
@@ -497,6 +498,19 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   eq('agents: clock past an hour', clock(3_723_000), '1:02:03')
   eq('agents: label singular', agentsLabel(1), '1 agent')
   eq('agents: label plural', agentsLabel(3), '3 agents')
+}
+
+// --- long user messages fold ----------------------------------------------
+{
+  eq('fold: a short message stays whole', foldUser('hello'), null)
+  eq('fold: twelve lines stay whole', foldUser(Array(FOLD_LINES).fill('x').join('\n')), null)
+  const log = Array.from({ length: 312 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+  const f = foldUser(log)
+  eq('fold: a long message says its size', f?.size, '312 lines')
+  eq('fold: it shows its first ten lines', f?.preview.split('\n').length, 10)
+  const one = 'y'.repeat(FOLD_CHARS + 1)
+  eq('fold: one enormous line folds by characters', foldUser(one)?.size, `${FOLD_CHARS + 1} characters`)
+  eq('fold: and is cut with an ellipsis', foldUser(one)?.preview.endsWith('\u2026'), true)
 }
 
 console.log(`${pass}/${pass + fails.length} passed`)

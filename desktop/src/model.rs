@@ -426,7 +426,15 @@ pub fn fixture() -> Conversation {
         context: Some(0.62),
         context_tokens: 620_000,
         context_window: 1_000_000,
-        turns: vec![Turn {
+        turns: vec![
+        // A long pasted message, which the log folds.
+        Turn {
+            user: Some(UserMessage { text: fixture_long_message(), attachments: vec![] }),
+            blocks: vec![Block::Text("Almost all of that time is `ring.add` moving the slice once the ring is full. I will make it grow lazily and wrap around.".into())],
+            key: 0,
+            ..Default::default()
+        },
+        Turn {
             user: Some(UserMessage {
                 text: "The session ring preallocates 8000 slots and shifts the whole slice on every add once it's full. Make it grow lazily and go circular.".into(),
                 attachments: vec![],
@@ -449,6 +457,16 @@ pub fn fixture() -> Conversation {
         queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![], steer: false }],
         ..Default::default()
     }
+}
+
+/// A message with a profile pasted into it, long enough that the log folds it.
+fn fixture_long_message() -> String {
+    let mut s = String::from("Opening a long session is slow. Here is the profile:\n\n");
+    for n in 0..40 {
+        s.push_str(&format!("{:>6.2}%  {:>5} ms  session.(*ring).add+0x{:x}  internal/session/ring.go:{}\n", 61.3 - n as f32 * 1.4, 4900 - n * 110, 0x40 + n * 8, 40 + n));
+    }
+    s.push_str("\nWhat is it doing?");
+    s
 }
 
 /// A `go test -v` log for the fixture: long enough that its output box has to

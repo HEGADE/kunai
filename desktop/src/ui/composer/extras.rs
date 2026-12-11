@@ -137,12 +137,13 @@ impl Composer {
 
     pub(super) fn render_chips(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
-        div()
+        let row = div()
             .flex()
             .flex_wrap()
             .gap(px(8.))
             .px(px(14.))
             .pt(px(12.))
+            .children(self.paste_chips(cx))
             .children(self.staged.iter().map(|s| {
                 let token = s.token;
                 let note = s.attachment.as_ref().map(|a| a.note.clone()).filter(|n| !n.is_empty());
@@ -210,8 +211,8 @@ impl Composer {
                                 cx.notify();
                             })),
                     )
-            }))
-            .into_any_element()
+            }));
+        div().child(row).children(self.paste_view()).into_any_element()
     }
 
     /// The context meter (the web's Context): a ring that fills as the window

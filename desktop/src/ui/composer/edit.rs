@@ -216,7 +216,13 @@ impl Composer {
             }
         }
         if let Some(text) = item.text() {
-            self.insert(&text.replace("\r\n", "\n"), window, cx);
+            let text = text.replace("\r\n", "\n");
+            // A long one is held as a chip, not poured into the box (paste.rs).
+            if self.bare.is_none() && paste::is_long(&text) {
+                self.paste_as_chip(text, window, cx);
+            } else {
+                self.insert(&text, window, cx);
+            }
         }
     }
 
@@ -258,11 +264,14 @@ impl Composer {
             return;
         }
         let attachments: Vec<Attachment> = self.staged.iter().filter_map(|s| s.attachment.clone()).collect();
+        // Long pastes go after what was typed (paste.rs).
+        let text = paste::assemble(&text, &self.field.pastes);
         if text.is_empty() && attachments.is_empty() {
             return;
         }
         self.field = Field::default();
         self.staged.clear();
+        self.open_paste = None;
         self.changed(window, cx);
         if attachments.is_empty() {
             cx.emit(ComposerEvent::Send(text));

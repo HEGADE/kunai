@@ -11,6 +11,7 @@ mod edit;
 mod extras;
 mod field;
 mod menu;
+mod paste;
 mod send;
 pub(crate) mod voice;
 
@@ -333,6 +334,8 @@ pub struct Composer {
     /// The session the box belongs to; staged files are dropped on a switch.
     session: Option<crate::model::Id>,
     staged: Vec<Staged>,
+    /// The paste chip opened to read (paste.rs), by id.
+    open_paste: Option<u64>,
     /// Context window in use and its size, for the meter.
     context: (i64, i64),
     loop_run: Option<LoopRun>,
@@ -361,6 +364,7 @@ impl Composer {
             server: None,
             session: None,
             staged: Vec::new(),
+            open_paste: None,
             context: (0, 0),
             loop_run: None,
             failover: None,
@@ -539,7 +543,7 @@ impl Render for Composer {
             return self.field_area(cx).w_full().text_size(px(14.)).line_height(px(21.)).py(px(3.)).child(field).into_any_element();
         }
         let uploading = self.staged.iter().any(|s| s.attachment.is_none());
-        let has_text = !self.field.content.trim().is_empty() || !self.staged.is_empty();
+        let has_text = !self.field.content.trim().is_empty() || !self.staged.is_empty() || !self.field.pastes.is_empty();
         let stop = self.running && !has_text;
         // Send dims while the mic is held: what is said is never sent by itself.
         let listening = self.voice.listening();
@@ -588,7 +592,7 @@ impl Render for Composer {
             shadow.push(r.clone());
         }
         let attach = self.server.is_some();
-        let chips = (!self.staged.is_empty()).then(|| self.render_chips(cx));
+        let chips = (!self.staged.is_empty() || !self.field.pastes.is_empty()).then(|| self.render_chips(cx));
         let loop_bar = self.loop_run.clone().map(|l| self.render_loop_bar(&l, cx));
         let failover = self.failover.clone().and_then(|(deciding, text)| self.render_failover(deciding, text, cx));
 

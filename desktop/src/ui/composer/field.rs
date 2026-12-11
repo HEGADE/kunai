@@ -14,8 +14,17 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Lines shown before the field scrolls instead of growing.
-pub const MAX_LINES: usize = 8;
+/// The share of the window the field may grow to before it scrolls instead:
+/// enough to see a long message whole while writing it, never so much that
+/// the conversation it answers is pushed out of sight.
+pub const MAX_SHARE: f32 = 0.4;
+/// Lines the field may always grow to, however small the window.
+pub const MIN_MAX_LINES: usize = 3;
+
+/// How many lines the field shows before it scrolls, in a window this tall.
+pub fn max_lines(window_height: Pixels, line_height: Pixels) -> usize {
+    ((window_height * MAX_SHARE / line_height).floor() as usize).max(MIN_MAX_LINES)
+}
 
 #[derive(Default)]
 pub struct Field {
@@ -32,6 +41,9 @@ pub struct Field {
     pub goal_x: Option<Pixels>,
     /// Words still being recognised while the mic is held, drawn quieter.
     pub interim: Option<Range<usize>>,
+    /// Long pastes held as chips beside the text (paste.rs). Part of the
+    /// field so that Undo takes a paste back like any other edit.
+    pub pastes: Vec<super::paste::Pasted>,
     /// Undo and redo.
     pub history: History,
 }
@@ -52,6 +64,7 @@ pub struct Snapshot {
     content: String,
     selected: Range<usize>,
     reversed: bool,
+    pastes: Vec<super::paste::Pasted>,
 }
 
 /// Snapshots, not operations: a composer holds a few kilobytes at most, and
@@ -254,8 +267,13 @@ impl Field {
         }
         // A step that would restore nothing (a dictation that heard nothing)
         // is not a step: Undo must always visibly do something.
-        if h.undo.last().is_none_or(|s| s.content != self.content) {
-            h.undo.push(Snapshot { content: self.content.clone(), selected: self.selected.clone(), reversed: self.reversed });
+        if h.undo.last().is_none_or(|s| s.content != self.content || s.pastes != self.pastes) {
+            h.undo.push(Snapshot {
+                content: self.content.clone(),
+                selected: self.selected.clone(),
+                reversed: self.reversed,
+                pastes: self.pastes.clone(),
+            });
         }
         if h.undo.len() > UNDO_DEPTH {
             h.undo.remove(0);
@@ -283,6 +301,7 @@ impl Field {
             content: std::mem::replace(&mut self.content, s.content),
             selected: std::mem::replace(&mut self.selected, s.selected),
             reversed: std::mem::replace(&mut self.reversed, s.reversed),
+            pastes: std::mem::replace(&mut self.pastes, s.pastes),
         };
         self.marked = None;
         self.interim = None;
@@ -491,7 +510,7 @@ impl Element for FieldElement {
                 _ => None,
             });
             let layout = shape(&text, text_runs(&text, None, None, &font, color), font_size, line_height, width, window);
-            let rows = layout.rows.clamp(1, MAX_LINES);
+            let rows = layout.rows.clamp(1, max_lines(window.viewport_size().height, line_height));
             size(width.unwrap_or(px(0.)), line_height * rows as f32)
         });
         (id, ())

@@ -30,6 +30,7 @@ mod footer;
 mod cards;
 mod sheet;
 mod pointer;
+mod userfold;
 use rows::*;
 use cards::*;
 
@@ -125,6 +126,8 @@ pub struct ConversationView {
     diff_open: HashMap<(u64, u64), diffcard::Fold>,
     /// Turns whose changed-files list shows every file, by turn key.
     changes_all: HashSet<u64>,
+    /// Long messages the reader opened in full, by turn key (userfold.rs).
+    user_open: HashSet<u64>,
     /// The changed-file row under the pointer, which shows its actions.
     file_hover: Option<(u64, u64)>,
     /// When the current conversation arrived, so running clocks can tick
@@ -184,6 +187,7 @@ impl ConversationView {
             open_step: HashSet::new(),
             diff_open: HashMap::new(),
             changes_all: HashSet::new(),
+            user_open: HashSet::new(),
             file_hover: None,
             received: Instant::now(),
             sel: Rc::new(RefCell::new(Selection::default())),
@@ -247,6 +251,7 @@ impl ConversationView {
             self.open_step.clear();
             self.diff_open.clear();
             self.changes_all.clear();
+            self.user_open.clear();
             self.file_hover = None;
             self.checkpoints.clear();
             self.checkpoints_for = None;
@@ -491,10 +496,7 @@ impl ConversationView {
                 },
                 None => div().into_any_element(),
             },
-            RowKind::User(ti) => match self.conversation.turns.get(ti).and_then(|t| t.user.as_ref()) {
-                Some(u) => parts::user_bubble(u, &self.sel, ix, &t),
-                None => div().into_any_element(),
-            },
+            RowKind::User(ti) => self.render_user(ix, ti, &t, cx),
             RowKind::Block { turn, block, first } => {
                 let el = self.render_block(ix, turn, block, &t, window, cx);
                 with_gutter(first.then_some(brand), el, &t)

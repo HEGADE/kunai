@@ -37,7 +37,22 @@ pub fn clock(ms: u64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme) -> AnyElement {
+/// A long message's fold (userfold.rs): the text to show in place of the
+/// whole, whether it fades out at the foot, and the control under it.
+pub struct BubbleFold {
+    pub text: String,
+    pub faded: bool,
+    pub control: AnyElement,
+}
+
+pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme, fold: Option<BubbleFold>) -> AnyElement {
+    let (text, fade, control) = match fold {
+        Some(f) => (f.text, f.faded, Some(f.control)),
+        None => (msg.text.clone(), false, None),
+    };
+    // The fade runs from clear to the bubble's own fill, so the last lines
+    // shown read as "there is more" rather than as the end of the message.
+    let fill: gpui::Hsla = t.me_bg.into();
     div()
         .flex()
         .flex_col()
@@ -58,7 +73,18 @@ pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme) ->
                     .py(px(11.))
                     .text_size(px(15.))
                     .line_height(px(24.))
-                    .child(selectable_text(sel, (row, 0), msg.text.clone(), None)),
+                    .child(
+                        div().relative().child(selectable_text(sel, (row, 0), text, None)).when(fade, |d| {
+                            d.child(
+                                div().absolute().left_0().right_0().bottom_0().h(px(56.)).bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(fill.opacity(0.), 0.),
+                                    gpui::linear_color_stop(fill, 1.),
+                                )),
+                            )
+                        }),
+                    )
+                    .children(control),
             )
         })
         .into_any_element()

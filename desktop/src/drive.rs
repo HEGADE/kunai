@@ -20,6 +20,7 @@
 //                  positive DX scrolls left)
 //   drop:X,Y,PATH  a file dragged in and dropped there
 //   clip:PATH      a PNG put on the clipboard as an image
+//   cliptext:PATH  a file's text put on the clipboard (then ctrl-v pastes it)
 //   clipout:PATH   write the clipboard's text to PATH (what a copy produced)
 //   t:word         type each character of the word ("t:hi" types h, i)
 //   anything else  a keystroke as GPUI spells it: "enter", "cmd-k", "escape"
@@ -180,6 +181,12 @@ async fn run_step(started_on: AnyWindowHandle, step: &str, cx: &mut AsyncApp) {
         let _ = cx.update(|cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
         });
+        return;
+    }
+    // cliptext:PATH -- a file's text put on the clipboard, for a paste to read.
+    if let Some(path) = step.strip_prefix("cliptext:") {
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let _ = cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
         return;
     }
     // clipout:PATH -- the clipboard's text written to a file, to check a copy.
