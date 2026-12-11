@@ -1127,6 +1127,8 @@ impl Shell {
             self.resuming = Some(body.resume.clone());
         }
         let client = self.client_of(&on);
+        // What to put back in the box if the session cannot start.
+        let draft = prompt.as_ref().map(|p| p.text.clone()).unwrap_or_default();
         self.call_on(
             client,
             cx,
@@ -1157,8 +1159,12 @@ impl Shell {
                         }
                         this.kick();
                     }
-                    Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => this.wt_create_failed(&e, cx),
+                    Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => {
+                        this.restore_home_draft(&draft, cx);
+                        this.wt_create_failed(&e, cx)
+                    }
                     Err(e) => {
+                        this.restore_home_draft(&draft, cx);
                         let what = if resuming { "resume" } else { "start" };
                         toast::error(cx, format!("Could not {what} the session"), Some(format!("{e:#}")));
                     }
@@ -1260,7 +1266,10 @@ impl Shell {
             return;
         }
         let Some(cwd) = self.home.project.clone() else {
-            toast::error(cx, "Pick a project folder first", None);
+            // The box cleared itself on Send; give the words back, or a
+            // first prompt is lost to a folder nobody had picked yet.
+            self.restore_home_draft(&text, cx);
+            toast::error(cx, "Pick a project folder first", Some("Choose one under the box, then send again.".into()));
             return;
         };
         let worktree = self.new_worktree(&cwd, cx);
@@ -1278,6 +1287,19 @@ impl Shell {
         };
         let first = if attachments.is_empty() { Command::prompt(text) } else { Command::prompt_with(text, attachments) };
         self.create(self.target.clone(), body, Some(first), worktree, cx);
+    }
+
+    /// Puts a prompt that could not start a session back in the new-session
+    /// box, unless something has been typed there since.
+    fn restore_home_draft(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        self.home_composer.update(cx, |c, cx| {
+            if c.text().trim().is_empty() {
+                c.set_text(text, cx);
+            }
+        });
     }
 
     fn home_pick(&mut self, set: impl FnOnce(&mut HomeState), cx: &mut Context<Self>) {
