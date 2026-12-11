@@ -83,9 +83,9 @@ impl Client {
     /// POST /api/sessions. Returns at once with the session `starting`; the
     /// CLI boots on the server in the background.
     pub fn create_session(&self, body: &CreateSession) -> Result<Meta> {
-        let url = format!("{}/api/sessions", self.base);
-        let mut res = self.agent.post(&url).send_json(body).with_context(|| format!("POST {url}"))?;
-        res.body_mut().read_json().context("decode created session")
+        // Through `call`, so a refusal reads as the server's sentence ("Claude
+        // Code is not installed...") rather than "http status: 409".
+        self.post_json("/api/sessions", Some(&serde_json::to_value(body)?))
     }
 
     /// GET a JSON answer. A refusal comes back as the server's own sentence
