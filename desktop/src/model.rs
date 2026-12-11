@@ -335,6 +335,8 @@ pub struct Queued {
     pub text: String,
     /// The files it carries: a picture sent on its own has no text at all.
     pub attachments: Vec<FileChip>,
+    /// Handed to the running turn (Send now): it reads this at its next step.
+    pub steer: bool,
 }
 
 /// The agent asking before it acts.
@@ -444,7 +446,7 @@ pub fn fixture() -> Conversation {
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: false, tool_use_id: "t-a2".into(), command: false },
             AgentRun { id: "a3".into(), title: "go test ./internal/session/ -run TestRing -count 20".into(), activity: "ok  internal/session 4.112s".into(), elapsed_ms: 9_000, running: true, tool_use_id: "t-a3".into(), command: true },
         ],
-        queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![] }],
+        queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![], steer: false }],
         ..Default::default()
     }
 }

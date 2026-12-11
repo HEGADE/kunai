@@ -1067,6 +1067,8 @@ impl Shell {
     fn on_conversation(&mut self, ev: &ConversationEvent, cx: &mut Context<Self>) {
         match ev {
             ConversationEvent::RemoveQueued(qid) => self.unqueue(qid, cx),
+            // Not optimistic: the server re-announces it as a steer, or refuses.
+            ConversationEvent::SendNowQueued(qid) => self.send(Command::send_now(qid.to_string())),
             // Editing takes the prompt back out of the queue and into the box,
             // so what is sent next is the edited text, never both.
             ConversationEvent::EditQueued(qid) => {

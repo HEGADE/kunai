@@ -86,6 +86,8 @@ impl ConversationView {
     pub(super) fn render_queued(&self, qi: usize, q: crate::model::Queued, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let id = q.id.clone();
         let edit_id = id.clone();
+        let now_id = id.clone();
+        let steer = q.steer;
         let action = |eid: ElementId, name: &'static str| {
             div()
                 .id(eid)
@@ -130,13 +132,25 @@ impl ConversationView {
                     .gap(px(6.))
                     .text_size(px(12.5))
                     .text_color(t.text3)
-                    .child(ic("hourglass-medium", 14., t.text3))
-                    .child("Queued \u{b7} sends when this turn ends")
-                    .child(
+                    .child(ic(if steer { "paper-plane-tilt" } else { "hourglass-medium" }, 14., t.text3))
+                    .child(if steer {
+                        "Sent \u{b7} the agent reads it at its next step"
+                    } else {
+                        "Queued \u{b7} sends when this turn ends"
+                    })
+                    // Once sent the CLI holds it, so there is nothing to edit or cancel.
+                    .when(!steer, |d| d.child(
                         div()
                             .flex()
                             .gap(px(2.))
                             .ml(px(4.))
+                            .child(
+                                action(ElementId::NamedInteger("q-now".into(), qi as u64), "paper-plane-tilt")
+                                    .tooltip(|_, cx| crate::ui::tip::tip("Send now", Some("The running turn reads it at its next step".into()), cx))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ConversationEvent::SendNowQueued(now_id.clone()))
+                                    })),
+                            )
                             .child(action(ElementId::NamedInteger("q-edit".into(), qi as u64), "pencil-simple").on_click(
                                 cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::EditQueued(edit_id.clone()))),
                             ))
@@ -144,7 +158,7 @@ impl ConversationView {
                                 action(ElementId::NamedInteger("q-remove".into(), qi as u64), "x")
                                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::RemoveQueued(id.clone())))),
                             ),
-                    ),
+                    )),
             )
             .into_any_element()
     }

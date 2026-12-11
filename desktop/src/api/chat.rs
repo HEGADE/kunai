@@ -132,6 +132,8 @@ pub struct ChatState {
     nested_stream: HashMap<String, String>,
     /// (queue id, text, files): a queued picture with no words is still a message.
     queued: Vec<(String, String, Vec<FileChip>)>,
+    /// Queue ids handed to the running turn (Send now): the CLI holds them.
+    steering: std::collections::HashSet<String>,
     pub state: String,
     /// Whether a state has actually been heard (hello or a state frame), as
     /// opposed to the seed.
@@ -192,6 +194,7 @@ impl ChatState {
             nested: HashMap::new(),
             nested_stream: HashMap::new(),
             queued: Vec::new(),
+            steering: Default::default(),
             state: "starting".into(),
             heard: false,
             turn_started_ms: None,
@@ -255,6 +258,7 @@ impl ChatState {
         self.nested.clear();
         self.nested_stream.clear();
         self.queued.clear();
+        self.steering.clear();
         self.pending.clear();
         self.error = None;
         self.last_seq = 0;
@@ -298,6 +302,7 @@ impl ChatState {
     /// Optimistically drop a queued prompt, as the web does on cancel.
     pub fn remove_queued(&mut self, queue_id: &str) {
         self.queued.retain(|(id, _, _)| id != queue_id);
+        self.steering.remove(queue_id);
     }
 
     fn set_tool_result(&mut self, ev: &AppEvent) {
@@ -425,7 +430,7 @@ impl ChatState {
                 }
                 for q in ev.queued {
                     let chips = chips_of(&q.attachments);
-                    self.add_queued(&q.queue_id, q.text, chips);
+                    self.add_queued(&q.queue_id, q.text, chips, q.steer);
                 }
                 if ev.loop_.is_some() {
                     self.loop_status = ev.loop_;
@@ -481,7 +486,7 @@ impl ChatState {
             "mode" if !ev.mode.is_empty() => self.mode = ev.mode,
             "queued" => {
                 let chips = chips_of(&ev.attachments);
-                self.add_queued(&ev.queue_id, ev.text, chips)
+                self.add_queued(&ev.queue_id, ev.text, chips, ev.steer)
             }
             "unqueued" => self.remove_queued(&ev.queue_id),
             "tool_result" => self.set_tool_result(&ev),
@@ -605,8 +610,17 @@ impl ChatState {
             .collect();
     }
 
-    fn add_queued(&mut self, id: &str, text: String, attachments: Vec<FileChip>) {
-        if id.is_empty() || self.queued.iter().any(|(q, _, _)| q == id) {
+    fn add_queued(&mut self, id: &str, text: String, attachments: Vec<FileChip>, steer: bool) {
+        if id.is_empty() {
+            return;
+        }
+        // A queue id announced again carries news about it: Send now.
+        if steer {
+            self.steering.insert(id.to_string());
+        } else {
+            self.steering.remove(id);
+        }
+        if self.queued.iter().any(|(q, _, _)| q == id) {
             return;
         }
         self.queued.push((id.to_string(), text, attachments));
@@ -686,7 +700,12 @@ impl ChatState {
             queued: self
                 .queued
                 .iter()
-                .map(|(id, text, files)| Queued { id: Id::from(id.as_str()), text: text.clone(), attachments: files.clone() })
+                .map(|(id, text, files)| Queued {
+                    id: Id::from(id.as_str()),
+                    text: text.clone(),
+                    attachments: files.clone(),
+                    steer: self.steering.contains(id),
+                })
                 .collect(),
             pending: self
                 .pending
@@ -1599,6 +1618,22 @@ mod tests {
         assert_eq!(q.text, "");
         assert_eq!(q.attachments.len(), 1);
         assert_eq!(q.attachments[0].name, "shot.png");
+    }
+
+    // Send now re-announces a queue id with steer set: the bubble stays until
+    // the agent reads it, but says it has gone and offers nothing to cancel.
+    #[test]
+    fn send_now_marks_the_queued_bubble_sent() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"running","high_seq":0}"#), 0);
+        c.apply(ev(r#"{"seq":1,"t":"queued","queue_id":"q1","text":"also this"}"#), 0);
+        assert!(!c.conversation(0, &HashMap::new()).queued[0].steer);
+        c.apply(ev(r#"{"seq":2,"t":"queued","queue_id":"q1","text":"also this","steer":true}"#), 0);
+        let conv = c.conversation(0, &HashMap::new());
+        assert_eq!(conv.queued.len(), 1);
+        assert!(conv.queued[0].steer);
+        c.apply(ev(r#"{"seq":3,"t":"unqueued","queue_id":"q1"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).queued.is_empty());
     }
 
     #[test]

@@ -36,6 +36,9 @@ pub struct AppEvent {
 
     // queued / unqueued
     pub queue_id: String,
+    /// queued: re-announced once Send now handed it to the running turn (it
+    /// can no longer be cancelled). user: that message, read mid-turn.
+    pub steer: bool,
 
     // delta / thinking / user
     pub text: String,
@@ -277,6 +280,11 @@ impl Command {
     /// The answer to an AskUserQuestion: an allow carrying the chosen answers.
     pub fn answer(request_id: impl Into<String>, answers: std::collections::BTreeMap<String, String>) -> Self {
         Command { answers: Some(answers), ..Command::permission(request_id, true, false) }
+    }
+    /// What the web's ChatConnection.sendNow sends: hand a queued prompt to the
+    /// running turn, which reads it at its next step.
+    pub fn send_now(queue_id: impl Into<String>) -> Self {
+        Command { t: "send_now".into(), queue_id: queue_id.into(), ..Default::default() }
     }
     /// What the web's ChatConnection.cancelQueued sends.
     pub fn cancel_queued(queue_id: impl Into<String>) -> Self {

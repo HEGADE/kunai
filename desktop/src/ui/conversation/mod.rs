@@ -56,6 +56,8 @@ use std::time::{Duration, Instant};
 
 pub enum ConversationEvent {
     EditQueued(Id),
+    /// Hand a queued prompt to the running turn now.
+    SendNowQueued(Id),
     RemoveQueued(Id),
     /// An answer to a permission ask; `always` allows that tool for the session.
     Answer { id: Id, allow: bool, always: bool },
