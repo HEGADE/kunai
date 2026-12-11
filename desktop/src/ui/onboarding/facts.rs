@@ -115,7 +115,7 @@ pub fn read(server: &str) -> Facts {
     if local && stats.is_ok() {
         match starts_at_login() {
             Some(true) => server_lines.push(Check::ok(at_login_line())),
-            Some(false) => server_lines.push(Check::missing("it does not start at login yet; install.sh sets that up")),
+            Some(false) => server_lines.push(Check::missing(not_at_login_line())),
             None => {}
         }
     }
@@ -147,6 +147,19 @@ pub fn read(server: &str) -> Facts {
 /// The tick for a server that starts when this person logs in.
 fn at_login_line() -> &'static str {
     if cfg!(target_os = "macos") { "starts with your Mac" } else { "starts at login" }
+}
+
+/// The advice for a server that does not start at login, in terms of what a
+/// person with this app has in front of them: they never ran install.sh, so
+/// it is not named. On a Mac the app registers its own background part, and
+/// the switch for it is in Login Items; on Linux the app starts no server,
+/// so the server has to be made a service of its own.
+fn not_at_login_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "it does not start with your Mac yet. Turn kunai on in System Settings > General > Login Items."
+    } else {
+        "it does not start at login yet, so it stops when you log out. Run it as a systemd user service to keep it up."
+    }
 }
 
 /// "2.1.325 (Claude Code)" as "2.1.325".
