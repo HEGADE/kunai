@@ -51,7 +51,12 @@ func codexProfileLimits(proxy *codex.Proxy, env map[string]string) codex.Context
 
 func (s *Server) prepareCodexProfile(ctx context.Context, prof CLIProfile) CLIProfile {
 	proxy := s.nativeCodex.cachedProxy()
-	if proxy == nil || prof.Env["ANTHROPIC_BASE_URL"] != s.nativeCodex.BaseURL() {
+	// A profile with no base URL is a Claude account, never Codex. Without
+	// this, a proxy that exists but has no port yet reports "" too, the two
+	// matched, and the nil Env of a plain Claude profile was written to: every
+	// session create panicked on a machine that also had a Codex login.
+	base := prof.Env["ANTHROPIC_BASE_URL"]
+	if proxy == nil || base == "" || base != s.nativeCodex.BaseURL() {
 		return prof
 	}
 	proxy.RefreshModels(ctx)
