@@ -3,6 +3,8 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -484,6 +486,13 @@ func TestConcurrentCreatesOfOneIDLeaveOne(t *testing.T) {
 	m := NewManager()
 	defer m.CloseAll()
 	const id = "11111111-2222-4333-8444-555555555555"
+	// The stand-in CLI must outlive the race. /bin/true exited at once, so the
+	// winner could end and be reaped before a later create ran, which then won
+	// honestly and failed the test about once in a hundred runs.
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	won := 0
@@ -491,7 +500,7 @@ func TestConcurrentCreatesOfOneIDLeaveOne(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := m.Create(t.Context(), CreateOptions{Cwd: t.TempDir(), SessionID: id, Bin: "/bin/true"}); err == nil {
+			if _, err := m.Create(t.Context(), CreateOptions{Cwd: t.TempDir(), SessionID: id, Bin: bin}); err == nil {
 				mu.Lock()
 				won++
 				mu.Unlock()
