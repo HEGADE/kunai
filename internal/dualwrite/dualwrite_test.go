@@ -179,3 +179,40 @@ func TestHasMessage(t *testing.T) {
 		t.Error("a prefix, an empty uuid or no path matched")
 	}
 }
+
+// An account's Bin may be a wrapper that runs claude as a child. That CLI's
+// parent is the session's own process, not kunai, and it must still count as
+// kunai's: otherwise every session on a wrapped account holds itself.
+func TestWrappedSessionIsOurs(t *testing.T) {
+	const id = "f3b37980-7283-490d-91f6-d7f7f69fa36c"
+	dir := writeRegistry(t, map[string]string{
+		"300.json": `{"pid":300,"sessionId":"` + id + `","entrypoint":"sdk-cli"}`,
+		"400.json": `{"pid":400,"sessionId":"` + id + `","entrypoint":"cli"}`,
+	})
+	fakeProcs(t, map[int]procInfo{
+		300: {alive: true, ppid: 250}, // claude, child of the wrapper 250
+		400: {alive: true, ppid: 380}, // a terminal: shell 380, under login 1
+	})
+	oldParent := parentOf
+	parentOf = func(pid int) int {
+		switch pid {
+		case 250:
+			return 1000 // the wrapper is kunai's child
+		case 380:
+			return 1
+		}
+		return 0
+	}
+	t.Cleanup(func() { parentOf = oldParent })
+	// ours names the wrapper, which is the pid the session records.
+	ours := func(pid int) bool { return pid == 250 }
+	got := Holders(dir, id, ours)
+	if len(got) != 1 || got[0].PID != 400 {
+		t.Fatalf("holders = %+v, want only the terminal", got)
+	}
+	// Even without the session's pid, the walk reaches kunai itself.
+	got = Holders(dir, id, nil)
+	if len(got) != 1 || got[0].PID != 400 {
+		t.Fatalf("without ours: holders = %+v, want only the terminal", got)
+	}
+}

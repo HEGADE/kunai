@@ -159,7 +159,7 @@ func holderOf(e entry, ours func(pid int) bool) (Holder, bool) {
 		return Holder{}, false
 	}
 	pi := probe(e)
-	if !pi.alive || pi.ppid == selfPID {
+	if !pi.alive || descendsFromUs(pi.ppid, ours) {
 		return Holder{}, false
 	}
 	h := Holder{PID: e.PID, Terminal: e.Entrypoint == "cli"}
@@ -203,6 +203,28 @@ func ForeignWrites(chunk []byte, cutoff time.Time) (n int, last time.Time) {
 		}
 	}
 	return n, last
+}
+
+// maxAncestry bounds the walk up the process tree. A wrapped account binary
+// adds a level or two; anything deeper is not one of kunai's spawns.
+const maxAncestry = 6
+
+// parentOf is a pid's parent, 0 when it cannot be read. A var for tests.
+var parentOf = parentPID
+
+// descendsFromUs reports whether a process whose parent is ppid was started by
+// this kunai, directly or through a wrapper. An account's Bin may be a script
+// that runs `claude` as a child rather than exec'ing it, and then the CLI's
+// parent is the wrapper (the session's own process), not kunai: without this
+// walk kunai's own session would look like somebody else's and hold itself.
+func descendsFromUs(ppid int, ours func(pid int) bool) bool {
+	for i := 0; i < maxAncestry && ppid > 1; i++ {
+		if ppid == selfPID || (ours != nil && ours(ppid)) {
+			return true
+		}
+		ppid = parentOf(ppid)
+	}
+	return false
 }
 
 // CompleteLines trims chunk to its last newline, so a line still being written

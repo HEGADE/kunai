@@ -23,3 +23,16 @@ func probeProcess(e entry) procInfo {
 	}
 	return procInfo{alive: true, ppid: ppid}
 }
+
+// parentPID reads a pid's parent from /proc/<pid>/stat, 0 when it cannot.
+func parentPID(pid int) int {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	_, ppid, _, ok := parseStat(string(b))
+	if !ok {
+		return 0
+	}
+	return ppid
+}
