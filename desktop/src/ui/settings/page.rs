@@ -35,7 +35,16 @@ impl SettingsView {
     /// "MacBook > Accounts", or "This app" and where it applies.
     fn render_crumb(&self) -> AnyElement {
         let l = look();
-        let row = div().flex().items_center().gap(px(7.)).mb(px(14.)).text_size(px(look::LABEL)).text_color(l.text3).whitespace_nowrap();
+        let row = div()
+            .h(px(15.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .mb(px(14.))
+            .text_size(px(look::LABEL))
+            .line_height(px(15.))
+            .text_color(l.text3)
+            .whitespace_nowrap();
         let strong = |t: String| div().font_weight(FontWeight::MEDIUM).text_color(l.text2).child(t);
         if self.tab.is_app() {
             let row = row.child(ico("line-monitor", 14., l.text3)).child(strong("This app".into()));
@@ -64,7 +73,7 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .child(div().text_size(px(22.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(l.text).child(self.tab.name()))
-                    .child(div().mt(px(3.)).text_size(px(13.)).text_color(l.text2).child(subtitle(self.tab))),
+                    .child(div().mt(px(3.)).text_size(px(13.)).line_height(px(16.)).text_color(l.text2).child(subtitle(self.tab))),
             )
             .into_any_element()
     }

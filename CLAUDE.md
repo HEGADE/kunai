@@ -2667,6 +2667,19 @@ workspace and is not part of the Go build or the release workflow yet.
   box's own binding for the same key still wins and an item greys out where
   nothing can take it. Shell items have a global fallback so they work with
   the quick panel in front. `set_menus` draws nothing on Linux or Windows.
+- **Settings is a place, not a panel** (`ui/settings/`): opening it swaps
+  the sidebar for a tree and the screen for the page picked in it; Back to
+  sessions or Escape swaps them back, and up and down move through the tree.
+  The tree is This app (Appearance, Voice, Quick panel, Updates) and then
+  every machine with its five pages. Only the machine the window is pointed
+  at is open and every other one is folded to one row; a fold set by hand
+  holds for the session, and picking another machine's page opens it and
+  folds the one it replaced (`tree.rs`, pure and tested). Its guides are
+  the session sidebar's own code (`ui/treeguide.rs`). Every row is 52px: a
+  16px outline icon (`assets/icons/line-*.svg`), the label, and one fixed
+  240px column every value, drop-down, switch and link sits in (`look.rs`
+  holds the numbers). Flows stay inline in their group, never in a dialog.
+  `--fixture` seeds a three-machine fleet so it can be shot without a server.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

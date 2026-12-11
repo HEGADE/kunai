@@ -208,12 +208,13 @@ impl SettingsView {
                     .px(px(8.))
                     .mb(px(8.))
                     .text_size(px(18.))
+                    .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(l.text)
                     .child("Settings"),
             );
 
-        let mut list = div().id("settings-tree").flex_1().min_h_0().overflow_y_scroll().mt(px(6.)).flex().flex_col();
+        let mut list = div().id("settings-tree").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
         for (i, r) in self.tree_rows().into_iter().enumerate() {
             let gap = i > 0 && r.depth == 0;
             list = list.child(self.tree_row(r, gap, cx));
