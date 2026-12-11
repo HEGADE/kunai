@@ -31,6 +31,8 @@ type driver interface {
 	Events() <-chan claude.Event
 	SendUser(content any) error
 	SendUserText(text string) error
+	// SendUserSteer writes a message into the running turn (see steer.go).
+	SendUserSteer(content any, uuid string) error
 	Resolve(requestID string, r claude.PermissionResult) error
 	Interrupt() error
 	SetModel(model string) error
@@ -106,6 +108,8 @@ type Session struct {
 	buf             *ring
 	subs            map[*Subscriber]struct{}
 	queue           []*queuedPrompt // prompts waiting for the running turn to end
+	canSteer        bool            // the CLI reports a steer's fate (msg_lifecycle_v1); see steer.go
+	steerTurnOver   bool            // a result arrived with a steer unread; its turn is next
 	projects        []project.Info  // codebases this session has been given context for
 	loop            *loopRun        // self-prompting run, if one was ever started
 	lastText        string          // the newest assistant text this turn, for the loop's promise
@@ -349,6 +353,7 @@ func (s *Session) pump() {
 			}
 			booting := s.state == StateStarting
 			s.mu.Unlock()
+			s.noteCapabilities(ev.Raw)
 			if booting {
 				s.setState(StateIdle)
 			}
@@ -450,11 +455,19 @@ func (s *Session) pump() {
 		case claude.EventSystem:
 			s.onSystem(ev.Raw)
 
+		case claude.EventCommand:
+			s.onCommand(ev.Command)
+
 		case claude.EventResult:
 			// Before the turn is announced as over, so the board never shows a
 			// foreground agent still running under a reply that has finished.
 			s.updateAgents(func(b *agentBoard, now time.Time) bool { return b.endTurn(now) })
-			s.setState(StateIdle)
+			// A steer the turn never read becomes the CLI's next turn, so this
+			// result is not the end of the work: stay running for it (steer.go).
+			carries := s.turnCarriesOver()
+			if !carries {
+				s.setState(StateIdle)
+			}
 			res := s.turnResult(ev.Raw)
 			s.broadcast(res)
 			// A turn the subscription window rejected does not always arrive as a
@@ -470,6 +483,9 @@ func (s *Session) pump() {
 				}
 			} else {
 				s.clearWall() // a turn that ran is proof the window is not spent
+			}
+			if carries {
+				break
 			}
 			// Only tell you the work is done when nothing is queued behind it —
 			// otherwise the next prompt starts immediately and it isn't. A running
@@ -656,6 +672,7 @@ type queuedPrompt struct {
 	label       string // what the queue shows, when the text itself is not for reading
 	silent      bool   // context handed to the model; another event already stands for it
 	from        Origin // who sent it; empty is the owner. See origin.go.
+	steerID     string // set once handed to the running turn (steer.go); the CLI holds it now
 }
 
 // Prompt sends a user turn, or queues it if a turn is already running. The
@@ -827,12 +844,19 @@ func (s *Session) Projects() []project.Info {
 // after every result, so a queue runs itself down without a client attached.
 func (s *Session) drainQueue() {
 	s.mu.Lock()
-	if s.closed || s.state != StateIdle || len(s.queue) == 0 {
+	next := -1
+	for i, it := range s.queue {
+		if it.steerID == "" { // a steer is already the CLI's; never send it twice
+			next = i
+			break
+		}
+	}
+	if s.closed || s.state != StateIdle || next < 0 {
 		s.mu.Unlock()
 		return
 	}
-	q := s.queue[0]
-	s.queue = s.queue[1:]
+	q := s.queue[next]
+	s.queue = append(s.queue[:next:next], s.queue[next+1:]...)
 	s.emitLocked(s.sequenceLocked(AppEvent{T: EvUnqueued, QueueID: q.ID}))
 	userSeq := s.startTurnLocked(q)
 	s.mu.Unlock()
@@ -847,7 +871,7 @@ func (s *Session) drainQueue() {
 func (s *Session) CancelQueued(id string) {
 	s.mu.Lock()
 	for i, q := range s.queue {
-		if q.ID == id {
+		if q.ID == id && q.steerID == "" { // a steer is the CLI's now; Stop is how to withdraw it
 			s.queue = append(s.queue[:i:i], s.queue[i+1:]...)
 			s.emitLocked(s.sequenceLocked(AppEvent{T: EvUnqueued, QueueID: id}))
 			break
@@ -862,6 +886,7 @@ func (s *Session) dropQueueLocked() {
 		s.emitLocked(s.sequenceLocked(AppEvent{T: EvUnqueued, QueueID: q.ID}))
 	}
 	s.queue = nil
+	s.steerTurnOver = false
 }
 
 func newQueueID() string {
@@ -1030,7 +1055,7 @@ func (s *Session) Attach(afterSeq uint64) (hello AppEvent, backlog []AppEvent, s
 	// the events — or attached late — still sees what is waiting to run.
 	queued := make([]AppEvent, 0, len(s.queue))
 	for _, q := range s.queue {
-		queued = append(queued, AppEvent{T: EvQueued, QueueID: q.ID, Text: q.Text, Attachments: q.Attachments})
+		queued = append(queued, AppEvent{T: EvQueued, QueueID: q.ID, Text: q.Text, Attachments: q.Attachments, Steer: q.steerID != ""})
 	}
 	hello = AppEvent{
 		T:             EvHello,

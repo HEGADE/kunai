@@ -163,10 +163,10 @@ func TestShareHelloSaysNothingAboutTheMachine(t *testing.T) {
 	}
 }
 
-// The three-command allowlist. Everything else a websocket client can normally
+// The four-command allowlist (send_now only hurries the guest's own message). Everything else a websocket client can normally
 // send is refused, whatever the tier and whoever is asking.
 func TestGuestCommandAllowlistIsPositive(t *testing.T) {
-	allowed := []string{session.CmdPrompt, session.CmdInterrupt, session.CmdCancelQueued}
+	allowed := []string{session.CmdPrompt, session.CmdInterrupt, session.CmdCancelQueued, session.CmdSendNow}
 	for _, c := range allowed {
 		if !guestCommands[c] {
 			t.Errorf("%q should be available to a guest", c)

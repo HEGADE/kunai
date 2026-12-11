@@ -1773,6 +1773,24 @@ Behavioral invariants that were bugs before (do not regress):
 - A prompt sent while a turn runs is **queued in the session**, not the client: the
   phone may be gone. `Prompt` claims the turn under the same lock that tested for it,
   or a second prompt races into the CLI mid-stream. Stop clears the queue.
+- **Send now steers the running turn** (`internal/session/steer.go`). A prompt
+  sent mid-turn still QUEUES by default (nothing changed for anyone); Send now on
+  a queued row, or Ctrl/Cmd+Enter (`prompt` with `now`), writes it to the CLI at
+  once. Measured against CLI 2.1.345: a user message written to stdin mid-turn
+  with no `priority` (the default, `next`) is folded into the running turn at the
+  next tool boundary ("The user sent a new message while you were working"), the
+  agent acts on it one step later, same turn. `now` instead ENDS the turn at that
+  boundary and starts a new one; `later` waits for the turn to end; so neither is
+  used. The hard case is a steer that lands after the last tool call: the turn
+  ends without reading it and the CLI starts a turn of its own for it. Only the
+  steer's uuid can tell those apart, via `command_lifecycle` frames (`started`
+  before the result = read mid-turn, after = its own turn), so a result with a
+  steer outstanding does not idle the session and that `started` opens the next
+  turn like a sent prompt. Gated on the `msg_lifecycle_v1` init capability: a CLI
+  without it refuses Send now rather than start turns kunai cannot see. A steer
+  is the CLI's once sent, so cancel no longer applies and Stop withdraws it with
+  `cancel_queued:true` on the interrupt. A resumed transcript records it as a
+  `queued_command` attachment, which `parseSeedTurns` seeds as a user turn.
 - The scheduler **reserves an occurrence and saves it before firing**. Marking a
   job fired afterwards meant a restart mid-fire re-ran it, which duplicated a
   session. At-most-once is the deliberate choice: a missed run beats two agents.

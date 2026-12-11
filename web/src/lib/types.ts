@@ -297,6 +297,9 @@ export interface AppEvent {
   loop?: LoopStatus
   // queued / unqueued: a prompt parked until the running turn ends
   queue_id?: string
+  // queued: re-announced with steer once Send now has handed it to the running
+  // turn (it can no longer be cancelled). user: that message, read mid-turn.
+  steer?: boolean
   // delta / thinking / user / error
   text?: string
   message?: string
@@ -404,7 +407,8 @@ export interface Attachment {
 export type PermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypassPermissions'
 
 export type Command =
-  | { t: 'prompt'; text: string; attachments?: Attachment[] }
+  // now: while a turn runs, hand it to that turn instead of queueing behind it
+  | { t: 'prompt'; text: string; attachments?: Attachment[]; now?: boolean }
   | {
       t: 'permission'
       request_id: string
@@ -416,6 +420,7 @@ export type Command =
   | { t: 'set_model'; model: string }
   | { t: 'set_mode'; mode: PermissionMode }
   | { t: 'cancel_queued'; queue_id: string }
+  | { t: 'send_now'; queue_id: string }
   | { t: 'add_project'; path: string }
   | { t: 'start_loop'; loop: LoopConfig }
   | { t: 'stop_loop' }

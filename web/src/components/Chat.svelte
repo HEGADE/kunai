@@ -429,10 +429,12 @@
   function removeAttachment(id: string) {
     attachments = attachments.filter((a) => a.id !== id)
   }
-  function send() {
+  // now: while a turn runs, hand the message to that turn (it reads it at its
+  // next step) rather than queueing it for after. Ctrl/Cmd+Enter.
+  function send(now = false) {
     const t = draft.trim()
     if ((!t && attachments.length === 0) || chat.status !== 'online') return
-    chat.sendPrompt(t, attachments)
+    chat.sendPrompt(t, attachments, now && running)
     draft = ''
     attachments = []
     if (textarea) textarea.style.height = 'auto'
@@ -452,7 +454,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !isTouch) {
       e.preventDefault()
-      send()
+      send(e.ctrlKey || e.metaKey)
     }
   }
   function grow() {
@@ -997,10 +999,10 @@
         <button
           class="send"
           class:ready={draft.trim() || attachments.length}
-          onclick={send}
+          onclick={() => send()}
           disabled={(!draft.trim() && attachments.length === 0) || chat.status !== 'online'}
           aria-label={running ? 'Queue message' : 'Send'}
-          title={running ? 'Queue this for when the current turn finishes' : 'Send'}>↑</button>
+          title={running ? 'Queue this for when the current turn finishes (Ctrl+Enter sends it to the running turn now)' : 'Send'}>↑</button>
       </div>
       {/if}
     </div>

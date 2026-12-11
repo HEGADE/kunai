@@ -38,6 +38,8 @@ export interface QueuedPrompt {
   queue_id: string
   text: string
   attachments?: Attachment[]
+  // steer: handed to the running turn (Send now), read at its next step
+  steer?: boolean
 }
 
 export interface PendingPermission {
@@ -688,10 +690,14 @@ export class ChatConnection {
 
   private addQueued(ev: AppEvent) {
     if (!ev.queue_id) return
-    if (this.queued.some((q) => q.queue_id === ev.queue_id)) return
+    // A queue id announced again carries news about it (Send now), so update.
+    if (this.queued.some((q) => q.queue_id === ev.queue_id)) {
+      this.queued = this.queued.map((q) => (q.queue_id === ev.queue_id ? { ...q, steer: !!ev.steer } : q))
+      return
+    }
     this.queued = [
       ...this.queued,
-      { queue_id: ev.queue_id, text: ev.text ?? '', attachments: ev.attachments },
+      { queue_id: ev.queue_id, text: ev.text ?? '', attachments: ev.attachments, steer: !!ev.steer },
     ]
   }
 
@@ -710,6 +716,13 @@ export class ChatConnection {
 
   stopLoop() {
     this.send({ t: 'stop_loop' })
+  }
+
+  // sendNow hands a queued prompt to the running turn, which reads it at its
+  // next step instead of after it ends. Not optimistic: a CLI that cannot take
+  // it refuses, and the prompt simply stays queued.
+  sendNow(queue_id: string) {
+    this.send({ t: 'send_now', queue_id })
   }
 
   cancelQueued(queue_id: string) {
@@ -736,10 +749,15 @@ export class ChatConnection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(cmd))
   }
 
-  sendPrompt(text: string, attachments: Attachment[] = []) {
+  sendPrompt(text: string, attachments: Attachment[] = [], now = false) {
     const t = text.trim()
     if (!t && attachments.length === 0) return
-    this.send({ t: 'prompt', text: t, attachments: attachments.length ? attachments : undefined })
+    this.send({
+      t: 'prompt',
+      text: t,
+      attachments: attachments.length ? attachments : undefined,
+      now: now || undefined,
+    })
   }
 
   resolve(

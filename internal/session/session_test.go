@@ -21,6 +21,7 @@ type fakeDriver struct {
 	resolved  map[string]claude.PermissionResult
 	prompts   []string
 	interrupt int
+	steers    []string // uuids of messages written into a running turn
 }
 
 func newFakeDriver() *fakeDriver {
@@ -37,6 +38,12 @@ var errFakeClosed = errors.New("claude: session closed")
 
 func (f *fakeDriver) SendUser(content any) error {
 	return f.send("")
+}
+func (f *fakeDriver) SendUserSteer(content any, uuid string) error {
+	f.mu.Lock()
+	f.steers = append(f.steers, uuid)
+	f.mu.Unlock()
+	return f.send(content.(string))
 }
 func (f *fakeDriver) SendUserText(text string) error {
 	return f.send(text)

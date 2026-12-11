@@ -58,6 +58,11 @@ type AppEvent struct {
 	// "queued" / "unqueued": a prompt parked until the current turn ends. It is
 	// unqueued when it starts running (a "user" event follows) or is cancelled.
 	QueueID string `json:"queue_id,omitempty"`
+	// Steer marks a prompt sent into the RUNNING turn (Send now). On "queued"
+	// it re-announces an existing queue id: the message has gone to the agent
+	// and is read at its next step, so it can no longer be cancelled. On "user"
+	// it is that message landing where the agent read it, inside the turn.
+	Steer bool `json:"steer,omitempty"`
 
 	// "delta" / "thinking" / "user"
 	Text string `json:"text,omitempty"`
@@ -307,6 +312,9 @@ type Command struct {
 	// "prompt"
 	Text        string       `json:"text,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
+	// Now hands the prompt to the running turn instead of queueing it behind
+	// (steer.go). With no turn running it is an ordinary prompt.
+	Now bool `json:"now,omitempty"`
 
 	// "permission"
 	RequestID string `json:"request_id,omitempty"`
@@ -322,7 +330,7 @@ type Command struct {
 	// "set_mode"
 	Mode string `json:"mode,omitempty"`
 
-	// "cancel_queued"
+	// "cancel_queued" / "send_now"
 	QueueID string `json:"queue_id,omitempty"`
 
 	// "add_project"
@@ -340,6 +348,7 @@ const (
 	CmdSetModel     = "set_model"
 	CmdSetMode      = "set_mode"
 	CmdCancelQueued = "cancel_queued"
+	CmdSendNow      = "send_now" // hand a queued prompt to the running turn
 	CmdAddProject   = "add_project"
 	CmdStartLoop    = "start_loop"
 	CmdStopLoop     = "stop_loop"

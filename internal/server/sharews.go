@@ -38,6 +38,7 @@ var guestCommands = map[string]bool{
 	session.CmdPrompt:       true,
 	session.CmdInterrupt:    true,
 	session.CmdCancelQueued: true,
+	session.CmdSendNow:      true,
 }
 
 // shareWSPing keeps a guest's socket alive through a proxy that would otherwise
@@ -217,6 +218,10 @@ func (g *shareGate) runGuestCommand(sess *session.Session, token, device string,
 		// Same shape at a smaller scale: the queue ids are broadcast to everyone
 		// attached, so without an origin check a guest could cancel the owner's.
 		return sess.CancelQueuedFrom(cmd.QueueID, session.FromGuest)
+
+	case session.CmdSendNow:
+		// Their own queued message only, for the same reason.
+		return sess.SendNowFrom(cmd.QueueID, session.FromGuest)
 	}
 	return nil
 }

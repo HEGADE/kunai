@@ -730,11 +730,27 @@ func parseSeedTurns(data []byte) []session.SeedTurn {
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
+			// A message sent into a running turn (Send now) is written as a
+			// queued_command attachment where the agent read it, not as a user
+			// record, so without this a resumed session lost it.
+			Attachment *struct {
+				Type        string `json:"type"`
+				Prompt      any    `json:"prompt"`
+				CommandMode string `json:"commandMode"`
+			} `json:"attachment"`
 		}
 		if json.Unmarshal(sc.Bytes(), &v) != nil {
 			continue
 		}
 		switch v.Type {
+		case "attachment":
+			if a := v.Attachment; a != nil && a.Type == "queued_command" && a.CommandMode == "prompt" {
+				if t, ok := a.Prompt.(string); ok {
+					if t = strings.TrimSpace(t); t != "" && !strings.HasPrefix(t, "<") {
+						turns = append(turns, session.SeedTurn{Role: "user", Text: t})
+					}
+				}
+			}
 		case "system":
 			// Mark where the conversation was summarised, so a resumed session shows
 			// the same boundary a live one does — and never the summary itself.
