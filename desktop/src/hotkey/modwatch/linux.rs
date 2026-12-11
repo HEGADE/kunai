@@ -114,6 +114,12 @@ pub fn problem() -> Option<super::Problem> {
 
 pub fn poll() {}
 
+/// Raw XInput 2 events are not lost the way a Mac monitor's can be, so the
+/// watchdog has nothing to check against here.
+pub fn held(_: u32) -> Option<bool> {
+    None
+}
+
 /// Which key of `kind` is held now, asked of the X server directly.
 pub fn side_of(kind: ModKind) -> Option<Side> {
     if wayland() {

@@ -12,6 +12,18 @@
 //   for `HOLD_MS`, and ends on its release. Another key pressed before then
 //   cancels it, so Ctrl+C never starts one; once it has started, keys pressed
 //   while holding do not end it, only letting go does.
+//
+// Every rule above reads `down`, the keys held right now as the watcher was
+// told, so a release it was never told about is not a small error: a key
+// left in `down` makes every later press of the modifier "not alone", and
+// the shortcut stops working with nothing to say why. Releases do go
+// missing (a key let go while another app has secure keyboard entry on, or
+// while focus is moving between apps, or swallowed by somebody else's
+// shortcut), so `sync` checks `down` against what the system says is held
+// and forgets what is not. The target is only forgotten once the system has
+// been seen to report it held during this press: a key that some remapping
+// tool makes look like Option never shows in the system's own state, and
+// ending a hold the person is still making would be worse than the bug.
 
 use crate::hotkey::spec::Modifier;
 use std::collections::HashSet;
@@ -64,12 +76,22 @@ pub struct Machine {
     /// Which of those are the target (two, for an either-side target held
     /// on both sides).
     target_down: HashSet<u32>,
+    /// Target keys the system has confirmed held during this press, and so
+    /// may be forgotten once it says they are not.
+    confirmed: HashSet<u32>,
     phase: Phase,
+}
+
+/// What `sync` changed: how many keys it forgot, and what the owner is told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    pub forgot: usize,
+    pub out: Option<Out>,
 }
 
 impl Machine {
     pub fn new(target: Modifier, mode: Mode) -> Machine {
-        Machine { target, mode, down: HashSet::new(), target_down: HashSet::new(), phase: Phase::Idle }
+        Machine { target, mode, down: HashSet::new(), target_down: HashSet::new(), confirmed: HashSet::new(), phase: Phase::Idle }
     }
 
     pub fn target(&self) -> (Modifier, Mode) {
@@ -83,6 +105,17 @@ impl Machine {
     /// Whether `tick` has anything to do soon (a hold waiting to begin).
     pub fn waiting(&self) -> bool {
         self.mode == Mode::Hold && matches!(self.phase, Phase::Armed(_))
+    }
+
+    /// Whether anything is held or under way, so worth checking against the
+    /// system.
+    pub fn busy(&self) -> bool {
+        self.phase != Phase::Idle || !self.down.is_empty()
+    }
+
+    /// Whether `code` is held, as far as this machine knows.
+    pub fn holds(&self, code: u32) -> bool {
+        self.down.contains(&code)
     }
 
     pub fn down(&mut self, k: Key, now: u64) -> Option<Out> {
@@ -112,6 +145,7 @@ impl Machine {
         }
         // An either-side target still held on the other side.
         self.target_down.remove(&k.code);
+        self.confirmed.remove(&k.code);
         if !self.target_down.is_empty() {
             return Vec::new();
         }
@@ -135,10 +169,52 @@ impl Machine {
         None
     }
 
+    /// Checks what this machine believes is held against the system:
+    /// `held(code)` is Some(true) or Some(false) when the system can say, and
+    /// None when it cannot (then nothing is forgotten). A key the system says
+    /// is up had its release lost, and is forgotten; if that ends the target,
+    /// a hold under way ends with it.
+    pub fn sync(&mut self, held: impl Fn(u32) -> Option<bool>) -> Synced {
+        let mut forgot = 0;
+        let stale: Vec<u32> = self.down.iter().copied().filter(|c| !self.target_down.contains(c) && held(*c) == Some(false)).collect();
+        for c in stale {
+            self.down.remove(&c);
+            forgot += 1;
+        }
+        if self.target_down.is_empty() {
+            return Synced { forgot, out: None };
+        }
+        let mut gone = Vec::new();
+        for &c in &self.target_down {
+            match held(c) {
+                Some(true) => {
+                    self.confirmed.insert(c);
+                }
+                Some(false) if self.confirmed.contains(&c) => gone.push(c),
+                _ => {}
+            }
+        }
+        for c in &gone {
+            self.down.remove(c);
+            self.target_down.remove(c);
+            self.confirmed.remove(c);
+            forgot += 1;
+        }
+        let mut out = None;
+        if !gone.is_empty() && self.target_down.is_empty() {
+            // The release that was lost: a hold ends, anything else is over.
+            if std::mem::replace(&mut self.phase, Phase::Idle) == Phase::Holding {
+                out = Some(Out::Release);
+            }
+        }
+        Synced { forgot, out }
+    }
+
     /// Forget everything held (the watcher lost track, or was paused).
     pub fn reset(&mut self) -> Option<Out> {
         self.down.clear();
         self.target_down.clear();
+        self.confirmed.clear();
         let was = std::mem::replace(&mut self.phase, Phase::Idle);
         (was == Phase::Holding).then_some(Out::Release)
     }
@@ -249,6 +325,108 @@ mod tests {
         m.down(K, 1050);
         assert_eq!(m.tick(1400), None, "Option+K is not a hold");
         assert_eq!(m.up(RALT, 1500), vec![]);
+    }
+
+    /// What the system says is held, for `sync`.
+    fn system(held: &[Key]) -> impl Fn(u32) -> Option<bool> + '_ {
+        move |c| Some(held.iter().any(|k| k.code == c))
+    }
+
+    #[test]
+    fn a_lost_release_of_another_key_no_longer_spoils_every_hold() {
+        // Cmd went down in kunai, was let go where the watcher could not
+        // see (another app had secure keyboard entry on).
+        const LCMD: Key = Key { code: 55, modifier: Some(Modifier::new(ModKind::Cmd, Side::Left)) };
+        let mut m = hold();
+        m.down(LCMD, 0);
+        // Without a check, every later hold is "Cmd+Option" and never begins.
+        m.down(RALT, 1000);
+        assert_eq!(m.tick(1000 + HOLD_MS), None);
+        m.up(RALT, 1500);
+        assert!(m.busy(), "Cmd is still believed held");
+        // The check before a press forgets it, and the hold works again.
+        assert_eq!(m.sync(system(&[])), Synced { forgot: 1, out: None });
+        assert!(!m.busy());
+        m.down(RALT, 2000);
+        assert_eq!(m.tick(2000 + HOLD_MS), Some(Out::Press));
+        assert_eq!(m.up(RALT, 2600), vec![Out::Release]);
+    }
+
+    #[test]
+    fn a_key_still_held_is_kept() {
+        let mut m = hold();
+        m.down(LCTRL, 0);
+        assert_eq!(m.sync(system(&[LCTRL])), Synced::default());
+        m.down(RALT, 100);
+        assert_eq!(m.tick(100 + HOLD_MS), None, "Ctrl really is held: not alone");
+    }
+
+    #[test]
+    fn a_system_that_cannot_say_forgets_nothing() {
+        let mut m = hold();
+        m.down(K, 0);
+        assert_eq!(m.sync(|_| None), Synced::default());
+        assert!(m.busy());
+    }
+
+    #[test]
+    fn a_lost_release_of_the_hold_ends_it() {
+        let mut m = hold();
+        m.down(RALT, 0);
+        assert_eq!(m.tick(HOLD_MS), Some(Out::Press));
+        // The watchdog sees it held, then let go with no release reported.
+        assert_eq!(m.sync(system(&[RALT])), Synced::default());
+        assert_eq!(m.sync(system(&[])), Synced { forgot: 1, out: Some(Out::Release) });
+        assert!(!m.busy());
+        // And the next press is a press, not a repeat of the stuck one.
+        m.down(RALT, 5000);
+        assert_eq!(m.tick(5000 + HOLD_MS), Some(Out::Press));
+    }
+
+    #[test]
+    fn a_hold_the_system_never_saw_is_not_ended() {
+        // A remapped key looks like Option to the watcher and never shows in
+        // the system's own state: the hold the person is making stands.
+        let mut m = hold();
+        m.down(RALT, 0);
+        assert_eq!(m.tick(HOLD_MS), Some(Out::Press));
+        assert_eq!(m.sync(system(&[])), Synced::default());
+        assert_eq!(m.up(RALT, 900), vec![Out::Release]);
+    }
+
+    #[test]
+    fn a_press_after_a_lost_release_starts_over() {
+        // Option+K, then Option let go unseen: the machine is stuck spoiled,
+        // and on its own reads the next press as a repeat that never holds.
+        let mut stuck = hold();
+        stuck.down(RALT, 0);
+        stuck.down(K, 50);
+        stuck.up(K, 80);
+        stuck.down(RALT, 3000);
+        assert_eq!(stuck.tick(3000 + HOLD_MS), None, "the bug: a press read as a repeat");
+        // A Mac never repeats a modifier, so its watcher reports the missed
+        // release first (`key_down_fresh`), and the press starts over.
+        let mut m = hold();
+        m.down(RALT, 0);
+        m.down(K, 50);
+        m.up(K, 80);
+        assert_eq!(m.up(RALT, 3000), vec![]);
+        m.down(RALT, 3000);
+        assert_eq!(m.tick(3000 + HOLD_MS), Some(Out::Press));
+    }
+
+    #[test]
+    fn a_repeated_key_is_not_counted_twice() {
+        // Auto-repeat of an ordinary key while the modifier waits: still
+        // one key, released once.
+        let mut m = hold();
+        m.down(K, 0);
+        m.down(K, 30);
+        m.down(K, 60);
+        m.up(K, 90);
+        assert!(!m.busy());
+        m.down(RALT, 1000);
+        assert_eq!(m.tick(1000 + HOLD_MS), Some(Out::Press));
     }
 
     #[test]

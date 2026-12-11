@@ -67,6 +67,22 @@ impl Shell {
     /// Hold to talk as a modifier alone, from the key watcher: handed to
     /// whichever box has the keyboard (each checks for itself).
     pub fn voice_hold(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // kunai is in front but no box has the keyboard (a session just
+        // opened from the sidebar, a click in the conversation): the screen's
+        // own box takes the hold, rather than the key silently doing nothing.
+        // Never from a menu, Settings, or a field somewhere else.
+        if down && window.is_window_active() && self.overlay.is_none() && !self.settings_open() {
+            let boxes = [self.composer.clone(), self.home_composer.clone()];
+            let any = boxes.iter().any(|c| c.read(cx).has_keyboard(window, cx));
+            let idle = window.focused(cx).is_none_or(|f| f == self.focus);
+            if !any && idle {
+                match self.screen {
+                    super::Screen::Session => self.composer.update(cx, |c, cx| c.focus(window, cx)),
+                    super::Screen::Home => self.home_composer.update(cx, |c, cx| c.focus(window, cx)),
+                    _ => {}
+                }
+            }
+        }
         for c in [self.composer.clone(), self.home_composer.clone()] {
             c.update(cx, |c, cx| c.voice_hold_key(down, window, cx));
         }

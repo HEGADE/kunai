@@ -39,6 +39,9 @@ mod platform {
     pub fn side_of(_: ModKind) -> Option<Side> {
         None
     }
+    pub fn held(_: u32) -> Option<bool> {
+        None
+    }
     pub fn poll() {}
 }
 
@@ -49,6 +52,7 @@ use super::Slot;
 use super::spec::{ModKind, Modifier, Side};
 use machine::{Key, Machine, Mode, Out};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -100,6 +104,52 @@ pub(crate) fn key_down(code: u32, modifier: Option<Modifier>) {
     }
 }
 
+/// A key the system never repeats went down (a Mac modifier). If it is
+/// already held, its release was lost: that is reported first, so the press
+/// starts over instead of reading as a repeat of a press long gone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn key_down_fresh(code: u32, modifier: Option<Modifier>) {
+    let stuck = HUB.lock().is_ok_and(|hub| hub.machines.values().any(|m| m.holds(code)));
+    if stuck {
+        note(&format!("key {code} went down again with no release seen; starting over"));
+        key_up(code, modifier);
+    }
+    key_down(code, modifier);
+}
+
+/// Checks every key the machines believe held against the system (`held`,
+/// see `Machine::sync`) and forgets the ones whose release was lost.
+pub(crate) fn sync(held: impl Fn(u32) -> Option<bool>, when: &str) {
+    let Ok(mut hub) = HUB.lock() else { return };
+    let mut out = Vec::new();
+    let mut forgot = 0;
+    for (slot, m) in hub.machines.iter_mut() {
+        if !m.busy() {
+            continue;
+        }
+        let s = m.sync(&held);
+        forgot += s.forgot;
+        if let Some(o) = s.out {
+            out.push((*slot, o));
+        }
+    }
+    for (slot, o) in out {
+        emit(&mut hub, slot, o);
+    }
+    if forgot > 0 {
+        note(&format!("forgot {forgot} key(s) whose release was never reported ({when})"));
+    }
+}
+
+/// A line for the log. On a Mac an app opened from Finder has no stderr
+/// anyone reads, so it also goes to the system log, where
+/// `log show --predicate 'process == "kunai"'` finds it.
+pub(crate) fn note(msg: &str) {
+    eprintln!("kunai: key watcher: {msg}");
+    #[cfg(target_os = "macos")]
+    platform::syslog(msg);
+}
+
 /// A key came up.
 pub(crate) fn key_up(code: u32, modifier: Option<Modifier>) {
     let now = now_ms();
@@ -143,6 +193,13 @@ pub fn set(slot: Slot, target: Option<(Modifier, Mode)>) -> Result<(), String> {
 pub fn drain() -> Vec<(Slot, bool)> {
     platform::poll();
     let now = now_ms();
+    // The watchdog: while anything is held, check it is really held, so a
+    // lost release can neither spoil every later press nor leave a hold
+    // (the microphone) running after the key is let go.
+    if now.saturating_sub(LAST_SYNC.load(Ordering::Relaxed)) >= SYNC_MS {
+        LAST_SYNC.store(now, Ordering::Relaxed);
+        sync(platform::held, "watchdog");
+    }
     let Ok(mut hub) = HUB.lock() else { return Vec::new() };
     if hub.machines.is_empty() && hub.fired.is_empty() {
         return Vec::new();
@@ -158,6 +215,10 @@ pub fn drain() -> Vec<(Slot, bool)> {
     }
     std::mem::take(&mut hub.fired)
 }
+
+/// How often the watchdog checks held keys against the system.
+const SYNC_MS: u64 = 250;
+static LAST_SYNC: AtomicU64 = AtomicU64::new(0);
 
 /// How long a recording may hold the shortcuts off.
 const PAUSE_MS: u64 = 60_000;

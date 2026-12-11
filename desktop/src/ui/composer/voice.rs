@@ -242,9 +242,15 @@ impl Composer {
         if !down {
             return self.voice_release(By::Key, cx);
         }
-        if window.is_window_active() && gpui::Focusable::focus_handle(self, cx).contains_focused(window, cx) {
+        if window.is_window_active() && self.has_keyboard(window, cx) {
+            self.voice_release(By::Key, cx);
             self.voice_press(By::Key, window, cx);
         }
+    }
+
+    /// Whether this box has the keyboard.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        gpui::Focusable::focus_handle(self, cx).contains_focused(window, cx)
     }
 
     /// The hold key's press and release, and Escape, on the text field.
@@ -254,6 +260,11 @@ impl Composer {
                 if this.bare.is_none() && voice::is_hold_key(&ev.keystroke, false) {
                     cx.stop_propagation();
                     if !ev.is_held {
+                        // A fresh press while the last is still "held": its
+                        // release went to another window and was never seen.
+                        // End that hold and start this one, rather than
+                        // ignoring the press.
+                        this.voice_release(By::Key, cx);
                         this.voice_press(By::Key, window, cx);
                     }
                 }

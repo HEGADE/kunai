@@ -40,7 +40,19 @@ unsafe extern "C" {
     /// The modifier flags held right now, with the device-dependent bits
     /// that say which side.
     fn CGEventSourceFlagsState(state_id: i32) -> u64;
+    /// Whether a key (by virtual key code) is down right now.
+    fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
 }
+
+unsafe extern "C" {
+    /// The system log: on current macOS it lands in the unified log, under
+    /// the process's own name.
+    #[link_name = "syslog"]
+    fn c_syslog(priority: i32, format: *const std::ffi::c_char, ...);
+}
+
+/// LOG_NOTICE: kept by the unified log, unlike info and debug.
+const LOG_NOTICE: i32 = 5;
 
 /// kCGEventSourceStateHIDSystemState: the keyboard itself.
 const HID_STATE: i32 = 1;
@@ -91,8 +103,25 @@ fn handle(event: NonNull<AnyObject>) {
         FLAGS_CHANGED => {
             let Some((m, bit)) = modifier_of(code) else { return };
             let flags: usize = unsafe { msg_send![event, modifierFlags] };
-            if flags as u64 & bit != 0 {
-                super::key_down(code as u32, Some(m))
+            let flags = flags as u64;
+            if flags & bit != 0 {
+                // The event's own flags say exactly which other modifiers
+                // are down at this moment, so a modifier whose release was
+                // lost is forgotten before it can make this press "not
+                // alone". Other keys are asked of the system.
+                super::sync(
+                    |c| {
+                        if c == code as u32 {
+                            return None;
+                        }
+                        match modifier_of(c as u16) {
+                            Some((_, b)) => Some(flags & b != 0),
+                            None => held(c),
+                        }
+                    },
+                    "modifier pressed",
+                );
+                super::key_down_fresh(code as u32, Some(m))
             } else {
                 super::key_up(code as u32, Some(m))
             }
@@ -158,9 +187,13 @@ pub fn start() -> Result<(), String> {
     Ok(())
 }
 
-/// Adds the global monitor once the permission arrives.
+/// Adds the global monitor once the permission arrives, and keeps checking
+/// that it still has it. A monitor added under the permission stays dead
+/// once the permission is switched off, and is not revived by switching it
+/// back on (the "I allowed it and it still does not work" case), so a lost
+/// permission drops the monitor, and the permission's return adds a new one.
 pub fn poll() {
-    if LOCAL.with(|l| l.borrow().is_none()) || GLOBAL.with(|g| g.borrow().is_some()) {
+    if LOCAL.with(|l| l.borrow().is_none()) {
         return;
     }
     let now = super::now_ms();
@@ -168,7 +201,50 @@ pub fn poll() {
         return;
     }
     CHECKED.with(|c| c.set(now));
-    add_global();
+    let has = GLOBAL.with(|g| g.borrow().is_some());
+    let ok = trusted();
+    if has && !ok {
+        super::note("the Accessibility permission went away; keys in other apps are not seen until it is back");
+        remove_global();
+    } else if !has && ok {
+        add_global();
+        if GLOBAL.with(|g| g.borrow().is_some()) {
+            super::note("watching keys in other apps (Accessibility permission present)");
+        } else {
+            super::note("macOS would not add the monitor for keys in other apps");
+        }
+    }
+}
+
+fn remove_global() {
+    let Some(monitor) = GLOBAL.with(|g| g.borrow_mut().take()) else { return };
+    let Some(cls) = AnyClass::get(c"NSEvent") else { return };
+    // SAFETY: the documented class method, given the monitor it returned.
+    let _: () = unsafe { msg_send![cls, removeMonitor: &*monitor] };
+}
+
+/// Whether a key is held right now, as the keyboard itself reports it:
+/// modifiers from the device flags (the same source `side_of` reads), other
+/// keys by their key code. None for an ordinary key without the
+/// Accessibility permission, where the answer cannot be relied on.
+pub fn held(code: u32) -> Option<bool> {
+    let code = u16::try_from(code).ok()?;
+    if let Some((_, bit)) = modifier_of(code) {
+        // SAFETY: a plain query.
+        return Some(unsafe { CGEventSourceFlagsState(HID_STATE) } & bit != 0);
+    }
+    if !trusted() {
+        return None;
+    }
+    // SAFETY: a plain query.
+    Some(unsafe { CGEventSourceKeyState(HID_STATE, code) })
+}
+
+/// One line into the system log.
+pub fn syslog(msg: &str) {
+    let Ok(line) = std::ffi::CString::new(format!("kunai: key watcher: {msg}")) else { return };
+    // SAFETY: a constant format taking exactly the one C string passed.
+    unsafe { c_syslog(LOG_NOTICE, c"%s".as_ptr(), line.as_ptr()) };
 }
 
 pub fn problem() -> Option<super::Problem> {
