@@ -1834,6 +1834,8 @@ impl Render for Shell {
             .children(add_machine)
             .children(server_setup)
             .children(toasts)
+            // The theme switch's circle, over everything (reveal.rs).
+            .child(reveal::overlay())
     }
 }
 

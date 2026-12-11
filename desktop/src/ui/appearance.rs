@@ -95,8 +95,13 @@ pub fn set_choice(choice: Choice, cx: &mut App) {
 /// Returns whether the app is now dark.
 pub fn toggle(cx: &mut App) -> bool {
     let dark = !theme::is_dark();
-    set_choice(if dark { Choice::Dark } else { Choice::Light }, cx);
+    choose(dark, cx);
     dark
+}
+
+/// Light or Dark, chosen outright (the top bar's button, at the end of its sweep).
+pub fn choose(dark: bool, cx: &mut App) {
+    set_choice(if dark { Choice::Dark } else { Choice::Light }, cx);
 }
 
 /// The computer switched between light and dark: follow it if asked to.

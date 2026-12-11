@@ -66,7 +66,10 @@ image = { version = "0.25", default-features = false }
 objc2 = "0.6"
 block2 = "0.6"
 raw-window-handle = "0.6"
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba", features = ["font-kit", "runtime_shaders"] }
+# test-support is for `Window::render_to_image`, nothing else: GPUI renders its
+# own last frame into a texture it owns, which is the picture the theme switch
+# sweeps away (src/ui/shell/reveal.rs). No screen recording, no permission.
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "fff0cda0b944f191c9fa7eac981e00e45ae581ba", features = ["font-kit", "runtime_shaders", "test-support"] }
 # Voice input (src/voice/mic.rs): the microphone through CoreAudio, opened
 # only while the mic is held.
 cpal = "0.18"

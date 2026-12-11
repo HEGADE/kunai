@@ -104,6 +104,22 @@ pub const FILL: Duration = Duration::from_millis(520);
 pub const NOTICE: Duration = Duration::from_millis(1400);
 /// A single "look here" pulse (a session starting to need you).
 pub const PULSE: Duration = Duration::from_millis(560);
+/// Light to dark and back (shell/reveal.rs): the new theme grows as a
+/// circle from the moon/sun button to the farthest corner, eased out (fast
+/// off the button, settling at the edges), and shrinks back into it.
+pub mod reveal {
+    use std::time::Duration;
+    /// The whole sweep, button to farthest corner.
+    pub const SWEEP: Duration = Duration::from_millis(550);
+    /// A reversal mid-sweep covers only the distance back, at the same speed,
+    /// but never faster than this share of the sweep.
+    pub const MIN_SHARE: f32 = 0.3;
+    /// With no picture of the old theme to sweep away (Linux, Windows), the
+    /// solid circle hands over to the new content in a short fade.
+    pub const HANDOVER: Duration = Duration::from_millis(150);
+    /// The circle's edge: a hairline that softens the one-pixel steps.
+    pub const EDGE_ALPHA: f32 = 0.22;
+}
 /// A panel docking against the window edge (Settings): the conversation beside
 /// it narrows over the same time, so it is a touch longer than a card.
 pub const DOCK: Duration = Duration::from_millis(280);
