@@ -12,7 +12,27 @@ use super::{Shell, browse, toast};
 use crate::api::chat::project_name;
 use crate::model::SessionState;
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, SharedString, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, FontWeight, IntoElement, Pixels, Point, SharedString, Window, canvas, div, point, prelude::*, px};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// How far below its pill a menu hangs.
+const MENU_DROP: f32 = 6.;
+
+thread_local! {
+    // Where each pill was last painted, by its id, so its menu can hang from
+    // the pill itself rather than from wherever on it the click landed.
+    static PILLS: RefCell<HashMap<&'static str, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+}
+
+/// A menu's top-left corner: under the pill's left edge, a little below it.
+/// Falls back to the click when the pill has not been painted yet.
+fn menu_at(pill: Option<Bounds<Pixels>>, click: Point<Pixels>) -> Point<Pixels> {
+    match pill {
+        Some(b) => point(b.origin.x, b.origin.y + b.size.height + px(MENU_DROP)),
+        None => point(click.x - px(40.), click.y + px(20.)),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pick {
@@ -94,6 +114,7 @@ impl Shell {
         let on = open == Some(which);
         div()
             .id(id)
+            .relative()
             .h(px(30.))
             .pl(px(10.))
             .pr(px(9.))
@@ -112,9 +133,15 @@ impl Shell {
             // Capped, so one long host name cannot push the row onto two lines.
             .child(div().max_w(px(170.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(t.text).child(value))
             .child(ico("caret-down", 14., t.text3))
+            .child(
+                canvas(move |b, _, _| PILLS.with(|p| p.borrow_mut().insert(id, b)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                let p = ev.position();
-                let at = point(p.x - px(40.), p.y + px(20.));
+                let at = menu_at(PILLS.with(|p| p.borrow().get(id).copied()), ev.position());
                 this.open_pick(which, at, cx);
                 if which == Pick::Worktree {
                     this.focus_wt_name(window, cx);
@@ -289,5 +316,21 @@ impl Shell {
             );
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn a_menu_hangs_from_its_pill_not_from_the_click() {
+        let pill = Bounds::new(point(px(464.), px(498.)), size(px(141.), px(30.)));
+        // Clicked near the pill's right end: the menu still starts at its left edge.
+        let at = menu_at(Some(pill), point(px(590.), px(512.)));
+        assert_eq!(at, point(px(464.), px(498. + 30. + MENU_DROP)));
+        // Not painted yet: under the click, as before.
+        assert_eq!(menu_at(None, point(px(100.), px(100.))), point(px(60.), px(120.)));
     }
 }
