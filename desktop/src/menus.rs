@@ -13,6 +13,7 @@
 // here are harmless there, and the Mac-only keys are only bound on a Mac.
 
 use crate::app::{NewSession, Quit, Search, ToggleQuick, ToggleSettings, ToggleSidebar};
+use crate::ui::appearance::{self, Choice};
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
 actions!(
@@ -31,6 +32,9 @@ actions!(
         Paste,
         SelectAll,
         ToggleFullScreen,
+        AppearanceLight,
+        AppearanceDark,
+        AppearanceSystem,
         Minimize,
         Zoom,
         BringAllToFront,
@@ -42,8 +46,14 @@ actions!(
 pub const REPO_URL: &str = "https://github.com/HEGADE/kunai";
 pub const ISSUES_URL: &str = "https://github.com/HEGADE/kunai/issues";
 
-/// The menu bar, in the order a Mac reader expects.
+/// The menu bar, in the order a Mac reader expects, with the saved
+/// appearance checked.
 pub fn menus() -> Vec<Menu> {
+    menus_for(appearance::choice())
+}
+
+/// The menu bar with `current` checked under View > Appearance.
+pub fn menus_for(current: Choice) -> Vec<Menu> {
     vec![
         Menu::new("kunai").items([
             MenuItem::action("About kunai", About),
@@ -77,6 +87,12 @@ pub fn menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("Appearance").items([
+                MenuItem::action("Light", AppearanceLight).checked(current == Choice::Light),
+                MenuItem::action("Dark", AppearanceDark).checked(current == Choice::Dark),
+                MenuItem::action("Match System", AppearanceSystem).checked(current == Choice::System),
+            ])),
             MenuItem::separator(),
             MenuItem::action("Enter Full Screen", ToggleFullScreen),
         ]),
@@ -132,6 +148,9 @@ pub fn install(cx: &mut App) {
     cx.bind_keys(bindings(cfg!(target_os = "macos")));
     handle(cx);
     cx.set_menus(menus());
+    // However the appearance changed (these items, the top bar's moon and
+    // sun, Settings), rebuild the bar so its checkmark says which one is on.
+    appearance::on_change(|cx| cx.set_menus(menus()));
 }
 
 fn handle(cx: &mut App) {
@@ -157,6 +176,11 @@ fn handle(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| on_active_window(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| on_active_window(cx, |window, _| window.toggle_fullscreen()));
     cx.on_action(|_: &BringAllToFront, cx| crate::app::show_main_window(cx));
+    // Deferred like the shell's items: set_choice repaints every window, and
+    // a menu item is dispatched inside the active window's update.
+    cx.on_action(|_: &AppearanceLight, cx| cx.defer(|cx| appearance::set_choice(Choice::Light, cx)));
+    cx.on_action(|_: &AppearanceDark, cx| cx.defer(|cx| appearance::set_choice(Choice::Dark, cx)));
+    cx.on_action(|_: &AppearanceSystem, cx| cx.defer(|cx| appearance::set_choice(Choice::System, cx)));
     cx.on_action(|_: &OpenGitHub, cx| cx.open_url(REPO_URL));
     cx.on_action(|_: &ReportProblem, cx| cx.open_url(ISSUES_URL));
     // The shell answers these whenever it is on the focus path. These run
@@ -196,8 +220,8 @@ fn on_active_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window, &mut App) + 
 #[cfg(test)]
 const HANDLED: &[&dyn gpui::Action] = &[
     &About, &CheckForUpdates, &Hide, &HideOthers, &ShowAll, &CloseWindow, &Minimize, &Zoom, &ToggleFullScreen,
-    &BringAllToFront, &OpenGitHub, &ReportProblem, &NewSession, &Search, &ToggleSidebar, &ToggleSettings, &ToggleQuick,
-    &Quit,
+    &BringAllToFront, &AppearanceLight, &AppearanceDark, &AppearanceSystem, &OpenGitHub, &ReportProblem, &NewSession,
+    &Search, &ToggleSidebar, &ToggleSettings, &ToggleQuick, &Quit,
 ];
 
 /// Every action the menu bar can send, with its item's title (for tests).
@@ -247,7 +271,7 @@ mod tests {
 
     #[test]
     fn the_menus_are_the_standard_six() {
-        let names: Vec<String> = menus().iter().map(|m| m.name.to_string()).collect();
+        let names: Vec<String> = menus_for(Choice::System).iter().map(|m| m.name.to_string()).collect();
         assert_eq!(names, ["kunai", "File", "Edit", "View", "Window", "Help"]);
     }
 
@@ -277,10 +301,13 @@ mod tests {
             ("Show All", None),
             ("Zoom", None),
             ("Bring All to Front", None),
+            ("Light", None),
+            ("Dark", None),
+            ("Match System", None),
             ("kunai on GitHub", None),
             ("Report a Problem…", None),
         ];
-        let items = menu_items(&menus());
+        let items = menu_items(&menus_for(Choice::System));
         assert_eq!(items.len(), want.len(), "an item was added or dropped without its shortcut being checked");
         for (title, key) in want {
             let (_, action) = items.iter().find(|(t, _)| t == title).unwrap_or_else(|| panic!("no item {title}"));
@@ -304,12 +331,38 @@ mod tests {
         let edit = ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"];
         let keymap = mac_keymap();
         let handled: Vec<&str> = HANDLED.iter().map(|a| a.name()).collect();
-        for (title, action) in menu_items(&menus()) {
+        for (title, action) in menu_items(&menus_for(Choice::System)) {
             if edit.contains(&title.as_str()) {
                 assert!(shown(&keymap, action.as_ref()).is_some(), "{title} is answered by a text box but not bound");
             } else {
                 assert!(handled.contains(&action.name()), "{title} ({}) has no handler", action.name());
             }
         }
+    }
+
+    /// View > Appearance checks the current choice and only that one.
+    #[test]
+    fn the_current_appearance_is_checked() {
+        fn checked(menus: &[Menu]) -> Vec<String> {
+            let view = menus.iter().find(|m| m.name == "View").expect("a View menu");
+            let look = view
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    MenuItem::Submenu(m) if m.name == "Appearance" => Some(m),
+                    _ => None,
+                })
+                .expect("View > Appearance");
+            look.items
+                .iter()
+                .filter_map(|i| match i {
+                    MenuItem::Action { name, checked: true, .. } => Some(name.to_string()),
+                    _ => None,
+                })
+                .collect()
+        }
+        assert_eq!(checked(&menus_for(Choice::Light)), ["Light"]);
+        assert_eq!(checked(&menus_for(Choice::Dark)), ["Dark"]);
+        assert_eq!(checked(&menus_for(Choice::System)), ["Match System"]);
     }
 }

@@ -78,7 +78,15 @@ pub fn apply(dark: bool, cx: &mut App) {
     }
 }
 
-/// Settings > This app > Appearance.
+/// Called after every change of choice, from wherever it came (the menu bar,
+/// the top bar's button, Settings): the menu bar's checkmark follows it.
+static ON_CHANGE: OnceLock<fn(&mut App)> = OnceLock::new();
+
+pub fn on_change(f: fn(&mut App)) {
+    let _ = ON_CHANGE.set(f);
+}
+
+/// Settings > This app > Appearance, and View > Appearance.
 pub fn set_choice(choice: Choice, cx: &mut App) {
     if FORCED.get().is_none() {
         let mut c = crate::config::load();
@@ -88,6 +96,9 @@ pub fn set_choice(choice: Choice, cx: &mut App) {
         }
     }
     apply(resolve(choice, cx.window_appearance()), cx);
+    if let Some(f) = ON_CHANGE.get() {
+        f(cx);
+    }
 }
 
 /// The top bar's moon and sun: the other one of the two, kept as an explicit
