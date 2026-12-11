@@ -1,7 +1,8 @@
 // The open session's actions, as a row of icons at the right of the top bar:
 // share, add a project, run in a loop, schedule, details, and close set a
-// little apart. At rest they sit hugged together in one quiet pill, so the
-// bar stays calm and still reads as several things; with the pointer over
+// little apart. At rest they sit together in one quiet pill, spaced like the
+// app's other icon buttons, so the bar stays calm and still reads as several
+// things; with the pointer over
 // them they spread into separate buttons, each named by its tooltip.
 //
 // The cluster reserves the width it spreads to, so spreading never takes
@@ -18,17 +19,19 @@ use gpui::{
 };
 use std::time::Duration;
 
-/// A glyph's box at rest, and the button it grows into.
-const SLOT_REST: f32 = 16.;
+/// A glyph's box at rest, and the button it grows into. At rest the box is
+/// still wider than its glyph: hugged at 16 the icons touched and read as
+/// one smudge, so each keeps a margin of its own.
+const SLOT_REST: f32 = 24.;
 const SLOT_SPREAD: f32 = 28.;
-/// Space between neighbours: none at rest, a hairline when spread.
-const GAP_REST: f32 = 0.;
+/// Space between neighbours: the app's 2px between icon buttons, both ways.
+const GAP_REST: f32 = 2.;
 const GAP_SPREAD: f32 = 2.;
 /// Close is set apart from the safe actions in both states.
-const APART_REST: f32 = 6.;
+const APART_REST: f32 = 8.;
 const APART_SPREAD: f32 = 12.;
 /// The resting pill's inner margin, gone once the icons are buttons.
-const PAD_REST: f32 = 7.;
+const PAD_REST: f32 = 3.;
 const GLYPH: f32 = 16.;
 /// How long a first click on Close stays armed.
 const ARM_FOR: Duration = Duration::from_secs(4);
@@ -317,8 +320,10 @@ mod tests {
 
     #[test]
     fn rest_is_tight_and_spread_is_a_row_of_buttons() {
-        // Six icons, Close apart: hugged into a pill of ~114px at rest...
-        assert!((width(6, true, 0.) - (6. * 16. + 6. + 14. + 2.)).abs() < 1e-3);
+        // Six icons, Close apart: a pill at rest, each glyph with room around it...
+        assert!((width(6, true, 0.) - (6. * 24. + 4. * 2. + 8. + 6. + 2.)).abs() < 1e-3);
+        // ...so no two glyphs ever touch.
+        assert!(SLOT_REST + GAP_REST - GLYPH >= 8.);
         // ...and six 28px buttons, 2px apart, Close 12px further, spread.
         assert!((width(6, true, 1.) - (6. * 28. + 4. * 2. + 12. + 2.)).abs() < 1e-3);
         // The reserve is the widest the row gets, so the title never moves.
