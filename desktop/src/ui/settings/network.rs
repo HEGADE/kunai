@@ -11,6 +11,7 @@
 // The network PIN (network/pin.rs): another device on the same Wi-Fi can open
 // kunai once a PIN is set.
 
+mod access;
 mod pin;
 
 use super::clock;
@@ -34,6 +35,8 @@ pub struct State {
     pin_error: Option<String>,
     pin_saved: bool,
     arm_remove: bool,
+    access: Option<crate::api::settings::TailnetAccess>,
+    access_busy: bool,
 }
 
 /// "3 running sessions close; reopen them from Recent."
@@ -51,6 +54,7 @@ pub fn closes_text(n: i64) -> String {
 
 impl SettingsView {
     pub(super) fn load_network(&mut self, cx: &mut Context<Self>) {
+        self.load_access(cx);
         self.load_node(cx);
         self.load_pin(cx);
     }
@@ -111,7 +115,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_network(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![self.render_node(cx), self.render_pin(window, cx)]
+        vec![self.render_access(window, cx), self.render_node(cx), self.render_pin(window, cx)]
     }
 
     fn render_node(&mut self, cx: &mut Context<Self>) -> AnyElement {

@@ -223,6 +223,17 @@ pub mod req {
     pub fn restart() -> Req {
         Req { method: Method::Post, path: "/api/restart".into(), body: None }
     }
+    /// Who may use the machine over the tailnet (tailnetaccess.go).
+    pub fn tailnet_access() -> Req {
+        Req::get("/api/tailnet-access")
+    }
+    pub fn set_tailnet_access(owner: &str, allowed: &[String]) -> Req {
+        Req::post("/api/tailnet-access", json!({ "owner": owner, "allowed": allowed }))
+    }
+    /// kunai's own device joins as tag:kunai (tailnettag.go).
+    pub fn set_tailnet_tag(tagged: bool) -> Req {
+        Req::post("/api/tailnet-node/tag", json!({ "tagged": tagged }))
+    }
 
     pub fn lan_pin() -> Req {
         Req::get("/api/lan/pin")
@@ -501,6 +512,24 @@ pub struct TailnetNode {
     pub restart_needed: bool,
     pub running_sessions: i64,
     pub cert_ready: bool,
+}
+
+/// Who the tailnet gate lets in, and the tag:kunai option for the device.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TailnetAccess {
+    pub owner: String,
+    pub allowed: Vec<String>,
+    pub last_owner: String,
+    /// Who the gate treats as the owner right now; `any_user` means nobody is
+    /// known, so every person's device is let in.
+    pub owners: Vec<String>,
+    pub any_user: bool,
+    pub tag_device: bool,
+    pub tag: String,
+    pub tag_active: bool,
+    /// The access policy to paste into the tailnet before tagging.
+    pub snippet: String,
 }
 
 impl TailnetNode {
@@ -849,6 +878,14 @@ mod tests {
     fn network_and_machine_requests() {
         assert_eq!(req::set_tailnet_node(true).body, Some(json!({ "enabled": true })));
         assert_eq!(req::set_tailnet_node(false).path, "/api/tailnet-node");
+        assert_eq!(req::set_tailnet_tag(true).body, Some(json!({ "tagged": true })));
+        assert_eq!(req::set_tailnet_tag(true).path, "/api/tailnet-node/tag");
+        assert_eq!(
+            req::set_tailnet_access("me@x.com", &["a@x.com".to_string()]).body,
+            Some(json!({ "owner": "me@x.com", "allowed": ["a@x.com"] }))
+        );
+        let a: TailnetAccess = serde_json::from_str(r#"{"owner":"","allowed":[],"owners":[],"any_user":true,"tag":"tag:kunai","snippet":"x"}"#).unwrap();
+        assert!(a.any_user && a.tag == "tag:kunai" && !a.tag_device);
         let r = req::restart();
         assert_eq!((r.method, r.path.as_str(), r.body), (Method::Post, "/api/restart", None));
         assert_eq!(req::set_lan_pin("482915").body, Some(json!({ "pin": "482915" })));

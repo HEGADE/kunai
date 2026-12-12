@@ -172,6 +172,8 @@ pub(crate) struct Inputs {
     server_url: Entity<TextInput>,
     xray_key: Entity<TextInput>,
     xray_host: Entity<TextInput>,
+    tn_owner: Entity<TextInput>,
+    tn_allowed: Entity<TextInput>,
 }
 
 pub struct SettingsView {
@@ -246,6 +248,8 @@ impl SettingsView {
             server_url: field(cx, "https://host.tailnet.ts.net:8443", TextInput::mono),
             xray_key: field(cx, "phc_...", TextInput::secret),
             xray_host: field(cx, "https://us.i.posthog.com", TextInput::mono),
+            tn_owner: field(cx, "you@example.com", TextInput::mono),
+            tn_allowed: field(cx, "friend@example.com, another@example.com", TextInput::mono),
         };
         Self::on_enter(&inputs.machine_url, cx, |this, cx| this.add_machine(cx));
         Self::on_enter(&inputs.account_name, cx, |this, cx| this.begin_account_link(cx));
@@ -258,6 +262,7 @@ impl SettingsView {
         Self::on_enter(&inputs.pin_again, cx, |this, cx| this.save_pin(cx));
         Self::on_enter(&inputs.app_key, cx, |this, cx| this.save_app(cx));
         Self::on_enter(&inputs.server_url, cx, |this, cx| this.connect_server(cx));
+        Self::on_enter(&inputs.tn_allowed, cx, |this, cx| this.save_access(cx));
         // Typing re-renders the rows that judge the text (the PIN rule, the
         // buttons that need a value).
         for i in [
