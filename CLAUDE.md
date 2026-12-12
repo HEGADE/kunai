@@ -1632,10 +1632,41 @@ Behavioral invariants that were bugs before (do not regress):
   rather than repairs, deliberately -- turning off somebody's Funnel is a change
   to their tailnet, made by a program that has just failed to start, on a guess
   about what a loopback target used to be.
-- The CORS wildcard is safe **only** because the tailnet is the entire auth
-  perimeter and the API uses no cookies or credentials. Do not add cookie or session
-  auth without tightening CORS first. It is **off in local mode**, where that
-  premise does not hold: see below.
+- The CORS wildcard is safe **only** because the perimeter is **the owner's
+  identity on the tailnet**, checked per request by the tailnet gate (below), and
+  the API uses no cookies or credentials. Do not add cookie or session auth
+  without tightening CORS first. It is **off in local mode**, where that premise
+  does not hold: see below.
+- **The tailnet gate** (`internal/server/tailnetgate.go`, `tailnetaccess.go`).
+  The tailnet used to be the whole perimeter, so any device on it, including one
+  whose node key was stolen (a cloud kunai, a shared server), could create a
+  session on every kunai, which is a shell. Every request on a TAILNET listener
+  (the host address via `hostGate`, each tsnet device via `nodeGate`) is now
+  identified with Tailscale's WhoIs (host: the local API, falling back to
+  `tailscale whois --json`; device: its own `LocalClient`), cached per IP for a
+  minute, and decided by `decideTailnet`, which is pure and table-tested:
+  the **owner**, anyone in `<dataDir>/tailnet-access.json` `allowed`, and this
+  machine's own tailnet address get everything; a device tagged **`tag:kunai`**
+  gets only `machineRoutes` (`GET /api/stats` for discovery, `POST
+  /api/push/relay` for push), a closed allowlist pinned by
+  `TestTailnetGatePeerRoutesArePinned`; everybody else, any other tag, and any
+  WhoIs error get a 403 that says why (logged once per source per hour). It
+  **fails closed**. Never gated: loopback (checked first, always the way back
+  in), local mode, the LAN listeners (their PIN), and the share gate (its own
+  mux). The **owner** is the person the listener's own node is signed in as
+  (plus `owner` from the file); a TAGGED node has no person, so it falls back
+  to the configured owner, then the person that node was last seen signed in as
+  (`last_owners`, per node, written by kunai), then the person kunai's other
+  node is signed in as. Only when none is known are all PERSON devices let in
+  (tags still refused) and the log says so: refusing everybody would have
+  locked the owner of an existing tagged install (this box is `tag:linux`) out
+  of their own machine on update. Settings refuses a change that would lock out
+  the device making it. The refusal carries `"kunai":"refused"`, which
+  discovery reads as "a kunai is here", since a tagged hub is now refused stats
+  by a gated peer while the phone, which talks to it directly, is not. Proven
+  live against the real tailscaled: the owner's phone, Macs and kunai device
+  resolve to the owner, the tag:linux host resolves as a tag, an unknown
+  address is "peer not found", and the CLI fallback answers the same.
 - **The loopback listener always runs** (`localAddr`/`serveLocal`). A tailnet
   install serves `127.0.0.1` on the SAME port as well as its tailnet address, so
   using kunai on the machine it runs on never goes through Tailscale. The tailnet
@@ -1738,6 +1769,21 @@ Behavioral invariants that were bugs before (do not regress):
   another server. Settings > Network shows the sign-in link, the address, the
   key expiry (a lapsed key kills the phone's link silently), and whether a
   restart is needed to adopt the address.
+  **An untagged device acts as its owner**, so under the default access rules
+  a kunai on a box somebody could break into reaches every device the owner
+  has. Settings > Network can make it join as **`tag:kunai`** instead
+  (`tailnode.WantTagged`/`SetTagged`, kept in `tsnet.json` beside the switch,
+  applied as tsnet's `AdvertiseTags`; off by default). A signed-in device keeps
+  the tags it registered with, so a mismatch asks once for a fresh sign-in
+  (`reauth`). Turning it on needs `owner` in `tailnet-access.json`, because the
+  gate has no person to match on a tagged device, and the owner cannot be
+  cleared while tagged. A refused tag becomes "add it to tagOwners first"
+  (`TagRefusal`). `tailnetPolicySnippet` is the policy to paste, in grants
+  syntax checked against Tailscale's policy-syntax and grants pages: the owner
+  owns the tag, the owner reaches `tag:kunai` on 443 and kunai's port, and
+  `tag:kunai` reaches `tag:kunai` only on kunai's port; a test parses it as
+  HuJSON. The tag path is unit-tested only: tagging a real device needs the
+  owner to edit their tailnet policy first.
   **It is a switch, not a flag.** It shipped as `-tsnet` only, so the panel told
   you to edit a service file: a setting that sends you to a terminal is not a
   setting. `tailnode.Wanted`/`SetWanted` keep the choice in `<dataDir>/tsnet.json`
