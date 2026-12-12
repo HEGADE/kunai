@@ -27,7 +27,10 @@ type SessionX struct {
 	Agents   []AgentRoll   `json:"agents"`
 	Compacts []Compaction  `json:"compactions"`
 	Findings []Finding     `json:"findings"`
-	TookMS   int64         `json:"took_ms"`
+	// Misses is how many calls rebuilt the cache over the session's life:
+	// a timeline point marks a run of calls, so its flags undercount this.
+	Misses int   `json:"misses"`
+	TookMS int64 `json:"took_ms"`
 }
 
 // CarriedItem is a tool result and what re-reading it cost, in the wire's
@@ -138,6 +141,7 @@ func (c *Collector) Session(id string) (*SessionX, error) {
 		Cost: x.Cost, Calls: x.Calls, MaxCtx: x.MaxCtx, Comp: x.Comp, Carried: x.Carried, Last: x.Last, Overhead: x.Over,
 	}
 	out.Spend = x.Cost
+	out.Misses = x.MissN
 	out.Compacts = compacts
 	if out.Compacts == nil {
 		out.Compacts = []Compaction{}

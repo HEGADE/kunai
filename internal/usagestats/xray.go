@@ -68,6 +68,40 @@ type Finding struct {
 	Project  string  `json:"project,omitempty"`
 	Call     int     `json:"call,omitempty"` // a call index in that session, 0-based; -1 if none
 	Target   string  `json:"target,omitempty"`
+	// Facts are the numbers the prose above was written from, so a client
+	// can phrase a finding its own way without parsing English. Additive:
+	// a client that does not know them reads the prose.
+	Facts *Facts `json:"facts,omitempty"`
+}
+
+// Facts are a finding's numbers. Which are set depends on the kind; each
+// field says what it is for the kinds that use it.
+type Facts struct {
+	// N is the count the title names: rebuilds (cache_miss), subagents
+	// (fanout), reads (repeat_read), later calls that re-read a result
+	// (big_result), compactions (compacts_often), sessions (overhead).
+	N int `json:"n,omitempty"`
+	// Tokens is the size: the peak context (long_context), the largest
+	// rewrite (cache_miss), the result (big_result), the average starting
+	// prompt (overhead), one repeated copy (repeat_read).
+	Tokens int64 `json:"tokens,omitempty"`
+	// Calls is how many calls the dollars cover.
+	Calls int64 `json:"calls,omitempty"`
+	// Compactions over the session's life (long_context).
+	Compactions int `json:"compactions,omitempty"`
+	// Threshold is the context past which re-reading is counted (long_context).
+	Threshold int64 `json:"threshold,omitempty"`
+	// Idle is how many rebuilds followed a pause longer than the cache lives
+	// (cache_miss); the rest happened with the cache still warm.
+	Idle int `json:"idle,omitempty"`
+	// Repeats is how many reads came while an earlier copy was in context.
+	Repeats int `json:"repeats,omitempty"`
+	// Tool is the tool that returned the result (big_result).
+	Tool string `json:"tool,omitempty"`
+	// Per10k is what removing 10k tokens of starting prompt would save (overhead).
+	Per10k float64 `json:"per_10k,omitempty"`
+	// Types counts subagents by type (fanout).
+	Types map[string]int `json:"types,omitempty"`
 }
 
 // Rollup is a slice of the spend.
@@ -347,6 +381,7 @@ func buildXRay(files map[string]*fileState, tbl *Table, q XRayQuery, now time.Ti
 			Session:  o.maxID,
 			Project:  proj,
 			Call:     0,
+			Facts:    &Facts{N: o.sessions, Tokens: avg, Calls: o.calls, Per10k: per10k},
 		})
 	}
 
@@ -392,9 +427,9 @@ func sessionLabel(x *XState, proj string) string {
 // sessionFindings is what one session (with its subagents) has to say.
 func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *Table) []Finding {
 	var out []Finding
-	f := func(kind, title string, dollars float64, evidence, fix string, call int, target string) {
+	f := func(kind, title string, dollars float64, evidence, fix string, call int, target string, facts *Facts) {
 		out = append(out, Finding{Kind: kind, Title: title, Dollars: dollars, Evidence: evidence, Fix: fix,
-			Session: id, Project: proj, Call: call, Target: target})
+			Session: id, Project: proj, Call: call, Target: target, Facts: facts})
 	}
 
 	// The same file read again while the first copy was still in context.
@@ -407,7 +442,7 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 			fa.Cost,
 			fmt.Sprintf("%s: %d of those reads came while an earlier copy was still in context (%s each)", life, fa.Rep, kTok(fa.RepTok/int64(fa.Rep))),
 			"The earlier copy was still there. Ask for the lines that changed (Read with offset and limit), or say in CLAUDE.md where the parts it keeps looking for live.",
-			-1, file)
+			-1, file, &Facts{N: fa.Reads, Repeats: fa.Rep, Tokens: fa.RepTok / int64(fa.Rep)})
 	}
 
 	// Big results carried for many calls.
@@ -422,11 +457,11 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 			what += " " + it.Target
 		}
 		f("big_result",
-			fmt.Sprintf("A %s-token %s result was re-read on %d later calls", kTok(it.Tok), it.Tool, it.Later),
+			fmt.Sprintf("%s %s-token %s result was re-read on %d later calls", article(kTok(it.Tok)), kTok(it.Tok), it.Tool, it.Later),
 			it.Carried,
 			fmt.Sprintf("%s, call %d: %s", life, it.Call+1, what),
 			bigResultFix(it.Tool),
-			it.Call, it.Target)
+			it.Call, it.Target, &Facts{N: it.Later, Tokens: it.Tok, Tool: it.Tool})
 	}
 
 	// Calls re-reading a context far past what most tasks need.
@@ -439,7 +474,7 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 		}
 		f("long_context", title, s.wExcess,
 			fmt.Sprintf("%s: %s %s, compacted %s over its life", label, plural(int(s.wCalls), "call"), s.span, plural(x.Comp, "time")),
-			fix, -1, "")
+			fix, -1, "", &Facts{Tokens: x.MaxCtx, Calls: s.wCalls, Compactions: x.Comp, Threshold: longCtx})
 	}
 
 	// Compacting so often that rebuilding the cache is itself a cost.
@@ -449,7 +484,7 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 			x.Rebuild,
 			fmt.Sprintf("%s: each compaction re-wrote the cache from scratch on the next call", life),
 			"The window fills fast. Big tool results (whole files, long logs) are usually why: read less per call, or split the work into sessions that each fit.",
-			-1, "")
+			-1, "", &Facts{N: x.Comp, Calls: int64(x.Calls)})
 	}
 
 	// Subagents.
@@ -472,7 +507,7 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 			s.agentC,
 			fmt.Sprintf("%s: %s", label, strings.Join(parts, ", ")),
 			"Each agent starts a fresh context and reads its own way in. Give each one narrow question, and do not send two agents to read the same files.",
-			-1, "")
+			-1, "", &Facts{N: len(s.agents), Types: types})
 	}
 
 	// The cache lost mid-session.
@@ -492,7 +527,7 @@ func sessionFindings(id, label, life, proj string, x *XState, s *session, tbl *T
 		}
 		f("cache_miss",
 			fmt.Sprintf("The cache was rebuilt %d times mid-session", x.MissN),
-			s.wMiss, ev, why, x.MissAt, "")
+			s.wMiss, ev, why, x.MissAt, "", &Facts{N: x.MissN, Idle: x.MissIdle, Tokens: x.MissTop})
 	}
 	return out
 }
@@ -513,6 +548,22 @@ func bigResultFix(tool string) string {
 		return "Ask for the part of the page you need; the fetched text is carried for the rest of the session."
 	}
 	return "Make the result smaller at the source; whatever a tool returns is re-read on every later call until the next compaction."
+}
+
+// article is "A" or "An" before a figure as it is read aloud: an 8k, an
+// 11k, an 18k, an 80k.
+func article(fig string) string {
+	n := 0
+	for _, c := range fig {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+	}
+	if strings.HasPrefix(fig, "8") || n == 11 || n == 18 {
+		return "An"
+	}
+	return "A"
 }
 
 func kTok(n int64) string {

@@ -325,3 +325,32 @@ func TestDedupSurvivesAScanBoundary(t *testing.T) {
 		t.Errorf("responses = %d, want 1 across the boundary", rep.Models[0].Responses)
 	}
 }
+
+// A finding carries the numbers its prose was written from, so a client can
+// phrase it without parsing English.
+func TestFindingsCarryTheirFacts(t *testing.T) {
+	x := &XState{Calls: 200, MaxCtx: 976_000, Comp: 5, MissN: 3, MissIdle: 1, MissTop: 947_000, MissAt: 41}
+	s := &session{x: x, wCalls: 120, wMiss: 2, wExcess: 9, span: "in all", agentC: 12,
+		agents: []*XState{{Agent: "fork"}, {Agent: "general-purpose"}, {Agent: "general-purpose"}}}
+	got := map[string]*Facts{}
+	for _, f := range sessionFindings("s1", "S", "S", "p", x, s, nil) {
+		got[f.Kind] = f.Facts
+	}
+	if f := got["cache_miss"]; f == nil || f.N != 3 || f.Idle != 1 || f.Tokens != 947_000 {
+		t.Errorf("cache_miss facts = %+v", f)
+	}
+	if f := got["long_context"]; f == nil || f.Tokens != 976_000 || f.Calls != 120 || f.Compactions != 5 || f.Threshold != longCtx {
+		t.Errorf("long_context facts = %+v", f)
+	}
+	if f := got["fanout"]; f == nil || f.N != 3 || f.Types["general-purpose"] != 2 || f.Types["fork"] != 1 {
+		t.Errorf("fanout facts = %+v", f)
+	}
+}
+
+func TestArticleReadsTheFigureAloud(t *testing.T) {
+	for fig, want := range map[string]string{"8k": "An", "16k": "A", "11k": "An", "18k": "An", "80k": "An", "1.2M": "A", "812": "An"} {
+		if got := article(fig); got != want {
+			t.Errorf("article(%q) = %q, want %q", fig, got, want)
+		}
+	}
+}
