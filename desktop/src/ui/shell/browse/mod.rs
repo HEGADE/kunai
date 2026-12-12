@@ -1,30 +1,39 @@
 // Choosing a folder: "Add a project" (another codebase for the open session,
-// AddProject.svelte) and the new-session screen's "Choose a folder". Same
-// words as the web; drawn fresh in Calm (view.rs).
+// AddProject.svelte) and the new-session screen's "Choose a folder". Drawn in
+// Calm (view.rs).
 //
-// The load-bearing rule is WHICH machine is asked. A folder is a path on one
-// machine, and kunai is a fleet: a session on linux has a linux path, so its
-// folders are listed by linux's server, never by whichever machine new
-// sessions happen to start on. Asking the wrong one is what printed "open
-// /home/ninja/coding: no such file or directory" on a Mac (plan.rs).
+// It is a search. Walking a tree one listing at a time is how somebody who
+// does not know where a folder is finds it; somebody choosing where to work
+// nearly always knows its name. So the dialog opens on a focused field:
+// empty, it offers what is most likely wanted (the folders this machine's
+// sessions worked in, then its git checkouts); typed into, it ranks every
+// folder the machine's index knows (search.rs); and a query that starts with
+// `/` or `~` is a path, completed a segment at a time from the machine's own
+// listing. Enter takes the highlighted folder.
 //
-// Nothing here is ever a dead end: a starting folder that is gone falls back
-// to that machine's home and says so, and a folder that cannot be listed is a
-// sentence with a way on, never the operating system's error in red.
+// The load-bearing rule is still WHICH machine is asked. A folder is a path on
+// one machine, and kunai is a fleet: a session on linux has a linux path, so
+// its folders are searched on linux's server, never on whichever machine new
+// sessions happen to start on (plan.rs). An older server without the index
+// still works: the search falls back to the home folder's own listing, and
+// typing a path works against any server.
 
 mod keys;
 pub mod plan;
+pub mod search;
 mod view;
 
 use super::Shell;
 use super::input::{InputEvent, TextInput};
-use super::net::Listing;
-use crate::api::Client;
+use super::net::{FolderIndex, Listing};
 use super::overlay::Overlay;
 use super::toast;
+use crate::api::Client;
 use crate::api::wire::Command;
-use gpui::{Context, Entity, FocusHandle, ScrollHandle, Subscription, Window, prelude::*};
-use plan::{Problem, Recent, Typed};
+use gpui::{Context, Entity, ScrollHandle, Subscription, Window, prelude::*};
+use plan::{Problem, Recent};
+use search::{Candidate, PathQuery};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -34,107 +43,239 @@ pub enum Purpose {
     AddProject,
 }
 
-/// How many recent codebases are offered above the listing.
-const RECENT: usize = 4;
+/// How many recent folders are offered before anything is typed.
+const RECENT: usize = 5;
+/// How many checkouts are offered before anything is typed.
+const PROJECTS: usize = 40;
+/// How many matches a search shows: past this the query wants another letter.
+const MATCHES: usize = 80;
+
+/// Where the folders to search come from.
+pub enum Source {
+    Loading,
+    /// The machine's folder index.
+    Index(FolderIndex),
+    /// A server without the index: its home folder's own listing.
+    Home(Listing),
+    /// Neither could be read.
+    Failed(Problem),
+}
 
 pub struct Browse {
     pub purpose: Purpose,
-    /// The fleet key of the machine being browsed, and its name.
+    /// The fleet key of the machine searched, and its name.
     pub machine: String,
     pub machine_label: String,
     /// The session a project is added to, and its own folder (which it
     /// already has, so adding it again is refused).
     pub session: Option<String>,
     pub session_cwd: String,
-    pub listing: Option<Listing>,
-    pub loading: bool,
-    /// The first folder shown; the recent codebases are offered there.
-    pub start: Option<String>,
-    pub recent: Vec<Recent>,
-    /// A quiet line above the list: why it opened somewhere else.
-    pub notice: Option<String>,
-    pub failure: Option<Failure>,
-    /// The selected row of `rows()`; none means the folder being shown.
-    pub sel: Option<usize>,
-    pub focus: FocusHandle,
-    pub scroll: ScrollHandle,
-    pub editor: Option<PathEditor>,
-    /// Counts requests, so a slow answer cannot replace a newer one.
-    nonce: u64,
-}
-
-pub struct Failure {
-    pub problem: Problem,
-    /// The folder that could not be listed, as asked for.
-    pub path: String,
-    pub sentence: String,
-}
-
-/// The path bar while somebody types into it.
-pub struct PathEditor {
     pub input: Entity<TextInput>,
     _sub: Subscription,
+    /// What is typed, as last read from the field.
+    pub query: String,
+    pub recent: Vec<Recent>,
+    pub source: Source,
+    /// The listings typed paths asked for, by folder (None while asked).
+    pub listings: HashMap<String, Option<Result<Listing, Problem>>>,
+    /// What the list shows, worked out when the query or the data changes.
+    pub rows: Vec<Row>,
+    /// The highlighted row: what Enter takes.
+    pub sel: Option<usize>,
+    pub scroll: ScrollHandle,
 }
 
-/// One row of the list: a recent codebase or a folder of the one shown.
+/// One row of the list.
+#[derive(Clone, Debug, Default)]
 pub struct Row {
     pub path: String,
     pub name: String,
-    pub recent: bool,
+    /// The quiet line: where it is ("" for a typed path's children, which
+    /// all share the folder typed).
+    pub place: String,
+    /// The matched characters, as char indices.
+    pub name_hits: Vec<usize>,
+    pub place_hits: Vec<usize>,
     pub repo: bool,
     pub branch: String,
+    /// The heading drawn above this row (only before anything is typed).
+    pub section: Option<&'static str>,
+    /// The typed folder itself, above its children: a path ending in `/`
+    /// can be taken as it is.
+    pub here: bool,
 }
 
-/// What to list next.
-enum Req {
-    /// The first folder; if it is gone, the machine's home instead.
-    Open(String),
-    Path(String),
-    Typed(Typed),
+/// What the field holds.
+pub enum Mode {
+    Empty,
+    Search,
+    Path(PathQuery),
+    /// A `~` path before the machine's home is known.
+    PathWaiting,
 }
 
 /// A folder worth offering. Files are not projects, and a repository's own
-/// `.git` is never one; other dotfolders stay, since projects live there too.
+/// `.git` is never one.
 pub fn pickable(e: &super::net::DirEntry) -> bool {
     e.dir && e.name != ".git"
 }
 
 impl Browse {
-    pub fn showing_recent(&self) -> bool {
-        !self.recent.is_empty() && self.listing.as_ref().zip(self.start.as_ref()).is_some_and(|(l, s)| &l.path == s)
+    pub fn home(&self) -> &str {
+        match &self.source {
+            Source::Index(ix) => &ix.home,
+            Source::Home(l) => &l.path,
+            _ => "",
+        }
     }
 
-    pub fn rows(&self) -> Vec<Row> {
-        let mut out = Vec::new();
-        if self.showing_recent() {
-            for r in &self.recent {
-                out.push(Row { path: r.path.clone(), name: plan::leaf(&r.path), recent: true, repo: r.repo, branch: r.branch.clone() });
-            }
+    pub fn mode(&self) -> Mode {
+        let q = self.query.as_str();
+        if q.trim().is_empty() {
+            return Mode::Empty;
         }
-        if let Some(l) = &self.listing {
-            for e in l.entries.iter().filter(|e| pickable(e)) {
-                let path = if e.path.is_empty() { format!("{}/{}", l.path.trim_end_matches('/'), e.name) } else { e.path.clone() };
-                out.push(Row { path, name: e.name.clone(), recent: false, repo: e.repo, branch: e.branch.clone() });
+        if !search::is_path(q) {
+            return Mode::Search;
+        }
+        match search::path_query(q, self.home()) {
+            Some(p) => Mode::Path(p),
+            None => Mode::PathWaiting,
+        }
+    }
+
+    /// Every folder the search can offer: the recent ones first, then the
+    /// machine's, each once.
+    fn candidates(&self) -> Vec<Candidate> {
+        let mut out: Vec<Candidate> = self
+            .recent
+            .iter()
+            .map(|r| Candidate { path: r.path.clone(), name: plan::leaf(&r.path), recent: true, repo: r.repo, branch: r.branch.clone(), touched: 0 })
+            .collect();
+        let mut seen: HashMap<String, usize> = out.iter().enumerate().map(|(i, c)| (c.path.clone(), i)).collect();
+        let mut add = |c: Candidate| match seen.get(&c.path) {
+            Some(&i) => {
+                let r = &mut out[i];
+                r.repo |= c.repo;
+                r.touched = c.touched;
+                if r.branch.is_empty() {
+                    r.branch = c.branch;
+                }
             }
+            None => {
+                seen.insert(c.path.clone(), out.len());
+                out.push(c);
+            }
+        };
+        match &self.source {
+            Source::Index(ix) => {
+                for f in &ix.folders {
+                    add(Candidate { path: f.path.clone(), name: f.name.clone(), recent: false, repo: f.repo, branch: f.branch.clone(), touched: f.touched });
+                }
+            }
+            Source::Home(l) => {
+                for e in l.entries.iter().filter(|e| pickable(e) && !e.name.starts_with('.')) {
+                    add(Candidate { path: e.path.clone(), name: e.name.clone(), recent: false, repo: e.repo, branch: e.branch.clone(), touched: 0 });
+                }
+            }
+            _ => {}
         }
         out
     }
 
-    /// Where row `i` sits among the list's children (the section headings
-    /// are children too), for scrolling it into view.
-    pub fn child_of(&self, i: usize) -> usize {
-        if !self.showing_recent() {
-            return i;
+    /// Works the rows out again. `keep` holds the highlight on the same
+    /// folder (more data arrived); otherwise it goes back to the top (the
+    /// query changed).
+    pub fn refresh(&mut self, keep: bool) {
+        let was = self.sel.and_then(|i| self.rows.get(i)).map(|r| r.path.clone());
+        let home = self.home().to_string();
+        let mut rows = Vec::new();
+        match self.mode() {
+            Mode::Empty => {
+                let cands = self.candidates();
+                let row = |c: &Candidate| Row {
+                    path: c.path.clone(),
+                    name: c.name.clone(),
+                    place: search::place(&c.path, &home),
+                    repo: c.repo,
+                    branch: c.branch.clone(),
+                    ..Default::default()
+                };
+                for (i, c) in cands.iter().filter(|c| c.recent).take(RECENT).enumerate() {
+                    rows.push(Row { section: (i == 0).then_some("Recent"), ..row(c) });
+                }
+                let mut projects: Vec<&Candidate> = cands.iter().filter(|c| !c.recent && c.repo).collect();
+                projects.sort_by(|a, b| b.touched.cmp(&a.touched).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                for (i, c) in projects.into_iter().take(PROJECTS).enumerate() {
+                    rows.push(Row { section: (i == 0).then_some("Projects"), ..row(c) });
+                }
+            }
+            Mode::Search => {
+                let cands = self.candidates();
+                for h in search::rank(&self.query, &cands, &home, crate::ui::settings::clock::now_secs()).into_iter().take(MATCHES) {
+                    let c = &cands[h.i];
+                    rows.push(Row {
+                        path: c.path.clone(),
+                        name: c.name.clone(),
+                        place: search::place(&c.path, &home),
+                        name_hits: h.name_hits,
+                        place_hits: h.place_hits,
+                        repo: c.repo,
+                        branch: c.branch.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+            Mode::Path(q) => {
+                if let Some(Some(Ok(l))) = self.listings.get(&q.dir) {
+                    if q.seg.is_empty() {
+                        rows.push(Row { path: l.path.clone(), name: plan::leaf(&l.path), place: search::place(&l.path, &home), here: true, ..Default::default() });
+                    }
+                    let kids: Vec<&super::net::DirEntry> = l.entries.iter().filter(|e| pickable(e)).collect();
+                    let names: Vec<&str> = kids.iter().map(|e| e.name.as_str()).collect();
+                    for (i, hits) in search::filter_children(&names, &q.seg) {
+                        let e = kids[i];
+                        let path = if e.path.is_empty() { format!("{}/{}", l.path.trim_end_matches('/'), e.name) } else { e.path.clone() };
+                        rows.push(Row { path, name: e.name.clone(), name_hits: hits, repo: e.repo, branch: e.branch.clone(), ..Default::default() });
+                    }
+                }
+            }
+            Mode::PathWaiting => {}
         }
-        if i < self.recent.len() { i + 1 } else { i + 2 }
+        self.rows = rows;
+        self.sel = match was.filter(|_| keep).and_then(|p| self.rows.iter().position(|r| r.path == p)) {
+            Some(i) => Some(i),
+            None if self.rows.is_empty() => None,
+            None => Some(0),
+        };
+        self.scroll_to_sel();
     }
 
-    /// What the primary button adds: the selected row, else the folder shown.
-    pub fn chosen(&self) -> Option<String> {
+    /// Where row `i` sits among the list's children (a section heading is a
+    /// child too), for scrolling it into view.
+    pub fn child_of(&self, i: usize) -> usize {
+        i + self.rows.iter().take(i + 1).filter(|r| r.section.is_some()).count()
+    }
+
+    pub fn scroll_to_sel(&self) {
         match self.sel {
-            Some(i) => self.rows().into_iter().nth(i).map(|r| r.path),
-            None => self.listing.as_ref().map(|l| l.path.clone()),
+            // The first row of a section brings its heading with it.
+            Some(i) if self.rows[i].section.is_some() => self.scroll.scroll_to_item(self.child_of(i) - 1),
+            Some(i) => self.scroll.scroll_to_item(self.child_of(i)),
+            None => self.scroll.scroll_to_item(0),
         }
+    }
+
+    /// What a typed path's folder came back as: None while it is asked for.
+    pub fn typed_listing(&self) -> Option<&Result<Listing, Problem>> {
+        match self.mode() {
+            Mode::Path(q) => self.listings.get(&q.dir).and_then(|r| r.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// What Enter takes: the highlighted row.
+    pub fn chosen(&self) -> Option<String> {
+        self.sel.and_then(|i| self.rows.get(i)).map(|r| r.path.clone())
     }
 
     /// Whether the chosen folder is the session's own (it has it already).
@@ -146,13 +287,14 @@ impl Browse {
 
 impl Shell {
     pub(super) fn open_browse(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
-        // Start beside the folder already in play, on the machine it is on:
-        // the next one is usually a sibling.
-        let (start, session, cwd) = match purpose {
-            Purpose::NewSession => (plan::for_new_session(&self.target, self.home.project.as_deref()), None, String::new()),
+        // The machine the folder will be on: the open session's, or the one
+        // the new session starts on. Never simply the hub: on a Mac, a linux
+        // session's `/home/ninja/coding` is "no such file or directory".
+        let (machine, session, cwd) = match purpose {
+            Purpose::NewSession => (self.target.clone(), None, String::new()),
             Purpose::AddProject => {
                 let Some(o) = self.open.as_ref() else { return };
-                (plan::for_session(&self.machine_of(&o.id), &o.chat.cwd), Some(o.id.clone()), o.chat.cwd.clone())
+                (self.machine_of(&o.id), Some(o.id.clone()), o.chat.cwd.clone())
             }
         };
         let worked = self
@@ -160,31 +302,39 @@ impl Shell {
             .iter()
             .map(|m| plan::Worked { machine: &m.machine, paths: [&m.repo, &m.project, &m.cwd], branch: &m.branch })
             .chain(self.history.iter().map(|h| plan::Worked { machine: &h.machine, paths: [&h.repo, &h.project, &h.cwd], branch: &h.branch }));
-        let recent = plan::recent(worked, &start.machine, &[cwd.as_str()], RECENT);
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        self.set_overlay(
-            Overlay::Browse(Browse {
-                purpose,
-                machine_label: self.machine_label(&start.machine),
-                machine: start.machine,
-                session,
-                session_cwd: cwd,
-                listing: None,
-                loading: true,
-                start: None,
-                recent,
-                notice: None,
-                failure: None,
-                sel: None,
-                focus,
-                scroll: ScrollHandle::new(),
-                editor: None,
-                nonce: 0,
-            }),
-            cx,
-        );
-        self.browse_req(Req::Open(start.path), None, cx);
+        let recent = plan::recent(worked, &machine, &[cwd.as_str()], RECENT);
+        let input = cx.new(|cx| TextInput::new("Search folders", cx));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| this.on_browse_input(ev, window, cx));
+        input.update(cx, |i, cx| i.focus(window, cx));
+        let mut b = Browse {
+            purpose,
+            machine_label: self.machine_label(&machine),
+            machine: machine.clone(),
+            session,
+            session_cwd: cwd,
+            input,
+            _sub: sub,
+            query: String::new(),
+            recent,
+            source: Source::Loading,
+            listings: HashMap::new(),
+            rows: Vec::new(),
+            sel: None,
+            scroll: ScrollHandle::new(),
+        };
+        b.refresh(false);
+        self.set_overlay(Overlay::Browse(b), cx);
+        let client = self.client_of(&machine);
+        self.call_on(client, cx, load_source, |this, res, cx| {
+            let Some(b) = this.browse() else { return };
+            b.source = match res {
+                Ok(s) => s,
+                Err(e) => Source::Failed(plan::classify(&format!("{e:#}"))),
+            };
+            b.refresh(true);
+            this.browse_ensure_listing(cx);
+            cx.notify();
+        });
     }
 
     fn browse(&mut self) -> Option<&mut Browse> {
@@ -194,80 +344,107 @@ impl Shell {
         }
     }
 
-    /// Lists a folder on the browsed machine.
-    pub(super) fn browse_to(&mut self, path: String, cx: &mut Context<Self>) {
-        self.browse_req(Req::Path(path), None, cx);
-    }
-
-    /// Up a level, with the folder just left selected so the way back is one key.
-    pub(super) fn browse_up(&mut self, cx: &mut Context<Self>) {
-        let Some(l) = self.browse().and_then(|b| b.listing.as_ref()) else { return };
-        if l.parent.is_empty() || l.parent == l.path {
-            return;
-        }
-        let (up, from) = (l.parent.clone(), l.path.clone());
-        self.browse_req(Req::Path(up), Some(from), cx);
-    }
-
-    pub(super) fn browse_typed(&mut self, text: String, cx: &mut Context<Self>) {
-        let current = self.browse().and_then(|b| b.listing.as_ref().map(|l| l.path.clone())).unwrap_or_default();
-        let Some(t) = plan::resolve_typed(&text, &current) else { return };
-        self.browse_req(Req::Typed(t), None, cx);
-    }
-
-    fn browse_req(&mut self, req: Req, select: Option<String>, cx: &mut Context<Self>) {
+    fn on_browse_input(&mut self, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.browse() else { return };
-        b.nonce += 1;
-        b.loading = true;
-        let nonce = b.nonce;
-        let machine = b.machine.clone();
-        let asked = match &req {
-            Req::Open(p) | Req::Path(p) | Req::Typed(Typed::Path(p)) => p.clone(),
-            Req::Typed(Typed::Home(rest)) if rest.is_empty() => "~".into(),
-            Req::Typed(Typed::Home(rest)) => format!("~/{rest}"),
-        };
-        let typed = matches!(req, Req::Typed(_));
-        let client = self.client_of(&machine);
-        self.call_on(client, cx, move |c| fetch(c, req), move |this, res, _| {
-            let Some(b) = this.browse() else { return };
-            if b.nonce != nonce {
-                return;
-            }
-            b.loading = false;
-            match res {
-                Ok((l, fell_back)) => {
-                    b.notice = fell_back.map(|p| {
-                        let why = plan::explain(&p, &asked, &b.machine_label, false);
-                        format!("{why} Showing the home folder instead.")
-                    });
-                    if b.start.is_none() {
-                        b.start = Some(l.path.clone());
-                    }
-                    b.listing = Some(l);
-                    b.failure = None;
-                    b.editor = None;
-                    let sel = select.and_then(|s| b.rows().iter().position(|r| r.path == s));
-                    b.sel = sel;
-                    if let Some(i) = b.sel {
-                        b.scroll.scroll_to_item(b.child_of(i));
-                    } else {
-                        b.scroll.scroll_to_item(0);
-                    }
+        match ev {
+            InputEvent::Changed => {
+                let text = b.input.read(cx).text().to_string();
+                // A Tab the platform typed into the field is a completion.
+                if text.contains('\t') {
+                    b.query = text.replace('\t', "");
+                    return self.browse_complete(window, cx);
                 }
-                Err(e) => {
-                    let problem = plan::classify(&format!("{e:#}"));
-                    let sentence = plan::explain(&problem, &asked, &b.machine_label, typed);
-                    b.failure = Some(Failure { problem, path: asked, sentence });
-                }
+                b.query = text;
+                b.refresh(false);
+                self.browse_ensure_listing(cx);
             }
-        });
+            InputEvent::Up => self.browse_step(-1, cx),
+            InputEvent::Down => self.browse_step(1, cx),
+            InputEvent::Submit => return self.browse_pick(window, cx),
+            // Escape clears what is typed first, and only then closes.
+            InputEvent::Cancel => {
+                if b.query.is_empty() {
+                    return self.close_overlay(window, cx);
+                }
+                self.browse_set_query(String::new(), window, cx);
+            }
+        }
         cx.notify();
     }
 
-    /// Adds the chosen folder (or starts the new session there).
+    /// Replaces what is typed, the cursor after it.
+    fn browse_set_query(&mut self, text: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.browse() else { return };
+        b.input.update(cx, |i, cx| i.set_text_end(&text, cx));
+        b.query = text;
+        b.refresh(false);
+        self.browse_ensure_listing(cx);
+        cx.notify();
+    }
+
+    /// Moves the highlight, stopping at either end.
+    pub(super) fn browse_step(&mut self, by: i32, cx: &mut Context<Self>) {
+        let Some(b) = self.browse() else { return };
+        let n = b.rows.len();
+        if n == 0 {
+            return;
+        }
+        b.sel = Some(match (b.sel, by > 0) {
+            (None, _) => 0,
+            (Some(i), true) => (i + 1).min(n - 1),
+            (Some(i), false) => i.saturating_sub(1),
+        });
+        b.scroll_to_sel();
+        cx.notify();
+    }
+
+    pub(super) fn browse_select(&mut self, sel: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(b) = self.browse() {
+            b.sel = sel;
+        }
+        cx.notify();
+    }
+
+    /// Tab: the highlighted folder becomes the typed path, so its own
+    /// folders come next. From a search that turns a match into a path.
+    pub(super) fn browse_complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.browse() else { return };
+        let i = b.sel.unwrap_or(0);
+        let text = match (b.rows.get(i), b.mode()) {
+            // The typed folder itself is already complete.
+            (Some(row), Mode::Path(q)) if !row.here => search::complete(&q, &row.name),
+            (Some(row), Mode::Empty | Mode::Search) => format!("{}/", search::compact(&row.path, b.home()).trim_end_matches('/')),
+            // Nothing to complete: the field stays as it was typed.
+            _ => b.query.clone(),
+        };
+        self.browse_set_query(text, window, cx);
+    }
+
+    /// Asks the machine for the folder a typed path names, once.
+    fn browse_ensure_listing(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = self.browse() else { return };
+        let Mode::Path(q) = b.mode() else { return };
+        if b.listings.contains_key(&q.dir) {
+            return;
+        }
+        // Marked as asked, so a second keystroke in the same folder does not
+        // ask again.
+        b.listings.insert(q.dir.clone(), None);
+        let dir = q.dir.clone();
+        let machine = b.machine.clone();
+        let client = self.client_of(&machine);
+        self.call_on(client, cx, move |c| c.browse(&dir), move |this, res, cx| {
+            let Some(b) = this.browse() else { return };
+            b.listings.insert(q.dir.clone(), Some(res.map_err(|e| plan::classify(&format!("{e:#}")))));
+            b.refresh(true);
+            cx.notify();
+        });
+    }
+
+    /// Adds the chosen folder (or makes it the new session's).
     pub(super) fn browse_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.browse() else { return };
-        if b.already() || b.loading && b.listing.is_none() {
+        if b.already() {
             return;
         }
         let Some(path) = b.chosen() else { return };
@@ -287,81 +464,25 @@ impl Shell {
         }
     }
 
-    /// Opens a row: into the folder, for a recent codebase as for any other.
-    pub(super) fn browse_open_row(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.browse().and_then(|b| b.rows().into_iter().nth(i)) else { return };
-        self.browse_to(row.path, cx);
-    }
-
-    pub(super) fn browse_select(&mut self, sel: Option<usize>, cx: &mut Context<Self>) {
-        if let Some(b) = self.browse() {
-            b.sel = sel;
-            if let Some(i) = sel {
-                b.scroll.scroll_to_item(b.child_of(i));
-            }
+    /// A click on a row highlights it; a second click takes it.
+    pub(super) fn browse_click(&mut self, i: usize, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_select(Some(i), cx);
+        if count >= 2 {
+            self.browse_pick(window, cx);
         }
-        cx.notify();
-    }
-
-    /// Turns the path bar into a field, holding `text` with the cursor after it.
-    pub(super) fn browse_edit(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(b) = self.browse() else { return };
-        let text = text.unwrap_or_else(|| b.listing.as_ref().map(|l| l.path.clone()).unwrap_or_default());
-        let input = cx.new(|cx| {
-            let mut i = TextInput::new("A path, or ~ for home", cx).mono();
-            i.set_text_end(&text, cx);
-            i
-        });
-        let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Submit => {
-                // The list takes the keyboard back at once, so the arrows work
-                // on whatever arrives (and a failure is one key from retyping).
-                let text = input.read(cx).text().to_string();
-                this.browse_stop_edit(window, cx);
-                this.browse_typed(text, cx);
-            }
-            InputEvent::Cancel | InputEvent::Up | InputEvent::Down => this.browse_stop_edit(window, cx),
-            InputEvent::Changed => cx.notify(),
-        });
-        input.update(cx, |i, cx| i.focus(window, cx));
-        if let Some(b) = self.browse() {
-            b.editor = Some(PathEditor { input, _sub: sub });
-        }
-        cx.notify();
-    }
-
-    pub(super) fn browse_stop_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(b) = self.browse() else { return };
-        b.editor = None;
-        let focus = b.focus.clone();
-        window.focus(&focus, cx);
-        cx.notify();
     }
 }
 
-/// The listing a request asks for, on the machine's own server. Opening falls
-/// back to home when the first folder is gone or closed to kunai, and returns
-/// why, so the dialog opens on something rather than on an error.
-fn fetch(c: &Client, req: Req) -> anyhow::Result<(Listing, Option<Problem>)> {
-    match req {
-        Req::Open(p) => match c.browse(&p) {
-            Ok(l) => Ok((l, None)),
-            Err(e) if !p.is_empty() => {
-                let problem = plan::classify(&format!("{e:#}"));
-                if problem == Problem::Unreachable {
-                    return Err(e);
-                }
-                Ok((c.browse("")?, Some(problem)))
+/// What the search searches, from the machine's own server: its folder
+/// index, or on a server that has none, its home folder's listing.
+fn load_source(c: &Client) -> anyhow::Result<Source> {
+    match c.browse_index() {
+        Ok(ix) => Ok(Source::Index(ix)),
+        Err(e) => {
+            if plan::classify(&format!("{e:#}")) == Problem::Unreachable {
+                return Err(e);
             }
-            Err(e) => Err(e),
-        },
-        Req::Path(p) | Req::Typed(Typed::Path(p)) => Ok((c.browse(&p)?, None)),
-        Req::Typed(Typed::Home(rest)) => {
-            let home = c.browse("")?;
-            if rest.is_empty() {
-                return Ok((home, None));
-            }
-            Ok((c.browse(&format!("{}/{rest}", home.path.trim_end_matches('/')))?, None))
+            Ok(Source::Home(c.browse("")?))
         }
     }
 }

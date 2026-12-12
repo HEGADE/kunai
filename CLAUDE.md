@@ -3128,6 +3128,23 @@ workspace and is not part of the Go build or the release workflow yet.
   window's machine drew Linux as "This Mac" and left the Mac out. The
   window's machine only chooses which machine Settings opens on, matched by
   its address in the registry, else this computer.
+- **Choosing a folder is a search** (`ui/shell/browse/`, `search.rs` pure and
+  tested). The dialog opens on a focused field: empty, it offers Recent then
+  Projects (the machine's git checkouts, latest worked in first); typed into,
+  it ranks every folder the machine knows (exact name > prefix > substring >
+  subsequence > path subsequence, with recent and checkouts first INSIDE a
+  tier, never across one); `/` or `~` makes it a path completed a segment at
+  a time from `/api/browse`, Tab completing. The folders come from
+  `GET /api/browse/index` (`internal/fsbrowse/index.go`): home, four levels,
+  at most 5000, dotfolders and dependency/build folders skipped, symlinks
+  not followed, macOS's protected home folders named but never entered (or
+  building it would raise the Documents prompt), one walk at a time cached a
+  minute, a cold request held at most 400ms and then answered `partial`. It
+  is sent whole and filtered on the client, because a search across the
+  tailnet per keystroke is not instant. It reaches nothing `/api/browse` does
+  not already list, and an older server without it falls back to its home
+  listing. The PWA's pickers (`NewSession.svelte`, `AddProject.svelte`) are
+  still the breadcrumb browser.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

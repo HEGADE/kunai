@@ -84,6 +84,29 @@ pub struct Machine {
     pub reach: String,
 }
 
+/// GET /api/browse/index: the folders under a machine's home, a few levels
+/// deep, that the folder picker searches (fsbrowse/index.go has the bounds).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct FolderIndex {
+    /// The machine's own home, so its paths read as "~".
+    pub home: String,
+    pub folders: Vec<IndexedFolder>,
+    /// A walk still under way: what it has found so far.
+    pub partial: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct IndexedFolder {
+    pub path: String,
+    pub name: String,
+    pub repo: bool,
+    pub branch: String,
+    /// When its git state last changed (unix seconds).
+    pub touched: i64,
+}
+
 /// GET /api/browse: a folder's listing.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -227,6 +250,20 @@ impl Client {
     pub fn browse(&self, path: &str) -> Result<Listing> {
         let q = if path.is_empty() { String::new() } else { format!("?path={}", encode(path)) };
         self.fetch("GET", &format!("/api/browse{q}"), None)
+    }
+
+    /// The folder index. A walk still under way is asked again a few times,
+    /// briefly, before what it has found is taken as the answer.
+    pub fn browse_index(&self) -> Result<FolderIndex> {
+        let mut ix: FolderIndex = self.fetch("GET", "/api/browse/index", None)?;
+        for _ in 0..6 {
+            if !ix.partial {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            ix = self.fetch("GET", "/api/browse/index", None)?;
+        }
+        Ok(ix)
     }
 
     /// None when the session is not shared (a 404 is the ordinary answer).
