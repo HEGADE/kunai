@@ -8,15 +8,16 @@ import (
 )
 
 // stableThemeColor is the theme-color the built shell and manifest carry: the
-// app canvas, matching --bg.
-const stableThemeColor = "#0b0b0c"
+// light theme's canvas, matching --bg (light is the default; index.html swaps in
+// the dark one before the first paint when somebody chose it).
+const stableThemeColor = "#faf9f6"
 
 // nightlyThemeColor is what a nightly build serves instead, so the browser's own
-// chrome matches the night-sky header rather than sitting as a black band above
-// it. It is the average of that header's top edge, sampled from the rendered
-// gradient; web/src/lib/themeColor.ts carries the same value and the comment
-// explaining why an average is the honest choice.
-const nightlyThemeColor = "#2a234e"
+// chrome matches the nightly header rather than sitting as a cream band above
+// it: the top of the light theme's lavender wash. web/src/lib/themeColor.ts
+// carries the same value (and the dark theme's night sky, which index.html
+// picks when the stored theme is dark and this rewrite has happened).
+const nightlyThemeColor = "#ebe6f7"
 
 // themed rewrites the theme-color a document carries when this binary is a
 // nightly build.

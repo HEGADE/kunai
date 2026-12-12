@@ -63,7 +63,7 @@ func TestTheRewriteOnlyTouchesTheColour(t *testing.T) {
 	restore := buildChannel
 	t.Cleanup(func() { buildChannel = restore })
 
-	doc := []byte(`<meta name="theme-color" content="#0b0b0c" /><p>#0b0b0cish</p>`)
+	doc := []byte(`<meta name="theme-color" content="#faf9f6" /><p>#faf9f6ish</p>`)
 
 	buildChannel = "stable"
 	if got := string(themed(doc)); got != string(doc) {

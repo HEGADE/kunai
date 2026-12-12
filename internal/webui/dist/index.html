@@ -23,7 +23,12 @@
         var d = c === 'dark' || (c === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
         if (d) {
           document.documentElement.dataset.theme = 'dark'
-          document.querySelector('meta[name="theme-color"]').content = '#000000'
+          // A nightly server rewrites the light canvas colour in this document
+          // (internal/server/spa.go), so a tag that no longer carries it is a
+          // nightly one, and its dark header is the night sky. The literal is
+          // split so the rewrite cannot reach it.
+          var tag = document.querySelector('meta[name="theme-color"]')
+          tag.content = tag.content === '#faf9' + 'f6' ? '#000000' : '#2a234e'
         }
       } catch (e) {}
       // iOS draws a standalone app's status bar from this tag, once, at launch,
