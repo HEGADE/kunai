@@ -37,6 +37,24 @@ const (
 	// the fix for machines flickering out of the sidebar until a hard refresh:
 	// discovery is now sticky, not "gone the instant one scan comes back empty".
 	peerTTL = 4 * time.Minute
+	// How old the last good scan may be before what it said about a peer stops
+	// counting as current. Membership is sticky for peerTTL; whether a peer is
+	// ONLINE is not, because a list that keeps a machine for four minutes after
+	// it vanished is fine and a green dot for those four minutes is a lie.
+	reachFresh = 2 * discoverTTL
+)
+
+// What /api/machines says about whether a machine answers. Online needs
+// current evidence: tailscale reporting the peer up in a scan younger than
+// reachFresh AND the peer answering that scan's probe as kunai. Offline is
+// tailscale reporting it down in that scan. Anything else, including a peer
+// held on by the sticky cache, a manually added one tailscale has never heard
+// of, and every peer once scans have gone stale, is unknown, and a client must
+// not draw unknown as online.
+const (
+	reachOnline  = "online"
+	reachOffline = "offline"
+	reachUnknown = "unknown"
 )
 
 type discoveryCache struct {
@@ -44,6 +62,32 @@ type discoveryCache struct {
 	peers    map[string]seenPeer // by id; sticky across a blipped scan
 	at       time.Time           // last scan where tailscale itself answered
 	inflight bool
+	// From the last good scan only, never carried across scans: every peer
+	// tailscale reported (true when it said Online), and the peers whose probe
+	// answered as kunai.
+	tailnet  map[string]bool
+	answered map[string]bool
+}
+
+// reachLocked says whether `id` answers, from the last good scan alone. The
+// sticky membership above deliberately outlives a scan; this deliberately
+// does not.
+func (d *discoveryCache) reachLocked(id string, now time.Time) string {
+	if d.at.IsZero() || now.Sub(d.at) > reachFresh {
+		return reachUnknown
+	}
+	online, known := d.tailnet[id]
+	switch {
+	case !known:
+		return reachUnknown
+	case !online:
+		return reachOffline
+	case d.answered[id]:
+		return reachOnline
+	}
+	// Up on the tailnet, but its probe did not answer this round: kept in the
+	// list (see merge), and not claimed either way.
+	return reachUnknown
 }
 
 // seenPeer is a discovered machine plus when it last answered as Kunai.
@@ -69,7 +113,8 @@ func (d *discoveryCache) currentLocked() []MachineInfo {
 // transient CLI failure. A successful scan refreshes the last-seen of every peer
 // it found and drops only peers unseen for the whole grace window, so a peer
 // that blipped for one round keeps its recent last-seen and survives.
-func (d *discoveryCache) merge(found []MachineInfo, onlineOnTailnet map[string]bool, ok bool, now time.Time) {
+// tailnet is every peer tailscale reported, true when it reported it Online.
+func (d *discoveryCache) merge(found []MachineInfo, tailnet map[string]bool, ok bool, now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.inflight = false
@@ -79,8 +124,11 @@ func (d *discoveryCache) merge(found []MachineInfo, onlineOnTailnet map[string]b
 	if d.peers == nil {
 		d.peers = map[string]seenPeer{}
 	}
+	d.tailnet = tailnet
+	d.answered = make(map[string]bool, len(found))
 	for _, m := range found {
 		d.peers[m.ID] = seenPeer{info: m, seen: now}
+		d.answered[m.ID] = true
 	}
 	// A peer tailscale still reports ONLINE has not gone anywhere just because it
 	// did not answer this round's probe -- and a machine mid-turn frequently will
@@ -89,7 +137,7 @@ func (d *discoveryCache) merge(found []MachineInfo, onlineOnTailnet map[string]b
 	// made a live machine vanish from the fleet for minutes at a time, since the
 	// client mirrors this list and only a reload rebuilt it.
 	for id, sp := range d.peers {
-		if onlineOnTailnet[id] {
+		if tailnet[id] {
 			sp.seen = now
 			d.peers[id] = sp
 		}
@@ -136,8 +184,15 @@ func (s *Server) discover(force bool) []MachineInfo {
 
 // runScan scans once and folds the result into the sticky cache.
 func (s *Server) runScan() {
-	found, online, ok := s.scanPeers()
-	s.disco.merge(found, online, ok, time.Now())
+	found, tailnet, ok := s.scanPeers()
+	s.disco.merge(found, tailnet, ok, time.Now())
+}
+
+// machineReach is what /api/machines reports about a peer (see reachOnline).
+func (s *Server) machineReach(id string) string {
+	s.disco.mu.Lock()
+	defer s.disco.mu.Unlock()
+	return s.disco.reachLocked(id, time.Now())
 }
 
 // scanPeers lists online tailnet peers and keeps those that answer as Kunai. The
@@ -150,10 +205,13 @@ func (s *Server) scanPeers() ([]MachineInfo, map[string]bool, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	// Every peer tailscale reports up, whether or not it answers as kunai. A peer
-	// in this set is demonstrably reachable, so a failed probe says something about
-	// our probe, not about the machine's existence.
-	onlineOnTailnet := map[string]bool{}
+	// Every peer tailscale reports, true when it reports it up, whether or not it
+	// answers as kunai. A peer up on the tailnet is demonstrably reachable, so a
+	// failed probe says something about our probe, not about the machine's
+	// existence; a peer it reports down is offline, which is the one thing
+	// /api/machines can say about a manually added machine at once rather than
+	// after a client's request has timed out against it.
+	tailnet := map[string]bool{}
 	port := s.probePort()
 	selfSlug := slugFromURL(s.cfg.PublicURL)
 
@@ -161,7 +219,7 @@ func (s *Server) scanPeers() ([]MachineInfo, map[string]bool, bool) {
 	var mu sync.Mutex
 	out := make([]MachineInfo, 0, len(peers))
 	for _, p := range peers {
-		if !p.Online || p.DNSName == "" {
+		if p.DNSName == "" {
 			continue
 		}
 		host := strings.TrimSuffix(p.DNSName, ".")
@@ -169,7 +227,10 @@ func (s *Server) scanPeers() ([]MachineInfo, map[string]bool, bool) {
 		if slug == selfSlug {
 			continue // don't rediscover ourselves
 		}
-		onlineOnTailnet[slug] = true
+		tailnet[slug] = tailnet[slug] || p.Online
+		if !p.Online {
+			continue
+		}
 		origin := "https://" + net.JoinHostPort(host, port)
 		label := p.HostName
 		if label == "" {
@@ -186,7 +247,7 @@ func (s *Server) scanPeers() ([]MachineInfo, map[string]bool, bool) {
 		}(origin, slug, label)
 	}
 	wg.Wait()
-	return out, onlineOnTailnet, true
+	return out, tailnet, true
 }
 
 // --- tailscale CLI -----------------------------------------------------------

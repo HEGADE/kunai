@@ -466,6 +466,9 @@ export interface MachineInfo {
   label: string
   url: string // origin, no trailing slash; '' means "this machine" (hub)
   self: boolean
+  // What the hub knows right now (machines.go): online only from a fresh
+  // tailscale scan whose probe answered, offline when tailscale says so.
+  reach?: 'online' | 'offline' | 'unknown'
 }
 
 // Machine is the client-side runtime view: registry info + liveness/probe state.
