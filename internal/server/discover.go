@@ -62,18 +62,20 @@ type discoveryCache struct {
 	peers    map[string]seenPeer // by id; sticky across a blipped scan
 	at       time.Time           // last scan where tailscale itself answered
 	inflight bool
-	// From the last good scan only, never carried across scans: every peer
-	// tailscale reported (true when it said Online), and the peers whose probe
-	// answered as kunai.
-	tailnet  map[string]bool
-	answered map[string]bool
+	// Never carried across answers, each replaced whole: every peer tailscale
+	// last reported (true when it said Online) and when, and the peers whose
+	// probe answered as kunai in the last scan (as of `at`).
+	tailnet   map[string]bool
+	tailnetAt time.Time
+	answered  map[string]bool
 }
 
-// reachLocked says whether `id` answers, from the last good scan alone. The
+// reachLocked says whether `id` answers, from the latest answers alone. The
 // sticky membership above deliberately outlives a scan; this deliberately
 // does not.
 func (d *discoveryCache) reachLocked(id string, now time.Time) string {
-	if d.at.IsZero() || now.Sub(d.at) > reachFresh {
+	fresh := func(t time.Time) bool { return !t.IsZero() && now.Sub(t) <= reachFresh }
+	if !fresh(d.tailnetAt) {
 		return reachUnknown
 	}
 	online, known := d.tailnet[id]
@@ -82,12 +84,21 @@ func (d *discoveryCache) reachLocked(id string, now time.Time) string {
 		return reachUnknown
 	case !online:
 		return reachOffline
-	case d.answered[id]:
+	case d.answered[id] && fresh(d.at):
 		return reachOnline
 	}
 	// Up on the tailnet, but its probe did not answer this round: kept in the
 	// list (see merge), and not claimed either way.
 	return reachUnknown
+}
+
+// noteTailnet records what tailscale says about every peer without probing
+// any of them: enough to say offline, never enough to say online.
+func (d *discoveryCache) noteTailnet(tailnet map[string]bool, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.tailnet = tailnet
+	d.tailnetAt = now
 }
 
 // seenPeer is a discovered machine plus when it last answered as Kunai.
@@ -125,6 +136,7 @@ func (d *discoveryCache) merge(found []MachineInfo, tailnet map[string]bool, ok 
 		d.peers = map[string]seenPeer{}
 	}
 	d.tailnet = tailnet
+	d.tailnetAt = now
 	d.answered = make(map[string]bool, len(found))
 	for _, m := range found {
 		d.peers[m.ID] = seenPeer{info: m, seen: now}
@@ -188,6 +200,40 @@ func (s *Server) runScan() {
 	s.disco.merge(found, tailnet, ok, time.Now())
 }
 
+// freshenTailnet re-reads `tailscale status` when what the cache holds is too
+// old to report from. /api/machines is read once when a client connects, so
+// "unknown, ask again later" there means unknown until the client gives up on
+// the machine itself (15s against a tailnet peer that is down). The status
+// call is local and quick; the probes are not, and stay in the background.
+func (s *Server) freshenTailnet() {
+	s.disco.mu.Lock()
+	fresh := !s.disco.tailnetAt.IsZero() && time.Since(s.disco.tailnetAt) <= reachFresh/2
+	s.disco.mu.Unlock()
+	if fresh {
+		return
+	}
+	if peers, ok := tailscalePeers(); ok {
+		s.disco.noteTailnet(tailnetBySlug(peers, slugFromURL(s.cfg.PublicURL)), time.Now())
+	}
+}
+
+// tailnetBySlug is every peer tailscale reported, by the id /api/machines
+// files it under, true when tailscale has it Online. This machine is left out.
+func tailnetBySlug(peers []tsPeer, selfSlug string) map[string]bool {
+	out := make(map[string]bool, len(peers))
+	for _, p := range peers {
+		if p.DNSName == "" {
+			continue
+		}
+		slug := strings.SplitN(strings.TrimSuffix(p.DNSName, "."), ".", 2)[0]
+		if slug == selfSlug {
+			continue
+		}
+		out[slug] = out[slug] || p.Online
+	}
+	return out
+}
+
 // machineReach is what /api/machines reports about a peer (see reachOnline).
 func (s *Server) machineReach(id string) string {
 	s.disco.mu.Lock()
@@ -211,25 +257,21 @@ func (s *Server) scanPeers() ([]MachineInfo, map[string]bool, bool) {
 	// existence; a peer it reports down is offline, which is the one thing
 	// /api/machines can say about a manually added machine at once rather than
 	// after a client's request has timed out against it.
-	tailnet := map[string]bool{}
-	port := s.probePort()
 	selfSlug := slugFromURL(s.cfg.PublicURL)
+	tailnet := tailnetBySlug(peers, selfSlug)
+	port := s.probePort()
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	out := make([]MachineInfo, 0, len(peers))
 	for _, p := range peers {
-		if p.DNSName == "" {
+		if !p.Online || p.DNSName == "" {
 			continue
 		}
 		host := strings.TrimSuffix(p.DNSName, ".")
 		slug := strings.SplitN(host, ".", 2)[0]
 		if slug == selfSlug {
 			continue // don't rediscover ourselves
-		}
-		tailnet[slug] = tailnet[slug] || p.Online
-		if !p.Online {
-			continue
 		}
 		origin := "https://" + net.JoinHostPort(host, port)
 		label := p.HostName

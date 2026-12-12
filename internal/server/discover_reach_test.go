@@ -86,3 +86,32 @@ func TestReachGoesUnknownWhenScansStop(t *testing.T) {
 		t.Fatalf("stale scan: %q, want unknown", got)
 	}
 }
+
+// /api/machines is read once per client connect, so when the last scan has
+// gone stale the hub re-reads tailscale status inline. That alone may say
+// offline, never online: online still needs a probe that answered.
+func TestReachFromStatusAloneSaysOfflineNotOnline(t *testing.T) {
+	var d discoveryCache
+	t0 := time.Now()
+	d.merge([]MachineInfo{peer("linux")}, map[string]bool{"linux": true}, true, t0)
+	later := t0.Add(reachFresh + time.Minute) // the probe scan is stale
+	d.noteTailnet(map[string]bool{"linux": true, "kunai-ubuntu": false}, later)
+	if got := reach(&d, "kunai-ubuntu", later); got != reachOffline {
+		t.Fatalf("ubuntu down per a fresh status: %q, want offline", got)
+	}
+	if got := reach(&d, "linux", later); got != reachUnknown {
+		t.Fatalf("linux up but its probe is stale: %q, want unknown", got)
+	}
+}
+
+func TestTailnetBySlug(t *testing.T) {
+	got := tailnetBySlug([]tsPeer{
+		{DNSName: "kunai-ubuntu.tail.ts.net.", Online: false},
+		{DNSName: "kunai-linux.tail.ts.net.", Online: true},
+		{DNSName: "me.tail.ts.net.", Online: true},
+		{DNSName: ""},
+	}, "me")
+	if len(got) != 2 || got["kunai-ubuntu"] || !got["kunai-linux"] {
+		t.Fatalf("tailnetBySlug = %v", got)
+	}
+}

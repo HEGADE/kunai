@@ -117,6 +117,7 @@ func selfMachine(publicURL string) (MachineInfo, bool) {
 // handleMachines returns self (if known) plus manually-added peers and, later,
 // discovered peers — deduped by id, excluding the ignore set.
 func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
+	s.freshenTailnet()
 	out := make([]MachineInfo, 0, 4)
 	seen := map[string]bool{}
 	if self, ok := selfMachine(s.cfg.PublicURL); ok {
