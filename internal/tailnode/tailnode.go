@@ -41,6 +41,8 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/client/local"
+	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
@@ -489,4 +491,38 @@ func Hostname(machine, channel string) string {
 		name = strings.TrimRight(name[:63], "-")
 	}
 	return name
+}
+
+// WhoIs says which device and which person a connection to the node came
+// from, by its remote address. It is what the tailnet gate uses to tell the
+// owner's phone from any other device that can reach the node.
+func (n *Node) WhoIs(ctx context.Context, remoteAddr string) (*apitype.WhoIsResponse, error) {
+	lc, err := n.localClient()
+	if err != nil {
+		return nil, err
+	}
+	return lc.WhoIs(ctx, remoteAddr)
+}
+
+// localClient refuses on a node that is not running, because tsnet's own
+// LocalClient STARTS a stopped server, which here would mean joining a tailnet
+// the owner just turned off.
+func (n *Node) localClient() (*local.Client, error) {
+	n.mu.Lock()
+	started := n.started
+	n.mu.Unlock()
+	if !started {
+		return nil, errors.New("tailnet node is not running")
+	}
+	return n.ts.LocalClient()
+}
+
+// SelfStatus is the node's own status, without peers: who it is signed in as,
+// its tags and its addresses.
+func (n *Node) SelfStatus(ctx context.Context) (*ipnstate.Status, error) {
+	lc, err := n.localClient()
+	if err != nil {
+		return nil, err
+	}
+	return lc.StatusWithoutPeers(ctx)
 }

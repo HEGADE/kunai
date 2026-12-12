@@ -173,7 +173,11 @@ type Server struct {
 	node *tailnode.Node
 	// nodes is the Settings switch's runtime half: a node turned on after boot,
 	// and whether the booted one was turned off. See tailnetnode.go.
-	nodes      nodeState
+	nodes nodeState
+	// access and gates are the tailnet's perimeter: who, by their Tailscale
+	// identity, may use this machine over the tailnet. See tailnetgate.go.
+	access     *tailnetAccess
+	gates      tailnetGates
 	gate       *shareGate
 	funnelOurs *funnelOurs // the public ports this machine funnelled; see funnelours.go
 	funnelMu   sync.Mutex
@@ -217,6 +221,9 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	// so the expensive first pass happens once per machine rather than per boot.
 	s.usageStats = usagestats.New(cfg.DataDir, s.usageRoots)
 	s.initXRayExport()
+	// Who may drive this machine over the tailnet besides its owner. See
+	// tailnetgate.go.
+	s.access = loadTailnetAccess(cfg.DataDir)
 	// Anything that changes the session list wakes every connected client. Wired
 	// before the first session can exist.
 	s.fleet = newFleetHub()
@@ -326,28 +333,37 @@ func (s *Server) SetPush(p *push.Manager) { s.push = p }
 
 // Handler is the app as served on the machine's main address.
 func (s *Server) Handler() http.Handler {
-	return s.wrap(s.routes(), loopbackBind(s.cfg.Addr))
+	if loopbackBind(s.cfg.Addr) {
+		return s.wrap(s.routes(), nil)
+	}
+	return s.wrap(s.routes(), s.hostGate())
 }
 
 // tailnetHandler is the app as served on kunai's own tailnet device. The
 // tailnet's perimeter, whatever the main address is: a node install usually
 // binds loopback, and handing the node that listener's guard would refuse every
-// request for not arriving on a loopback name.
-func (s *Server) tailnetHandler() http.Handler { return s.wrap(s.routes(), false) }
+// request for not arriving on a loopback name. src is the node itself, which is
+// the one that can say who a connection to it came from.
+func (s *Server) tailnetHandler(src func() tailnetSource) http.Handler {
+	return s.wrap(s.routes(), s.nodeGate(src))
+}
 
 // localHandler is the same app served to this machine only, over the loopback
 // listener that runs alongside a tailnet one. Always guarded, and never handed
 // the cross-machine CORS wildcard, whatever the main address is.
-func (s *Server) localHandler() http.Handler { return s.wrap(s.routes(), true) }
+func (s *Server) localHandler() http.Handler { return s.wrap(s.routes(), nil) }
 
-// wrap puts the perimeter on. local swaps the tailnet's rules for loopback's:
-// no wildcard origin, and the Host/Origin guard outside everything (websockets
-// included) so no route can be added that skips it.
-func (s *Server) wrap(mux http.Handler, local bool) http.Handler {
-	if local {
+// wrap puts the perimeter on. With no tailnet gate it is loopback's: no
+// wildcard origin, and the Host/Origin guard outside everything (websockets
+// included) so no route can be added that skips it. With one it is the
+// tailnet's: every request is identified with WhoIs and only the owner's
+// devices get the app (tailnetgate.go). The gate sits inside cors so a refusal
+// still carries the header that lets the app read why.
+func (s *Server) wrap(mux http.Handler, gate *tailnetGate) http.Handler {
+	if gate == nil {
 		return localGuard(cors(logRequests(mux), false))
 	}
-	return cors(logRequests(mux), true)
+	return cors(gate.wrap(logRequests(mux)), true)
 }
 
 // routes builds the route mux.
@@ -467,6 +483,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/shares/{token}", s.handleRevokeShare)
 	mux.HandleFunc("GET /api/tailnet-node", s.handleTailnetNode)
 	mux.HandleFunc("POST /api/tailnet-node", s.handleSetTailnetNode)
+	mux.HandleFunc("GET /api/tailnet-access", s.handleTailnetAccess)
+	mux.HandleFunc("POST /api/tailnet-access", s.handleSetTailnetAccess)
 	mux.HandleFunc("POST /api/restart", s.handleRestart)
 	mux.HandleFunc("GET /api/funnel", s.handleFunnelStatus)
 	mux.HandleFunc("POST /api/funnel", s.handleFunnelOn)
@@ -522,7 +540,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// kernel knows nothing about, so a port opened anywhere else is unreachable.
 	if s.node != nil {
 		s.previews = newNodePreviewForwarder(ctx, s.node)
-		go s.node.Serve(ctx, s.tailnetHandler())
+		node := s.node
+		go s.node.Serve(ctx, s.tailnetHandler(func() tailnetSource { return node }))
 	}
 	// Bring the share listener back up when links survived the restart. Without
 	// this a share persists in shares.json, looks live in the app, and answers 404

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/hegade/kunai/internal/preview"
 	"github.com/hegade/kunai/internal/tailnode"
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/ipn/ipnstate"
 )
 
 // The machine's Tailscale address can vanish (Tailscale off, uninstalled, not
@@ -93,6 +96,12 @@ func (f *fakeNode) Status() tailnode.Status {
 	return tailnode.Status{Enabled: true, Hostname: "kunai-test", State: tailnode.NeedsLogin, AuthURL: "https://login.example/a/1"}
 }
 func (f *fakeNode) Close() error { f.closed.Store(true); return nil }
+func (f *fakeNode) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error) {
+	return nil, errors.New("fake node: nobody")
+}
+func (f *fakeNode) SelfStatus(context.Context) (*ipnstate.Status, error) {
+	return nil, errors.New("fake node: not signed in")
+}
 
 func flip(t *testing.T, s *Server, on bool) tailnode.Status {
 	t.Helper()
@@ -207,7 +216,8 @@ func TestTheNodeIsServedWithTheTailnetsPerimeter(t *testing.T) {
 	if code := req(s.Handler()); code != http.StatusForbidden {
 		t.Fatalf("loopback main listener answered %d to the node's name; the premise of this test is gone", code)
 	}
-	if code := req(s.tailnetHandler()); code != http.StatusOK {
+	owner := ownerTailnet()
+	if code := req(s.tailnetHandler(func() tailnetSource { return owner })); code != http.StatusOK {
 		t.Errorf("the node's handler answered %d to a request for the node, want 200", code)
 	}
 }

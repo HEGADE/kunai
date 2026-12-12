@@ -73,6 +73,9 @@ type lateNode interface {
 	Serve(ctx context.Context, h http.Handler)
 	Status() tailnode.Status
 	Close() error
+	// The node is also what says who a connection to it came from, for the
+	// tailnet gate.
+	tailnetSource
 }
 
 func (s *Server) tailnetStatus() tailnode.Status {
@@ -164,7 +167,7 @@ func (s *Server) nodeOn() error {
 		return err
 	}
 	n.Adopt(s.cfg.PublicURL)
-	go n.Serve(ctx, s.tailnetHandler())
+	go n.Serve(ctx, s.tailnetHandler(func() tailnetSource { return n }))
 	s.nodes.late = n
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -260,30 +261,46 @@ func probeKunai(origin string) bool {
 	return probeKunaiOnce(origin)
 }
 
-func probeKunaiOnce(origin string) bool {
-	client := &http.Client{
+// probeClient is the probe's HTTP client; a test swaps in one that trusts its
+// own certificate.
+var probeClient = func() *http.Client {
+	return &http.Client{
 		Timeout: probeTimeout,
 		Transport: &http.Transport{
 			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
 			DisableKeepAlives: true,
 		},
 	}
-	resp, err := client.Get(origin + "/api/stats")
+}
+
+func probeKunaiOnce(origin string) bool {
+	resp, err := probeClient().Get(origin + "/api/stats")
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
 	var probe struct {
 		Hostname string `json:"hostname"`
 		OS       string `json:"os"`
+		Kunai    string `json:"kunai"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&probe) != nil {
-		return false
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if json.NewDecoder(resp.Body).Decode(&probe) != nil {
+			return false
+		}
+		return probe.OS != "" // a real Kunai stats payload always sets os
+	case http.StatusForbidden:
+		// A kunai whose tailnet gate will not show THIS machine its stats (this
+		// hub is a tagged device, say) is still a kunai, and the owner's phone,
+		// which talks to it directly, is let in. Listing it keeps the fleet
+		// whole; reading its stats was never the point. See tailnetgate.go.
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&probe) != nil {
+			return false
+		}
+		return probe.Kunai == "refused"
 	}
-	return probe.OS != "" // a real Kunai stats payload always sets os
+	return false
 }
 
 func (s *Server) probePort() string {
