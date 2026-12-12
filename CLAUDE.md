@@ -2996,7 +2996,8 @@ workspace and is not part of the Go build or the release workflow yet.
   themselves in their own header; the top bar does not repeat it.
 - **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`,
   `api/sidebartree.rs`), as the approved "astra" design
-  (`kunai-notes/designs/sidebar-astra`) draws it: 328 wide, nav rows of 35,
+  (`kunai-notes/designs/sidebar-astra`) draws it: 288 wide (the design's 328
+  read a little big), nav rows of 35,
   pins under a rule, then every machine as a level of its own (even one, called
   "This Mac"), its folders, and their sessions, joined by 1px guides with
   rounded elbows. A row is marked by what it needs: a peach bell (Needs you),
