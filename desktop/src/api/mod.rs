@@ -16,7 +16,9 @@
 //   reviews  the Reviews screen: pull requests and review drafts
 //   worktrees  a checkout of its own for a session: make, land, remove
 //   xray     the X-ray screen: where an agent's tokens went, one session taken apart
+//   battery  the battery as a machine row and the Power page read it
 
+pub mod battery;
 pub mod chat;
 pub mod poller;
 pub mod reach;

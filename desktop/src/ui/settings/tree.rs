@@ -10,11 +10,12 @@
 // whole point of the rule.
 
 use super::Tab;
+use crate::api::battery::Glyph;
 use crate::api::reach::Reach;
 use std::collections::HashMap;
 
 /// One machine, as the tree needs it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TreeMachine {
     pub id: String,
     pub label: String,
@@ -27,6 +28,10 @@ pub struct TreeMachine {
     pub laptop: bool,
     /// The machine the window's server runs on.
     pub is_self: bool,
+    /// It has a battery (now, or when last seen): it gets a Power page.
+    pub battery: bool,
+    /// The small battery its heading carries while it runs on one.
+    pub glyph: Option<Glyph>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +39,7 @@ pub enum Node {
     /// "App", always shown and always open.
     App,
     /// A machine's heading: open or folded.
-    Machine { id: String, label: String, reach: Reach, laptop: bool, is_self: bool, open: bool },
+    Machine { id: String, label: String, reach: Reach, laptop: bool, is_self: bool, open: bool, glyph: Option<Glyph> },
     /// A page: one of the app's, or one of a machine's.
     Page { machine: Option<String>, tab: Tab },
 }
@@ -101,6 +106,17 @@ pub const APP_PAGES: [Tab; 4] = [Tab::Appearance, Tab::Voice, Tab::Quick, Tab::U
 /// Every machine's pages, in the tree's order.
 pub const MACHINE_PAGES: [Tab; 6] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::Xray];
 
+/// One machine's pages: Power, after Automation, only for a machine with a
+/// battery. A desktop or a server has no Power page at all.
+pub fn machine_pages(battery: bool) -> Vec<Tab> {
+    let mut out = MACHINE_PAGES.to_vec();
+    if battery {
+        let at = out.iter().position(|t| *t == Tab::Automation).map_or(out.len(), |i| i + 1);
+        out.insert(at, Tab::Power);
+    }
+    out
+}
+
 fn kids(depth: usize, n: usize) -> impl Iterator<Item = (usize, Vec<bool>)> {
     (0..n).map(move |i| (depth + 1, vec![i + 1 < n]))
 }
@@ -118,13 +134,14 @@ pub fn rows(machines: &[TreeMachine], current: &str, folds: &Folds) -> Vec<Row> 
     for m in machines {
         let open = folds.is_open(&m.id, current);
         out.push(Row {
-            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), reach: m.reach, laptop: m.laptop, is_self: m.is_self, open },
+            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), reach: m.reach, laptop: m.laptop, is_self: m.is_self, open, glyph: m.glyph.clone() },
             depth: 0,
             rails: vec![],
             kids: open,
         });
         if open {
-            for ((depth, rails), tab) in kids(0, MACHINE_PAGES.len()).zip(MACHINE_PAGES) {
+            let pages = machine_pages(m.battery);
+            for ((depth, rails), tab) in kids(0, pages.len()).zip(pages) {
                 out.push(Row { node: Node::Page { machine: Some(m.id.clone()), tab }, depth, rails, kids: false });
             }
         }
@@ -148,7 +165,7 @@ mod tests {
     use super::*;
 
     fn fleet() -> Vec<TreeMachine> {
-        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: is_self, is_self };
+        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: is_self, is_self, ..Default::default() };
         vec![m("macbook", Reach::Online, true), m("linux", Reach::Online, false), m("ubuntu", Reach::Offline, false)]
     }
 
@@ -175,7 +192,7 @@ mod tests {
 
     #[test]
     fn an_offline_machine_sorts_last() {
-        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: false, is_self };
+        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: false, is_self, ..Default::default() };
         let given = [m("ubuntu", Reach::Offline, false), m("linux", Reach::Online, false), m("macbook", Reach::Online, true)];
         let order: Vec<String> = rows(&given, "macbook", &Folds::default())
             .into_iter()
@@ -192,7 +209,7 @@ mod tests {
         // After a restart: nothing has answered yet. ubuntu was offline last
         // time, so it sorts last at once, but it is drawn as unknown, and so
         // is linux, which was online last time.
-        let m = |id: &str, order: Reach| TreeMachine { id: id.into(), label: id.into(), reach: Reach::Unknown, order, laptop: false, is_self: false };
+        let m = |id: &str, order: Reach| TreeMachine { id: id.into(), label: id.into(), reach: Reach::Unknown, order, laptop: false, is_self: false, ..Default::default() };
         let given = [m("ubuntu", Reach::Offline), m("linux", Reach::Online)];
         let heads: Vec<(String, Reach)> = rows(&given, "", &Folds::default())
             .into_iter()
@@ -253,5 +270,19 @@ mod tests {
         assert_eq!(mac.len(), 6);
         assert!(mac[..5].iter().all(|r| r.rails == [true] && r.depth == 1));
         assert_eq!(mac[5].rails, [false]);
+    }
+
+    #[test]
+    fn power_follows_automation_only_on_a_machine_with_a_battery() {
+        assert!(!machine_pages(false).contains(&Tab::Power));
+        let with = machine_pages(true);
+        let at = with.iter().position(|t| *t == Tab::Automation).unwrap();
+        assert_eq!(with[at + 1], Tab::Power);
+        assert_eq!(with[at + 2], Tab::GitHub);
+        let mut fleet = fleet();
+        fleet[1].battery = true;
+        let rows = rows(&fleet, "linux", &Folds::default());
+        let tabs: Vec<Tab> = pages(&rows).into_iter().filter(|p| p.0.as_deref() == Some("linux")).map(|p| p.1).collect();
+        assert!(tabs.contains(&Tab::Power));
     }
 }

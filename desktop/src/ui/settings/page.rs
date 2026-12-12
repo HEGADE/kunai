@@ -22,6 +22,7 @@ fn subtitle(tab: Tab) -> &'static str {
         Tab::Network => "How your phone and other devices reach this machine.",
         Tab::Channels => "Ways to reach this machine that are not the app.",
         Tab::Automation => "Prompts that run on their own, and work left running.",
+        Tab::Power => "The battery, and who hears about it when power changes.",
         Tab::GitHub => "The GitHub App reviews post as, and what they run on.",
         Tab::Xray => "Whether X-ray sends call metadata to your own PostHog, and exactly what.",
         Tab::App => "How kunai looks and listens on this computer.",
@@ -101,6 +102,11 @@ impl SettingsView {
             let msg = format!("{} was offline last time. Checking whether it is back\u{2026}", m.info.label);
             return vec![rows::note(msg, None).pt(px(look::GAP)).into_any_element()];
         }
+        // A machine that went quiet on battery keeps its Power page: the
+        // last reading, frozen, is the most useful thing to know about it.
+        if m.reach.is_offline() && self.tab == Tab::Power {
+            return self.render_power(window, cx);
+        }
         if m.reach.is_offline() {
             let msg = format!("{} is offline. Nothing here can be changed until it is back.", m.info.label);
             return vec![rows::note(msg, None).pt(px(look::GAP)).into_any_element()];
@@ -110,6 +116,7 @@ impl SettingsView {
             Tab::Network => self.render_network(window, cx),
             Tab::Channels => self.render_channels(window, cx),
             Tab::Automation => self.render_automation(window, cx),
+            Tab::Power => self.render_power(window, cx),
             Tab::GitHub => self.render_reviews(window, cx),
             Tab::Xray => self.render_xray_export(window, cx),
             _ => Vec::new(),

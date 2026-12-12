@@ -17,6 +17,7 @@ mod agenttrace;
 mod agenttrace_parts;
 mod fleet;
 mod notify;
+mod power;
 mod home;
 mod astrapop;
 pub mod input;
@@ -241,6 +242,8 @@ pub struct Shell {
     window_active: bool,
     /// What each session was doing when last polled, to notice a change.
     seen: notify::Seen,
+    /// The hub's power alerts and the fleet's last readings (power.rs).
+    power: power::PowerWatch,
     /// The models each provider can serve, once asked.
     provider_served: HashMap<String, Vec<String>>,
     /// What the open session is serving.
@@ -389,6 +392,7 @@ impl Shell {
             snooze_open: false,
             window_active: true,
             seen: notify::Seen::new(),
+            power: Default::default(),
             provider_served: HashMap::new(),
             previews: previews::PreviewCard::default(),
             home: HomeState {
@@ -532,8 +536,21 @@ impl Shell {
             })
             .collect();
         self.target = String::new();
+        // linux runs on battery at 18%, under its 20% alert, so its row
+        // carries the battery; KUNAI_FIXTURE_POWER=offline is linux after it
+        // went quiet at 12%, last heard from at 16:42.
+        let gone = std::env::var("KUNAI_FIXTURE_POWER").is_ok_and(|v| v == "offline");
         for m in crate::api::busyfixture::MACHINES.iter() {
             match m.reach {
+                crate::api::reach::Reach::Online if m.key == "linux" => {
+                    let power = crate::api::wire::Power { level: if gone { 12 } else { 18 }, source: "battery".into(), minutes_left: 30, limit: 80, ..Default::default() };
+                    let stats = Stats { hostname: m.label.into(), power: Some(power), power_alerts: Some(Default::default()), ..Default::default() };
+                    let off = crate::ui::settings::clock::local_offset();
+                    let day = (crate::ui::settings::clock::now_secs() + off).div_euclid(86400) * 86400;
+                    let heard_at = (day + 16 * 3600 + 42 * 60 - off) * 1000;
+                    let offline = gone.then(|| "not answering".to_string());
+                    self.lists.insert(m.key.into(), fleet::MachineLists { heard: !gone, heard_at, offline, stats: Some(stats), ..Default::default() });
+                }
                 crate::api::reach::Reach::Online => {
                     let stats = Stats { hostname: m.label.into(), ..Default::default() };
                     self.lists.insert(m.key.into(), fleet::MachineLists { heard: true, stats: Some(stats), ..Default::default() });

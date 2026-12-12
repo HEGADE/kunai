@@ -31,7 +31,7 @@ const GUIDE_X: f32 = 15.;
 pub(super) fn tint(tab: Tab, l: &Look) -> (Rgba, Rgba) {
     match tab {
         Tab::Accounts | Tab::Quick => l.tint_blue,
-        Tab::Network | Tab::Updates => l.tint_green,
+        Tab::Network | Tab::Updates | Tab::Power => l.tint_green,
         Tab::Channels | Tab::Voice => l.tint_purple,
         Tab::Automation | Tab::Xray => l.tint_peach,
         Tab::GitHub | Tab::App | Tab::Appearance => l.tint_grey,
@@ -47,6 +47,7 @@ pub(super) fn icon(tab: Tab) -> &'static str {
         Tab::Automation => "line-clock-b",
         Tab::GitHub => "line-branch-b",
         Tab::Xray => "line-pulse-b",
+        Tab::Power => "line-bolt-b",
         Tab::App => "line-monitor-b",
         Tab::Appearance => "line-theme-b",
         Tab::Voice => "line-mic-b",
@@ -99,13 +100,20 @@ impl SettingsView {
     pub(super) fn tree_machines(&self) -> Vec<TreeMachine> {
         self.machines
             .iter()
-            .map(|m| TreeMachine {
-                id: m.info.id.clone(),
-                label: m.info.label.clone(),
-                reach: m.reach,
-                order: m.reach.or(m.last),
-                laptop: is_laptop(&m.info.label, m.info.is_self),
-                is_self: m.info.is_self,
+            .map(|m| {
+                let (battery, glyph) = self.machine_battery(m);
+                TreeMachine {
+                    id: m.info.id.clone(),
+                    label: m.info.label.clone(),
+                    reach: m.reach,
+                    order: m.reach.or(m.last),
+                    // A machine that reports a battery is a laptop, whatever
+                    // it is called.
+                    laptop: battery || is_laptop(&m.info.label, m.info.is_self),
+                    is_self: m.info.is_self,
+                    battery,
+                    glyph,
+                }
             })
             .collect()
     }
@@ -248,7 +256,7 @@ impl SettingsView {
         let el = treeguide::draw(el, &r.rails, r.depth, r.kids, guides);
         let content = match r.node {
             Node::App => self.app_head(cx),
-            Node::Machine { id, label, reach, laptop, is_self, open: _ } => self.machine_head(id, label, reach, laptop, is_self, cx),
+            Node::Machine { id, label, reach, laptop, is_self, open: _, glyph } => self.machine_head(id, label, reach, laptop, is_self, glyph, cx),
             Node::Page { machine, tab } => self.page_row(machine, tab, cx),
         };
         el.child(div().flex_none().w(px(r.depth as f32 * INDENT))).child(div().flex_1().min_w_0().child(content)).into_any_element()
@@ -274,7 +282,8 @@ impl SettingsView {
         if on { selected(d, &l) } else { d.hover(|s| s.bg(look().nav_hover)) }.into_any_element()
     }
 
-    fn machine_head(&mut self, id: String, label: String, reach: Reach, laptop: bool, is_self: bool, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn machine_head(&mut self, id: String, label: String, reach: Reach, laptop: bool, is_self: bool, glyph: Option<crate::api::battery::Glyph>, cx: &mut Context<Self>) -> AnyElement {
         let l = look();
         // Only offline dims the name: one still being asked may well answer.
         let online = !reach.is_offline();
@@ -292,8 +301,17 @@ impl SettingsView {
             Reach::Unknown => Some("checking"),
             Reach::Online => None,
         };
+        // Running on battery is an exception like "offline", so it sits where
+        // that word does; offline on battery replaces the word with the last
+        // level and when it was heard from.
+        let side = match &glyph {
+            Some(g) => Some(super::battery::tree_glyph(g, 11.5).ml_auto().pl(px(8.)).into_any_element()),
+            None => note.map(|n| div().ml_auto().pl(px(8.)).flex_none().text_size(px(11.5)).font_weight(FontWeight::NORMAL).text_color(l.text3).child(n).into_any_element()),
+        };
+        let tip_text = glyph.as_ref().and_then(|g| g.tip.clone());
         // A long host name was cut off too; it is one hover away now.
         let (label, host) = tree::machine_name(&label, is_self);
+        let host = tip_text.or(host);
         let key = id.clone();
         div()
             .id(SharedString::from(format!("tree-machine-{id}")))
@@ -311,7 +329,7 @@ impl SettingsView {
             .child(div().mr(px(10.)).flex().child(ico(machine_icon(laptop), 16., ink)))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
             .child(dot)
-            .children(note.map(|n| div().ml_auto().pl(px(8.)).flex_none().text_size(px(11.5)).font_weight(FontWeight::NORMAL).text_color(l.text3).child(n)))
+            .children(side)
             .when_some(host, |d, h| d.tooltip(tip(&h)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_machine(&key, cx)))
             .into_any_element()

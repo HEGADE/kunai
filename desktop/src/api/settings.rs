@@ -264,6 +264,16 @@ pub mod req {
     pub fn update() -> Req {
         Req { method: Method::Post, path: "/api/update".into(), body: None }
     }
+
+    /// GET /api/power: the battery, its alert settings, and on the hub the
+    /// fleet's last readings and the alerts it sent.
+    pub fn power() -> Req {
+        Req::get("/api/power")
+    }
+    /// PUT /api/power: the whole policy, as the page has it.
+    pub fn set_power(s: &super::super::wire::PowerSettings) -> Req {
+        Req { method: Method::Put, path: "/api/power".into(), body: Some(serde_json::to_value(s).unwrap_or(Value::Null)) }
+    }
 }
 
 // ---- the shapes --------------------------------------------------------------
@@ -311,6 +321,68 @@ pub struct MachineStats {
     pub provider_models: HashMap<String, String>,
     pub provider_context_windows: HashMap<String, super::wire::ProviderContextWindow>,
     pub model_versions: HashMap<String, String>,
+    /// The battery; None on a machine without one, which has no Power page.
+    pub power: Option<super::wire::Power>,
+    pub power_alerts: Option<super::wire::PowerSettings>,
+}
+
+/// GET /api/power (internal/server/power.go powerInfo).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PowerInfo {
+    pub machine: String,
+    pub name: String,
+    pub battery: bool,
+    pub status: Option<super::wire::Power>,
+    pub settings: super::wire::PowerSettings,
+    /// This server sends the alerts (it has no -hub-url).
+    pub hub: bool,
+    /// Subscribed phones and paired Telegram chats, as the hub counts them.
+    pub phones: i64,
+    pub chats: i64,
+    pub telegram_bot: bool,
+    /// The hub's record of every other machine's battery.
+    pub peers: Vec<PowerPeer>,
+    /// The alerts the hub sent, oldest first.
+    pub alerts: Vec<PowerAlert>,
+}
+
+/// What the hub last knew of one machine (internal/power Peer).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PowerPeer {
+    pub id: String,
+    pub name: String,
+    pub last_seen: String,
+    pub status: Option<super::wire::Power>,
+    pub settings: super::wire::PowerSettings,
+    pub online: bool,
+    pub offline_sent: bool,
+}
+
+impl PowerPeer {
+    pub fn last_seen_secs(&self) -> Option<i64> {
+        crate::ui::settings::clock::parse_rfc3339(&self.last_seen)
+    }
+}
+
+/// One alert the hub sent (internal/server/power.go powerAlert).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PowerAlert {
+    pub id: i64,
+    pub machine: String,
+    pub name: String,
+    pub kind: String,
+    pub level: i64,
+    pub title: String,
+    pub body: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// "phone", "telegram", "desktop".
+    pub sent_to: Vec<String>,
+    /// Whether its machine asked for the desktop app to show it.
+    pub desktop: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

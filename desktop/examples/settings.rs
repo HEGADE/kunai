@@ -9,6 +9,9 @@
 //                     automation, github, app, appearance, voice, quick,
 //                     updates)
 //   --fixture         the reference fleet instead of a server
+//   --machine ID      open the page on this machine of the fleet (a fixture's
+//                     "linux", say)
+//   --appearance X    light, dark or system
 //   --drive SCRIPT    after 3s, click and type through the window's own input
 //                     dispatch (see src/drive.rs)
 
@@ -39,6 +42,7 @@ fn main() {
     let mut open = None;
     let mut drive = None;
     let mut fixture = false;
+    let mut machine: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -46,6 +50,8 @@ fn main() {
             "--section" => open = args.next().as_deref().and_then(section),
             "--drive" => drive = args.next(),
             "--fixture" => fixture = true,
+            "--machine" => machine = args.next(),
+            "--appearance" => kunai_desktop::ui::appearance::force(kunai_desktop::ui::appearance::Choice::parse(&args.next().unwrap_or_default())),
             other => {
                 eprintln!("settings: unknown argument {other}");
                 std::process::exit(2)
@@ -55,7 +61,18 @@ fn main() {
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = theme::FONT_FILES.iter().map(|b| Cow::Borrowed(*b)).collect();
         cx.text_system().add_fonts(fonts).ok();
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        kunai_desktop::ui::motion::init(cx);
+        kunai_desktop::ui::appearance::init(cx);
+        // KUNAI_DESKTOP_WINDOW=WxH, as the app reads it, so shot.sh can fill
+        // a taller screen with the whole page.
+        let (w, h) = std::env::var("KUNAI_DESKTOP_WINDOW")
+            .ok()
+            .and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+            })
+            .unwrap_or((1280., 820.));
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let client = Client::new(&server);
         let window = cx
             .open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
@@ -66,7 +83,10 @@ fn main() {
                     }
                     v.refresh(cx);
                     if let Some(s) = open {
-                        v.show(s, cx);
+                        match &machine {
+                            Some(id) => v.show_on(id, s, cx),
+                            None => v.show(s, cx),
+                        }
                     }
                     v
                 });

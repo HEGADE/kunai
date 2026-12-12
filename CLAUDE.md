@@ -3388,6 +3388,23 @@ workspace and is not part of the Go build or the release workflow yet.
   names each asset's sha256 and build), verifies, and swaps itself in by
   rename. `desktop/scripts/desktop-version.sh` is the one rule for the stamp;
   `mac-publish.sh` and CI's mac job share every publish step.
+- **Power** (`ui/settings/power.rs`, `ui/settings/battery.rs`, rules in
+  `api/battery.rs`): a page under each machine, after Automation, that exists
+  ONLY for a machine that reports a battery (`tree::machine_pages`); such a
+  machine also gets the laptop icon whatever it is called. The instrument is
+  the one bold element: 50 cells of 2% (`filled = round(level/2)`, a value's
+  cell `ceil(v/2)`), the thresholds ticked ON it, a Linux charge limit drawn as
+  dashes above it, colour by state only (warn ink on battery at or under low,
+  danger at critical, grey with a dashed case when offline). The ticks sit in a
+  50-column row laid out exactly like the cells, so a tick lands on its cell's
+  centre with no arithmetic. A machine row (Settings tree and the session
+  sidebar) carries a small battery and its level ONLY while on battery, or,
+  offline, the level and the time it was last heard from; on power it says
+  nothing. Two servers answer the page: the machine (its reading and settings)
+  and the HUB (the app's own server: phones, chats, sent alerts and every
+  machine's last reading, which is all an offline machine's page can show).
+  `KUNAI_FIXTURE_POWER=offline` with `--fixture` draws linux after it went
+  quiet; the settings example takes `--machine ID` and `--appearance`.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app.
 

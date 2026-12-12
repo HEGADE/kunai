@@ -194,7 +194,8 @@ impl Shell {
         let one = |key: String, label: String, sidebar: Sidebar| MachineIn {
             // Unknown is never drawn green, this machine included (api/reach.rs).
             reach: self.machine_reach(&key),
-            laptop: sidebartree::looks_like_laptop(&label) || (key.is_empty() && cfg!(target_os = "macos")),
+            // A machine that reports a battery is a laptop, whatever it is called.
+            laptop: sidebartree::looks_like_laptop(&label) || (key.is_empty() && cfg!(target_os = "macos")) || self.machine_has_battery(&key),
             key,
             label,
             sidebar,
@@ -312,17 +313,38 @@ impl Shell {
             .size(px(18.))
             .child(glyph(if laptop { "a-laptop" } else { "a-server" }, 18., if offline { a.muted } else { a.soft }))
             .child(div().absolute().right(px(-3.5)).bottom(px(-1.5)).child(reach_dot(reach, 7., Some(a.side))));
+        // On battery is an exception like "Offline", so it sits where that
+        // word does; offline on battery replaces the word with the level it
+        // was last seen at and when.
+        let battery = self.machine_glyph(&machine);
         let status = match reach {
+            _ if battery.is_some() => None,
             Reach::Online => None,
             Reach::Unknown => Some("Checking"),
             Reach::Offline => Some("Offline"),
         };
+        let battery_tip = battery.as_ref().and_then(|g| g.tip.clone());
+        let battery_el = battery.map(|g| {
+            let ink = if g.warn { theme::pick(0xb8620e, 0xffab4d) } else { a.muted };
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .font_family(theme::MONO)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(ink)
+                .child(crate::ui::settings::battery::small_battery(g.level, ink))
+                .child(g.text)
+        });
         let trailing = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(11.))
             .when(!open, |d| d.children(rollup(hidden, 11.)))
+            .children(battery_el)
             .children(status.map(|s| div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(s)))
             .when(!offline, |d| d.child(glyph(if open { "a-down-c" } else { "a-right-c" }, 14., a.muted)));
         let m = machine.clone();
@@ -358,7 +380,8 @@ impl Shell {
                     Reach::Unknown => "Checking",
                     Reach::Offline => "Offline",
                 };
-                crate::ui::tip::tip(format!("{label} \u{b7} {word}"), None, cx)
+                let text = battery_tip.clone().unwrap_or_else(|| format!("{label} \u{b7} {word}"));
+                crate::ui::tip::tip(text, None, cx)
             })
             .when(!offline, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_open(key.clone(), open, cx))))
             .into_any_element()

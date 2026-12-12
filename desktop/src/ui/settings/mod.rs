@@ -23,6 +23,7 @@
 //   channels.rs   Telegram: token, pairing codes, who may use it
 //   schedules.rs  scheduled prompts; schedules/form.rs the form
 //   unattended.rs keep awake, lid, the thermal guard
+//   power.rs      the battery and its alerts; battery.rs draws the battery
 //   reviews.rs    the GitHub App reviews post as, and what they run on
 //   xrayexport.rs whether X-ray events leave the machine, and what one holds
 //   voicetab.rs   Voice: talking, pointing, the speech key, permissions;
@@ -35,6 +36,7 @@
 
 mod accounts;
 mod about;
+pub mod battery;
 mod app;
 mod channels;
 pub mod clock;
@@ -50,6 +52,7 @@ mod fleet;
 pub mod tree;
 mod treeview;
 mod permissions;
+mod power;
 mod providers;
 mod reviews;
 mod rowactions;
@@ -76,6 +79,8 @@ pub enum Tab {
     Network,
     Channels,
     Automation,
+    /// The battery and who hears about it; only a machine with one has it.
+    Power,
     GitHub,
     /// "App" itself: every one of the app's sections on one page.
     App,
@@ -91,11 +96,12 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 11] = [
+    pub const ALL: [Tab; 12] = [
         Tab::Accounts,
         Tab::Network,
         Tab::Channels,
         Tab::Automation,
+        Tab::Power,
         Tab::GitHub,
         Tab::Xray,
         Tab::App,
@@ -111,6 +117,7 @@ impl Tab {
             Tab::Network => "Network",
             Tab::Channels => "Channels",
             Tab::Automation => "Automation",
+            Tab::Power => "Power",
             Tab::GitHub => "GitHub",
             Tab::App => "App",
             Tab::Appearance => "Appearance",
@@ -229,6 +236,7 @@ pub struct SettingsView {
     sched: schedules::State,
     net: network::State,
     unatt: unattended::State,
+    pw: power::State,
     gh: reviews::State,
     xray: xrayexport::State,
     app: app::State,
@@ -361,6 +369,7 @@ impl SettingsView {
             sched: Default::default(),
             net: Default::default(),
             unatt: Default::default(),
+            pw: Default::default(),
             gh: Default::default(),
             xray: Default::default(),
             app: Default::default(),
@@ -394,6 +403,11 @@ impl SettingsView {
     /// Opens one tab directly (the example's --tab, and links from elsewhere).
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.go(tab, cx);
+    }
+
+    /// One page on one machine, by its registry id (the example's --machine).
+    pub fn show_on(&mut self, id: &str, tab: Tab, cx: &mut Context<Self>) {
+        self.open_page(Some(id.to_string()), tab, cx);
     }
 
     /// Accounts for one machine, by its registry id: where "Add a machine"
@@ -548,6 +562,7 @@ impl SettingsView {
         self.sched = Default::default();
         self.net = Default::default();
         self.unatt = Default::default();
+        self.pw.mine = None;
         self.gh = Default::default();
         if self.fixture {
             self.seed_fixture_state();
@@ -565,6 +580,7 @@ impl SettingsView {
             Tab::Network => self.load_network(cx),
             Tab::Channels => self.load_channels(cx),
             Tab::Automation => self.load_schedules(cx),
+            Tab::Power => self.load_power(cx),
             Tab::GitHub => self.load_reviews(cx),
             Tab::Voice | Tab::App => self.read_permissions(cx),
             Tab::Appearance | Tab::Quick | Tab::Updates => {}
@@ -584,6 +600,15 @@ impl SettingsView {
         }
         if self.tab == Tab::Xray {
             self.poll_xray_export(cx);
+        }
+        // The battery moves and the hub's record of the fleet with it; the
+        // hub is also what the tree's offline glyphs are read from.
+        if self.ticks.is_multiple_of(5) {
+            if self.tab == Tab::Power {
+                self.load_power(cx);
+            } else {
+                self.load_hub_power(cx);
+            }
         }
         // A permission granted in System Settings turns its row On by itself.
         if matches!(self.tab, Tab::Voice | Tab::App) {
@@ -612,6 +637,7 @@ impl SettingsView {
         if tab {
             self.load_tab(cx);
             self.load_channels(cx);
+            self.load_hub_power(cx);
         }
         self.spawn(
             cx,

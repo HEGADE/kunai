@@ -124,6 +124,15 @@ pub mod reveal {
     /// The circle's edge: a hairline that softens the one-pixel steps.
     pub const EDGE_ALPHA: f32 = 0.22;
 }
+/// The battery instrument (settings/battery.rs): each full cell fills in
+/// this long when the page opens, one after another STAGGER apart, and the
+/// next cell breathes over BREATHE while the battery charges.
+pub mod battery {
+    use std::time::Duration;
+    pub const CELL: Duration = Duration::from_millis(450);
+    pub const STAGGER: Duration = Duration::from_millis(9);
+    pub const BREATHE: Duration = Duration::from_millis(2400);
+}
 /// A panel docking against the window edge (Settings): the conversation beside
 /// it narrows over the same time, so it is a touch longer than a card.
 pub const DOCK: Duration = Duration::from_millis(280);

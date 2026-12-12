@@ -83,7 +83,14 @@ pub struct Look {
     pub hover: Rgba,
     pub ok: Rgba,
     pub warn: Rgba,
+    /// Warn as small TEXT: look `warn` is 2.6:1 on white, so light uses the
+    /// theme's `ask` (4.6:1); dark keeps the warn itself.
+    pub warn_ink: Rgba,
     pub off: Rgba,
+    /// The battery instrument (power.rs): an empty cell, and a full one a
+    /// step off pure ink (a slab of 43 ink cells outshouted the number).
+    pub cell_empty: Rgba,
+    pub cell_full: Rgba,
     /// The tree: its ground, the hairline at its edge, its guides, a hovered
     /// row, the selected row and the hairline round it.
     pub nav: Rgba,
@@ -129,7 +136,10 @@ pub fn look() -> Look {
         hover: rgb(0xf2f2f4),
         ok: rgb(0x34a26b),
         warn: rgb(0xe0892c),
+        warn_ink: rgb(0xb8620e),
         off: rgb(0xcfcfd3),
+        cell_empty: rgb(0xececee),
+        cell_full: rgb(0x2c2c2e),
         nav: rgb(0xf1f1f2),
         nav_line: rgb(0xe3e3e5),
         guide: rgb(0xd4d4d8),
@@ -171,7 +181,10 @@ fn dark() -> Look {
         hover: rgb(0x0b0b0b),
         ok: rgb(0x4fdc86),
         warn: rgb(0xffab4d),
+        warn_ink: rgb(0xffab4d),
         off: rgb(0x4a4a4a),
+        cell_empty: rgb(0x1a1a1a),
+        cell_full: rgb(0xb5b5b5),
         nav: rgb(0x000000),
         nav_line: rgb(0x222222),
         guide: rgb(0x262626),

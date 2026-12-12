@@ -33,6 +33,9 @@ pub(super) struct MachineLists {
     /// Its poll has answered at least once in this run. Until a poll either
     /// answers or fails, the machine is unknown, never online.
     pub heard: bool,
+    /// When it last answered, unix ms: the time an offline machine's row
+    /// shows beside the battery it was last seen on.
+    pub heard_at: i64,
 }
 
 impl MachineLists {
@@ -180,6 +183,7 @@ impl Shell {
                     entry.live = s;
                     entry.offline = None;
                     entry.heard = true;
+                    entry.heard_at = super::now_ms();
                 }
                 ListUpdate::History(mut h) => {
                     h.iter_mut().for_each(|e| e.machine = key.to_string());
