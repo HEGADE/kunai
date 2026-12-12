@@ -420,7 +420,23 @@ func (r *Registry) OnResult(id string, out Outcome) {
 	r.mu.Lock()
 	run, ok := r.runs[id]
 	running := ok && run.State == StateRunning
+	// A child stopped mid-turn reports its turn's spend a moment AFTER the stop
+	// settled the run (the interrupted turn still ends with a result). That
+	// money was spent on the parent's behalf, so it is billed once, late,
+	// rather than dropped because the run had already been closed.
+	late := ok && run.State == StateStopped && run.CostUSD == 0 && out.CostUSD > 0 && time.Since(run.EndedAt) < time.Minute
+	if late {
+		run.CostUSD = out.CostUSD
+		r.saveLocked()
+	}
+	parent := ""
+	if ok {
+		parent = run.Parent
+	}
 	r.mu.Unlock()
+	if late {
+		r.host.AddCost(parent, out.CostUSD)
+	}
 	if !running {
 		return
 	}

@@ -225,6 +225,12 @@ func TestStopCascade(t *testing.T) {
 	if run, _ := r.Get("child-1"); run.State != StateStopped {
 		t.Fatalf("state %q", run.State)
 	}
+	// The stopped turn's spend arrives after the stop and is still billed, once.
+	r.OnResult("child-1", Outcome{CostUSD: 0.2, IsError: true})
+	r.OnResult("child-1", Outcome{CostUSD: 0.2, IsError: true})
+	if h.costs["parent"] != 0.2 {
+		t.Fatalf("stopped child's spend billed %v, want 0.2 once", h.costs["parent"])
+	}
 	// Another session's stop touches nothing of ours.
 	r.OnStop("someone-else")
 }
