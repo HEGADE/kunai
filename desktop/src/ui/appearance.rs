@@ -17,9 +17,9 @@ pub enum Choice {
 impl Choice {
     pub fn parse(s: &str) -> Choice {
         match s {
-            "light" => Choice::Light,
             "dark" => Choice::Dark,
-            _ => Choice::System,
+            "system" => Choice::System,
+            _ => Choice::Light,
         }
     }
 
@@ -50,7 +50,7 @@ pub fn force(choice: Choice) {
 
 /// The saved choice (or the one forced for this run).
 pub fn choice() -> Choice {
-    FORCED.get().copied().unwrap_or_else(|| Choice::parse(&crate::config::load().appearance))
+    FORCED.get().copied().unwrap_or_else(|| Choice::parse(&crate::config::load().theme))
 }
 
 fn system_is_dark(a: WindowAppearance) -> bool {
@@ -90,7 +90,7 @@ pub fn on_change(f: fn(&mut App)) {
 pub fn set_choice(choice: Choice, cx: &mut App) {
     if FORCED.get().is_none() {
         let mut c = crate::config::load();
-        c.appearance = choice.as_str().into();
+        c.theme = choice.as_str().into();
         if let Err(e) = crate::config::save(&c) {
             eprintln!("kunai: could not save the app's settings: {e}");
         }
