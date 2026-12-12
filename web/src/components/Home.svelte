@@ -452,6 +452,11 @@
   <!-- Status is a sentence, not a panel: it answers "can I work" in one line. A
        session stuck on a permission gate takes the line over, because an agent
        waiting on a click you never saw is the worst state this product has. -->
+  {#if !compact}
+    <!-- The desktop app's new-session screen opens on this question, in the
+         reply's serif. -->
+    <h1 class="ask">What should kunai work on?</h1>
+  {/if}
   <p class="pulse" class:needs={!!waiting} class:working={!waiting && liveSessions.length > 0}>
     <span class="pdot2" aria-hidden="true"></span>
     {#if waiting}
@@ -584,7 +589,7 @@
       bind:value={brief}
       onkeydown={onBriefKey}
       rows="2"
-      placeholder="What should Claude work on?"
+      placeholder={compact ? 'What should Claude work on?' : 'Describe a task…'}
       aria-label="Describe the task to start"
     ></textarea>
     <div class="lbar">
@@ -1017,6 +1022,22 @@
     grid-column: 1 / -1;
     text-align: left;
     min-width: 0;
+  }
+  .ask {
+    margin: 0 0 -6px;
+    font-family: var(--serif);
+    font-weight: 400;
+    font-size: 34px;
+    letter-spacing: -0.01em;
+    line-height: 1.15;
+    color: var(--text);
+    text-align: center;
+  }
+  :global(:root[data-theme='dark']) .ask {
+    font-family: var(--sans);
+    font-weight: 500;
+    font-size: 28px;
+    letter-spacing: -0.02em;
   }
   .alarm {
     margin: 0 0 8px;

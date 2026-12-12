@@ -2,12 +2,14 @@
   import { app, type StartSpec } from '../lib/app.svelte'
   import { enablePush, pushState } from '../lib/push'
   import type { TaggedHistoryEntry, TaggedMeta } from '../lib/types'
-  import { groupStartTarget } from '../lib/grouping'
+  import { groupLabel, groupStartTarget } from '../lib/grouping'
   import {
     tree as buildTree,
     looksLikeLaptop,
     squareFor,
     RECENT_MAX,
+    OTHER,
+    isOther,
     type Folder,
     type MachineIn,
     type Overrides,
@@ -17,7 +19,7 @@
   } from '../lib/sidebarTree'
   import { agentsLabel } from '../lib/agents'
   import { shortAgo } from '../lib/reltime'
-  import { isAwaiting, isUnreadDone, isWorking, recedes, workedFor } from '../lib/sidebar'
+  import { isAwaiting, isUnreadDone, isWorking, needsAttention, recedes, summarise, workedFor } from '../lib/sidebar'
   import { isSnoozed, isWoke, snoozeIn } from '../lib/snooze'
   import { visited } from '../lib/visited.svelte'
   import { markFor } from '../lib/providerMarks'
@@ -32,6 +34,7 @@
   import SessionMenu from './SessionMenu.svelte'
   import UpdateNudge from './UpdateNudge.svelte'
   import WorktreeStart from './WorktreeStart.svelte'
+  import Hint from './Hint.svelte'
   import SettingsTree from './SettingsTree.svelte'
 
   // The nightly channel gets a night-sky header, so you can tell a nightly build
@@ -391,6 +394,13 @@
     }
   })
 
+  // The label of the folder an item sits in, so a row can leave out what its
+  // heading already says.
+  const liveStatesOf = (f: Folder<Item>) =>
+    f.items.filter((it) => it.kind === 'live').map((it) => stateful((it as Item & { kind: 'live' }).m))
+  const folderState = (f: Folder<Item>) => summarise(liveStatesOf(f))
+  const folderLabelOf = (it: Item) => (isOther(it) ? OTHER : groupLabel(it))
+
   // Needs you: every live session stopped to ask you something, on any
   // machine, snoozed or not (a snoozed one that asks has raised its hand).
   const needsYou = $derived(app.sessions.filter((m) => isAwaiting(stateful(m))))
@@ -597,10 +607,13 @@
   {#if r.kids}<span class="gl kid" style="left:{r.depth * 26 + 15}px"></span>{/if}
 {/snippet}
 
-{#snippet liveRow(m: TaggedMeta)}
+{#snippet liveRow(m: TaggedMeta, heading: string)}
   {@const mark = markFor(m.cli)}
   {@const st = stateful(m)}
   {@const where = whereOf(m)}
+  <!-- The codebase, only when the folder above does not already say it (a
+       session under a workspace somebody named, or in Pinned). -->
+  {@const proj = projectOf(m, heading)}
   {@const working = isWorking(st)}
   {@const awaiting = isAwaiting(st)}
   {@const agents = app.liveAgents(m)}
@@ -624,6 +637,7 @@
     <button class="hit" onclick={() => app.open(m.machineId, m.id)}>
       {@render square(squareFor(true, app.liveState(m)))}
       <span class="tname">{shortName(m)}</span>
+      {#if proj}<span class="where">{proj}</span>{/if}
       {#if where}<span class="where mono">{where}</span>{/if}
       {#if mark.label !== 'Claude'}{@render brand(mark)}{/if}
       <!-- Named states, in priority: blocked on you, then in motion, then back
@@ -750,7 +764,13 @@
         <svg class="ti" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
       {/if}
       <span class="glabel">{f.label}</span>
-      <span class="tnote count mono">{f.items.length}</span>
+      <!-- What the folder's live sessions are doing ("2 working · 1 needs you"),
+           in place of the count when there is something to say. -->
+      {#if folderState(f)}
+        <span class="tnote fstate" class:needs={needsAttention(liveStatesOf(f))}>{folderState(f)}</span>
+      {:else}
+        <span class="tnote count mono">{f.items.length}</span>
+      {/if}
     </button>
     <!-- What the folder offers: a new session in it, a new worktree session
          when it is a repository, and clearing its past sessions. They take the
@@ -758,15 +778,19 @@
     <span class="facts">
       {#if target}
         {#if isRepo[target.cwd]}
-          <button
-            class="fa"
-            disabled={starting[f.key]}
-            onclick={() => openWorktree(f.key, target)}
-            aria-label="New worktree session in {f.label}"
-            title="New session in its own worktree"
+          <Hint
+            title="Another agent, no collisions"
+            body="Say what the work is and which branch to cut from, and it happens in a separate checkout of that branch. Another agent can work there while this checkout stays exactly as you left it. It is git's own worktree feature, so the repository itself is untouched."
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v12M6 21a2 2 0 100-4 2 2 0 000 4zM6 7a2 2 0 100-4 2 2 0 000 4zM18 11a2 2 0 100-4 2 2 0 000 4zM18 9v2a4 4 0 01-4 4H6" /></svg>
-          </button>
+            <button
+              class="fa"
+              disabled={starting[f.key]}
+              onclick={() => openWorktree(f.key, target)}
+              aria-label="New worktree session in {f.label}"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v12M6 21a2 2 0 100-4 2 2 0 000 4zM6 7a2 2 0 100-4 2 2 0 000 4zM18 11a2 2 0 100-4 2 2 0 000 4zM18 9v2a4 4 0 01-4 4H6" /></svg>
+            </button>
+          </Hint>
         {/if}
         <button
           class="fa"
@@ -938,7 +962,7 @@
            above the tree. -->
       <div class="sec">Pinned</div>
       {#each pinnedActive as m (m.machineId + ':' + m.id)}
-        <div class="trow-wrap">{@render liveRow(m)}</div>
+        <div class="trow-wrap">{@render liveRow(m, '')}</div>
       {/each}
       {#each pinnedRecent as h (h.machineId + ':' + h.id)}
         <div class="trow-wrap">{@render pastRow(h)}</div>
@@ -964,7 +988,7 @@
               {@render folderRow(r.node.folder, r.node.open)}
             {:else if r.node.kind === 'session'}
               {#if r.node.item.kind === 'live'}
-                {@render liveRow(r.node.item.m)}
+                {@render liveRow(r.node.item.m, folderLabelOf(r.node.item))}
               {:else}
                 {@render pastRow(r.node.item.h)}
               {/if}
@@ -1509,6 +1533,12 @@
   .tnote.working {
     color: var(--run);
   }
+  .tnote.fstate {
+    color: var(--run);
+  }
+  .tnote.fstate.needs {
+    color: var(--busy);
+  }
 
   /* A folder: its open or closed icon is the toggle; its count sits on the
      right, and the actions take the count's place on hover. */
@@ -1555,8 +1585,13 @@
       display: flex;
     }
     .frow:hover .count,
-    .frow:focus-within .count {
+    .frow:focus-within .count,
+    .frow:has(.armed) .count {
       display: none;
+    }
+    /* An armed trash stays on screen until it fires or disarms. */
+    .frow:has(.armed) .facts {
+      display: flex;
     }
   }
   @media (hover: none), (pointer: coarse) {
@@ -1627,6 +1662,11 @@
   }
   .row:hover {
     background: var(--hov);
+  }
+  /* A session stopped on you holds a faint amber ground, so it is found
+     without reading. */
+  .row.waiting:not(.current) {
+    background: var(--ask-bg);
   }
   .row.current {
     background: var(--sel);

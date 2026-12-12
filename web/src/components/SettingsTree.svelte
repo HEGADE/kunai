@@ -106,6 +106,7 @@
             <button class="page" class:on={isOn(n.machine, n.section)} onclick={() => pick(n.machine, n.section)} aria-current={isOn(n.machine, n.section) ? 'page' : undefined}>
               <span class="sq {TINT[n.section]}"><SettingsIcon section={n.section} size={13} /></span>
               <span class="pl">{TITLES[n.section]}</span>
+              {#if n.section === 'machines'}<span class="pc mono">{app.machines.length}</span>{/if}
             </button>
           {/if}
         </div>
@@ -259,6 +260,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .pc {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-4);
   }
   .sq {
     flex: none;

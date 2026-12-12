@@ -1428,6 +1428,20 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
 The web client renders the conversation richly from data already on the client
 (tool inputs) plus tool results streamed from the driver:
 
+- **The conversation is in the desktop's shape.** A reply is marked with the
+  answering agent's mark in a tinted square in the gutter (leading the reply on a
+  phone), your own message is the warm `--me-bg` bubble, the composer row is the
+  desktop's quiet pills (mode sliders, model with its brand mark, effort in grey,
+  account) with Send and Stop in clay, and on a wide screen the session's actions
+  are icons in one hairline pill, as in the desktop's top bar. A subagent's trace
+  (`AgentTrace.svelte`) is **summary first** (`lib/traceSum.ts`, the desktop's
+  `tracesum.rs`): NOW, the counts, CHANGED / READ / RAN, then the latest seven
+  steps with Show all. A **long paste** (over 20 lines or 2000 characters,
+  `lib/paste.ts`, the desktop's `paste.rs`) is a chip in the composer, sent after
+  the typed words under a `Pasted text:` heading in a fence longer than any it
+  contains, and shown as the same chip in the sent bubble (`splitPastes`); a staged
+  paste counts as a draft for the reload guard.
+
 - `web/src/components/Markdown.svelte` highlights fenced code with `highlight.js`
   (a curated language set; the theme lives in `web/src/hljs-theme.css`) and adds
   a copy button. The in-flight streaming block
@@ -2563,27 +2577,47 @@ a placeholder), so the shape matters more than the one implementation.
 
 ## UI conventions
 
-Dark near-monochrome theme; tokens in `web/src/app.css`. No glows or emojis in the
-UI, and no gradients except **one**: the home screen's ambient wash
-(`.ambient` in `Home.svelte`), two radial pools at a few percent white that drift on
-a slow 42s cycle. It is deliberately near-invisible and sits under the content at
-`z-index: 0` with `pointer-events: none`, so the page still reads as flat monochrome
-and nothing competes with the data; `prefers-reduced-motion` drops the motion and
-keeps the wash. Do not spend this exception anywhere else.
-White is the only accent (primary buttons); amber and green are
-reserved for status dots and the permission gate. Hue carries meaning in exactly
-three places, each of which had to earn it: code syntax highlighting (below), the
-brand marks that say which account a session runs on, and the Usage page's agent
-palette (`web/src/lib/agentColors.ts`, validated for colour-vision separation
-against `--bg`). The last two are the same rule, which is the rule to apply to any
-fourth candidate: a colour is spent only where it stands for somebody else's
-product, because there the colour is the identity and carries real information.
-kunai's own furniture stays on the gray ramp. Fonts: Geist (UI), Geist Mono
-(paths and code), Source Serif 4 (Claude's rendered markdown only). Paths use the
-rtl-ellipsis trick and need `unicode-bidi: plaintext` to keep the leading slash from
-jumping to the end.
+The PWA wears the **desktop app's two themes** (see "Desktop app"), tokens in
+`web/src/app.css`: **Calm** light (cream canvas `#faf9f6`, a warmer sidebar
+`#f3f0ea`, `#e0dcd3` hairlines, white cards and popovers, ink `#1f1e1c`) and
+**K3** dark (true black, `#222` hairlines, off-white text, the tinted icon squares
+left as the only real colour). The values are `desktop/src/theme.rs`'s, so the two
+clients can be read side by side, and every component reads tokens (`--on-white`
+for ink on the primary button, `--scrim`, `--shadow-pop`, `--pop-bg`, `--wash`,
+the `--tint-*` pairs, `--me-bg`, `--code-bg`...), never a literal; a hex in a
+component is a bug in one of the two themes. This **superseded** the dark-only
+near-monochrome theme, and the rules below that are about restraint survived it.
+**Light is the default and the app never opens dark** unless somebody chose
+Dark, or System on a dark device (the owner insists). The choice is per device in
+`localStorage` (`kunai-theme`, `lib/theme.svelte.ts`, pure rules in
+`lib/themeRule.ts`), applied by an inline script in `index.html`/`share.html`
+before the first paint, so neither theme flashes the other; that script also
+writes the iOS status-bar style for the theme the app opens in (black-translucent
+means WHITE status text, invisible over cream) and, on a nightly shell whose
+light colour the server rewrote (`spa.go`), picks the night sky for dark. Settings
+> Appearance offers Light / Dark / System, and the moon and sun sit in the top bar
+(the chat header, the dashboard, every Page; the sidebar header on a phone).
+Switching grows the new theme as a **circle from the button** (a view transition
+whose pseudo-element is clipped by an animated `circle()`, 550ms ease-out cubic,
+the desktop's `reveal.rs`); the dark side is always the circle, a second press
+mid-sweep runs it back from where it got to, and reduced motion or a browser
+without view transitions simply switches.
+No glows or emojis, and gradients only where they were already sanctioned: the
+dashboard's ambient wash (dark only now; on cream the white launcher card does the
+lifting) and the nightly header (a lavender wash in light, the night sky in dark).
+Hue means something. The clay accent (`--accent`) is kunai's own primary action
+(New session's square, Send and Stop); the working blue (`--run`) is "running";
+amber is "needs you"; the tinted squares (blue, peach, purple, green, grey) lead
+nav items, Settings pages and session rows; code highlighting has a palette per
+theme; and a colour still stands for somebody else's product where it is the
+identity (brand marks, the Usage agent palette). Fonts are the desktop's: **Inter**
+(UI), **JetBrains Mono** (data, paths, code), **Newsreader** for Claude's replies in
+light, and Inter for replies in dark, where the serif's thin strokes shimmer
+(`--reply`). Paths use the rtl-ellipsis trick and need `unicode-bidi: plaintext`
+to keep the leading slash from jumping to the end.
 **Ligatures are off** (`font-variant-ligatures: none` on `:root`, restated on
-`code`/`pre`/`.mono`), because the code shown must BE the code. Geist Mono ships
+`code`/`pre`/`.mono`), because the code shown must BE the code. JetBrains Mono
+(like Geist Mono before it) ships
 coding ligatures on by default, so `!=` painted as one glyph and `args[1:]...)`
 painted as `args[1:].)`: a reader judging a pull-request finding against its hunk
 was reading characters the file does not contain, with no way to know. Set on the
@@ -2624,10 +2658,13 @@ as portable as the font behind it, and the fonts here are chosen for text.
   means that thing here. The text was a paragraph -- "Applied to
   internal/server/shareupload.go:196 (-1 +2). Not committed." is two sentences
   in a 560px box -- so a toast is now a title plus an optional quieter `detail`
-  line, and the copy was rewritten to fit. And an auto-dismissing toast shows
-  its own dwell as a hairline that burns down, because a message that vanishes
-  with no warning reads as a glitch the first time it happens; the close button
-  is only on the errors, which are the only ones that wait.
+  line, and the copy was rewritten to fit. And an auto-dismissing toast fades
+  over its last half second, because a message that vanishes with no warning
+  reads as a glitch the first time it happens; the close button is only on the
+  errors, which are the only ones that wait. The card is the desktop's alert
+  (white, a hairline, two close shadows); the burning dwell hairline it had
+  before could only sit ON the rounded card's border, a stray grey line across
+  the foot of every toast, which is why the desktop dropped it and so did this.
   An error next to the FIELD that caused it (a dialog, a form) stays where it is:
   that is validation, and a toast is worse for it.
 - The composer floats on the canvas with no full-width divider or band; the
@@ -2636,6 +2673,40 @@ as portable as the font behind it, and the fonts here are chosen for text.
   that **fades at both ends** (a masked gradient, not a hard rule), so the compact
   top chrome reads as a seam over the canvas. A hairline `.asep` sets the terminal
   Close action apart from the safe ones.
+- **The sidebar is the desktop's tree** (`lib/sidebarTree.ts`, the desktop's
+  `api/sidebartree.rs` + `sidebar.rs` ported and unit-tested;
+  `Sidebar.svelte` draws it): a serif wordmark, the tinted-square nav (New
+  session, Search, Needs you with its red count, Reviews), then machine > folder
+  > session with curved guides (6px elbows), then Usage, Settings and the
+  account row under a hairline. Machines sort this one, online, checking,
+  offline; a peer nobody has asked yet is *checking* (`Machine.checked`), never
+  offline. A folder with a session at work is always open, any other only if
+  touched within a week, and what was opened or closed by hand wins and is
+  remembered (`kunai-sb-folds`). Home and `/tmp` sessions go under Other (last),
+  a `cwd_gone` session is hidden, each folder shows its newest three (live ones
+  always) and N more, and the newest 40 past sessions are held (the rest are in
+  All sessions). With one machine the machine level is skipped. Search opens a
+  field (with the machine scope) and expands everything it matches; Needs you
+  opens the one session waiting or lists them; Reviews goes to the dashboard's
+  pull requests. Pinned stays a flat list above the tree and the snoozed shelf
+  below it; every row keeps its menu; a folder offers + (new session), a
+  worktree session where it is a repository, and clearing its past sessions.
+  Channels, Accounts and Providers left the foot for the Settings tree (the
+  account row opens Accounts). On a phone the sidebar scrolls as one page,
+  rows are 44px, and Usage, Settings and the account are one row along the
+  bottom edge. The rules below about headings and rows describe what the tree's
+  rows are made of: grouping (`grouping.ts`) still decides a folder's LABEL.
+- **Settings is the desktop's machine-first tree (S7)** (`SettingsTree.svelte`,
+  `lib/settingsTree.ts`): opening Settings swaps the sidebar for Back to
+  sessions, App (Appearance, Notifications, Machines), This computer, then every
+  other machine folded, each page a tinted square. The machine Settings is about
+  is open; another machine's page is `/settings/<machine>/<section>`. A page
+  opens with a breadcrumb and its icon, and its groups are white cards
+  (`.st-card`, reversing settings.css's no-box rule for the group itself, since
+  the approved desktop design draws groups that way). On a phone Settings opens
+  on the tree (`/settings`, `app.settingsIndex`) and a page's back button
+  returns to it; with the sidebar collapsed on a wide screen the tree sits
+  beside the page.
 - Sessions are grouped in the sidebar by the codebase they belong to
   (`web/src/lib/grouping.ts`, pure and testable). Two kinds of heading, and the
   difference is who chose the name: a **project** group is derived, so every
@@ -2693,7 +2764,13 @@ as portable as the font behind it, and the fonts here are chosen for text.
   list died with it, so `Meta.Projects` (the count that marks a session as worth
   naming) is live-only, and an *unnamed* multi-project session falls back to its
   directory once closed. Naming it is what makes the grouping permanent.
-- A live session in the sidebar is a **three-line row**, read top to bottom:
+- (Superseded by the tree's single-line row, which leads with the desktop's
+  status square -- blue spinner working, peach bell needs you, grey dot resting
+  -- and keeps the honest states below: `Needs you`, the turn clock from
+  `TurnStartedAt`, agents in the background, Woke, Done, the branch as a mono
+  suffix, and a brand mark only when the provider is not Claude, as on the
+  desktop. What follows is the reasoning those states rest on.)
+  A live session in the sidebar is a **three-line row**, read top to bottom:
   the codebase and what the agent is doing (`Working 17s`, or `Needs you`), then
   the session's title bright and bold, then the branch the work lands on and the
   brand mark of the account paying for it (`web/src/lib/providerMarks.ts`).

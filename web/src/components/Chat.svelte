@@ -1203,6 +1203,12 @@
     background: var(--panel);
     border-color: var(--border);
   }
+  @media (max-width: 860px) {
+    .hbtn {
+      width: 40px;
+      height: 40px;
+    }
+  }
   /* The session's actions: quiet ghost buttons, each keeping its own icon hue so
      loop and schedule read by colour; a hairline sets the terminal action apart. */
   .actions {
@@ -1362,15 +1368,17 @@
      actions drop to coloured icon buttons — the hue and clearer glyphs carry
      the meaning. */
   @media (max-width: 860px) {
+    /* 40px: the floor for something a thumb has to hit. */
     .abtn {
-      width: 32px;
-      height: 32px;
+      width: 40px;
+      height: 40px;
       padding: 0;
       justify-content: center;
-      border-radius: 9px;
+      border-radius: 10px;
     }
-    .abtn.close {
-      width: 32px;
+    .abtn.close,
+    .abtn.info {
+      width: 40px;
     }
     .albl {
       display: none;
@@ -2155,6 +2163,24 @@
     height: 9px;
     border-radius: 2px;
     background: currentColor;
+  }
+  /* A finger is not a cursor: on a touch screen every control in the composer
+     row is a 40px target, and the row scrolls sideways rather than squeezing
+     one of them below that. */
+  @media (pointer: coarse) {
+    .seg {
+      height: 40px;
+      padding: 0 10px;
+    }
+    .attach,
+    .send,
+    .stop {
+      width: 40px;
+      height: 40px;
+    }
+    .stop {
+      border-radius: 12px;
+    }
   }
 
   /* Desktop-only header controls (sidebar toggle + home); hidden on phones,

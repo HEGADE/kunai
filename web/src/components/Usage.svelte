@@ -884,6 +884,7 @@
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border);
+    background: var(--panel);
     border-radius: var(--r-lg);
     padding: 18px 18px 16px;
   }
@@ -951,6 +952,7 @@
     justify-content: center;
     gap: 4px;
     border: 1px solid var(--border);
+    background: var(--panel);
     border-radius: var(--r-lg);
     padding: 14px 16px;
     min-width: 0;
@@ -973,6 +975,7 @@
   /* --- cards --- */
   .card {
     border: 1px solid var(--border);
+    background: var(--panel);
     border-radius: var(--r-lg);
     padding: 15px 16px 16px;
     margin-bottom: 14px;
