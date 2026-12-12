@@ -752,6 +752,83 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   reality. Proven end to end through the real app on a real Codex session --
   generate, and edit of an uploaded PNG -- each rendering inline in the chat at
   1254x1254.
+- **Agent-drawn charts** (`internal/chart`, `internal/claude/mcp.go`,
+  `internal/session/kunaitools.go`, `web/src/components/chart/`,
+  `desktop/src/ui/chart/`): the agent draws bar, line, area, scatter and pie
+  charts that render natively in the reply, on the web and the desktop. The
+  emission is a TOOL whose input is the chart: `render_chart` takes a small
+  spec (`type`, `title`, `x`/`y` naming fields with an optional `type`,
+  `label`, `unit`, an optional `series` and `stack`, and flat `rows`, at most
+  500), validated in Go with every error at once and each worded for the model
+  (`internal/chart/spec.go`), so a refused spec costs one retry and the model
+  corrects itself. Proven against CLI 2.1.346 (`TestChartEndToEnd`, KUNAI_E2E):
+  given only numbers and no tool name, the model drew them, and a spec refused
+  as `donut` came back as `pie` on its own.
+  The tool is served by an **in-process MCP server**, not a port: the
+  initialize request names it in `sdkMcpServers`, and the CLI reaches it with
+  `control_request` subtype `mcp_message` (initialize, tools/list, tools/call,
+  the tool_use id in `params._meta["claudecode/toolUseId"]`), answered with
+  `{"mcp_response": <JSON-RPC reply>}`. A loopback HTTP server via
+  `--mcp-config` would also work and was rejected: it is a port anything local
+  can call. Two measured facts are load-bearing. The CLI **defers MCP tools
+  behind its tool search**, so the model had to think of looking for the
+  tool; `_meta["anthropic/alwaysLoad"]` on the tool keeps it in the toolset
+  from the first turn. And a description alone does not make it used: one
+  system prompt line (`chart.PromptLine`) says the app draws charts and to
+  prefer the tool over chart code, ASCII bars or image files; the form
+  heuristics (a stat or a table beats a chart, one axis, at most 8 series)
+  live in the description.
+  The server is a **registry**, because more kunai tools are coming:
+  `Manager.RegisterTool(session.KunaiTool{MCPTool, Prompt, AutoAllow})`
+  before sessions exist. Every tool is `mcp__kunai__<name>`, one server is
+  built per session (so `claude.ToolCall` carries the calling session's id),
+  and the tools' prompt lines compose in order ahead of the session's own
+  (a worktree's brief), recomposed in `Create` so a respawn never doubles
+  them. `AutoAllow` answers the ask in every mode AND ahead of the share
+  guard, which is right only for a tool that touches nothing: the guard
+  refuses any tool it does not recognise, and a guest asking for a chart of
+  the numbers on screen is the feature working. render_chart is the only
+  built-in and the only auto-allowed tool.
+  **The tool does nothing on this machine**: it validates and answers
+  "rendered" or the errors. The drawing happens in each client from the
+  tool_use input, which is already on the wire and already in the transcript,
+  so there is no new event and a **resumed session draws its old charts for
+  free** (seeding carries the call and the answer's error flag;
+  `TestSeedCarriesAChartAndItsAnswer`). A chart is **promoted out of the
+  collapsed tool group** into the reply at the place it was called
+  (`turns.ts` `chartState`, the desktop's `turns.rs` -> `Block::Chart`),
+  because it is part of the answer, not a record of the work. A REFUSED call
+  stays an ordinary tool card in the group, and an unanswered one draws
+  nothing yet (it would flash a spec about to be refused). Each chart has a
+  Data table (the table view the dataviz rules require, so no value is
+  reachable only by hovering) and its Spec.
+  The renderers keep the dataviz mark rules: bars at most 24px with a 4px
+  rounded data end and a square baseline, a 2px surface gap between touching
+  marks (never an outline), 2px lines, ringed dots, hairline grids, text in
+  text tokens never the series colour, a legend for two or more series, and
+  hover (crosshair on line/area, the band on bars, nearest point on scatter,
+  the slice on a pie). **Three implementations of one arithmetic**
+  (`internal/chart/scale.go`, `web/src/lib/chart/scale.ts`,
+  `desktop/src/ui/chart/scale.rs`: nice scales, tick labels, value formats,
+  ISO dates read as UTC) are pinned to `internal/chart/testdata` -- the
+  fixtures carry each spec's derived model (`go test ./internal/chart
+  -update` rewrites them; review that diff, it is the contract) and
+  `format.json` the formats -- and the Go, web (`node web/tests/chart.mjs`)
+  and desktop tests all read the same files.
+  The **palette** is the second use of the Usage page's rule and starts from
+  its hues: blue, clay, green, violet, magenta (the agent colours), then
+  indigo, ochre and teal, in that FIXED order, the same hex in light and
+  dark. Validated in order against `#faf9f6`, `#000000` and `#0b0b0c`: every
+  check passes, worst adjacent CVD dE 9.4 (green/clay), normal vision 15.9
+  (magenta/violet), all >= 3:1. Two caps come from the validator and the
+  server enforces them: a scatter puts every pair side by side and only the
+  first four slots pass all-pairs, so it takes four series; a pie is a ring,
+  so its last slice touches its first, and five slices keep the wrap apart.
+  `web/src/lib/chart/palette.ts` and `desktop/src/ui/chart/palette.rs` must
+  change together (a desktop test reads the web file).
+  **Telegram** gets the title and a markdown table of at most 15 rows inside
+  the reply (`internal/telegram/chart.go`), under the strict policy too,
+  since a chart is part of the answer rather than incidental spill.
 - `internal/review`, `internal/ghapp`, `internal/server/prreview*.go`: **reviewing a
   pull request**. A review is an ORDINARY SESSION (same manager, same socket, same
   sidebar) given a detached worktree at the pull request's head, a prompt, and a
@@ -1515,6 +1592,9 @@ Contracts that must stay in sync manually:
   `project`, `compact`, `loop`, `mode` and `elsewhere` all live there.
 - Session state strings (`starting|idle|running|awaiting_permission`) appear in
   both, plus status maps in `Chat.svelte`/`Sidebar.svelte`.
+- The chart arithmetic and palette: `internal/chart` (scale.go, derive.go),
+  `web/src/lib/chart/` and `desktop/src/ui/chart/`, held together by the
+  fixtures in `internal/chart/testdata`.
 - `MachineInfo` (`machines.go`) mirrors `web/src/lib/types.ts`, and `/api/stats`
   `Stats` fields mirror the `Stats` interface there.
 
