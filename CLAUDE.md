@@ -1652,6 +1652,41 @@ reaches directly. Server pieces (all additive):
 - `internal/server/pushfwd.go`: a peer started with `-hub-url` forwards a generic
   wake-up to the hub's `POST /api/push/relay` (the hub holds the phone's
   subscription). With no `-hub-url`, the machine pushes locally (unchanged).
+- **Power alerts** (`internal/power`, `internal/server/power.go`): every machine
+  reads its OWN battery and the **hub sends every alert**. Reading needs no
+  admin: sysfs on Linux (a `scope=Device` battery is a mouse, not the machine;
+  `charge_control_end_threshold` is read, never written, since writing needs
+  root), and on macOS `pmset -g batt`/`-g adapter`, `ioreg -rn AppleSmartBattery`
+  and `system_profiler SPPowerDataType`, all by ABSOLUTE path (launchd's PATH)
+  and the slow two cached for minutes and an hour. No battery is `ok=false`,
+  never an error, and then nothing shows anywhere. The parsers are neutral and
+  tested against captured output. `/api/stats` carries `power` and
+  `power_alerts`, mirrored in `web/src/lib/types.ts` and `desktop/src/api/wire.rs`.
+  The rules live in the pure `power.Alerter`, driven every 10s: a change of
+  source must hold `Debounce` (20s) before "on battery"/"back on power" is sent,
+  so a cable wiggle is nothing; low and critical fire ONCE per discharge and
+  re-arm only after charging `Rearm` (5) points past the threshold, so 20/19/20
+  is one alert; past critical is one alert, never low as well; and low/critical
+  wait for the unplug to be announced, so the order reads right. Delivery
+  follows push: a peer with `-hub-url` posts the event to the hub's
+  `POST /api/power/relay`, and the hub renders the words (`power.Text`, the one
+  copy for every channel) and sends Web Push, Telegram (`Bot.Broadcast` to every
+  paired chat, with a `Stop N sessions` button on low and on critical-without-
+  stop, callback `ps:<machine>`), and the desktop app (the fleet socket's
+  `power_alert`, and the last 20 in `GET /api/power` for the app to announce).
+  An alert names the machine, the event and the level and nothing about any
+  session but a count, which is the same rule every push follows. **"Went
+  offline" can only come from the hub**: a laptop that ran out cannot say so.
+  The hub polls every peer's `/api/stats` every 30s (`power.Tracker`) and, when
+  one LAST SEEN ON BATTERY stays silent for `OfflineAfter` (2 min), says it went
+  offline, once, then "back online" when it answers; a machine that went quiet
+  on power is not news. It keeps tracking a machine discovery has forgotten,
+  since a dead laptop drops out of discovery exactly when it matters. Stop at
+  critical (off by default) sends the alert FIRST, then `Manager.StopBusy`
+  interrupts only working sessions, the Stop button's stop with "the battery
+  ran low" as the reason. `POST /api/power/relay` and `/api/power/stop` joined
+  `machineRoutes` (a tagged peer may call them; the reason is in tailnetgate.go)
+  and every power route is closed on the share gate (pinned).
 
 Client (`web/src/lib/`): `api.ts` functions and `ChatConnection` take a `base`
 origin (`''` means the hub); **`push.ts` stays hub-relative** (push is hub-only).
@@ -1676,7 +1711,9 @@ Contracts that must stay in sync manually:
   `web/src/lib/chart/` and `desktop/src/ui/chart/`, held together by the
   fixtures in `internal/chart/testdata`.
 - `MachineInfo` (`machines.go`) mirrors `web/src/lib/types.ts`, and `/api/stats`
-  `Stats` fields mirror the `Stats` interface there.
+  `Stats` fields mirror the `Stats` interface there. `power.Status` and
+  `power.Settings` mirror `PowerStatus`/`PowerSettings` there and `Power`/
+  `PowerSettings` in `desktop/src/api/wire.rs`.
 
 Behavioral invariants that were bugs before (do not regress):
 

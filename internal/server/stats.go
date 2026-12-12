@@ -87,8 +87,11 @@ type Stats struct {
 	ModelVersions map[string]string `json:"model_versions,omitempty"`
 	// Power is the battery, absent on a machine without one (a desktop, a
 	// server), which is how a client knows to show no Power page and no
-	// battery glyph.
-	Power *power.Status `json:"power,omitempty"`
+	// battery glyph. PowerAlerts is the machine's alert policy, carried here so
+	// the hub's fleet watch learns whether to say a peer went offline from the
+	// same request that tells it the peer is alive (power.go).
+	Power       *power.Status   `json:"power,omitempty"`
+	PowerAlerts *power.Settings `json:"power_alerts,omitempty"`
 }
 
 var (
@@ -141,8 +144,11 @@ func (s *Server) collectStats() *Stats {
 		st.Failover = s.failover.Enabled()
 	}
 	st.ModelVersions = s.discoverModelVersions()
-	if bat, ok := power.Read(); ok {
-		st.Power = &bat
+	if s.power != nil {
+		if bat, ok := s.powerReading(); ok {
+			set := s.powerSettings()
+			st.Power, st.PowerAlerts = &bat, &set
+		}
 	}
 	if names := s.cliNames(); len(names) > 1 {
 		st.CLIs = names // only worth sending when there is a real choice (accounts + providers)

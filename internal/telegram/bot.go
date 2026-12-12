@@ -33,6 +33,10 @@ type Bot struct {
 	// charts holds render_chart inputs between the call and its answer, keyed
 	// by tool_use id; see chartCall.
 	charts chartCalls
+
+	// powerStop stops the working sessions on a machine for the button on a
+	// power alert, and reports how many. Nil until the server wires it.
+	powerStop func(ctx context.Context, machine string) (int, error)
 }
 
 // New builds a bot over a store. Call Run to start it.
@@ -239,6 +243,78 @@ func (b *Bot) handleCallback(ctx context.Context, q *CallbackQuery) {
 		b.applyModel(ctx, chatID, q, arg)
 	case CallbackMode:
 		b.applyMode(ctx, chatID, q, arg)
+	case CallbackPowerStop:
+		b.stopForPower(ctx, chatID, q, arg)
+	}
+}
+
+// SetPowerStop wires the action behind a power alert's "Stop N sessions".
+func (b *Bot) SetPowerStop(fn func(ctx context.Context, machine string) (int, error)) {
+	b.mu.Lock()
+	b.powerStop = fn
+	b.mu.Unlock()
+}
+
+// Ready reports whether the bot has a token and somebody to talk to, which is
+// what the Power page's "1 chat" counts.
+func (b *Bot) Ready() (chats int, ok bool) {
+	tok, people, _, _ := b.st.Snapshot()
+	return len(people), tok != ""
+}
+
+// Broadcast sends text to every paired chat, with an optional keyboard. A
+// private chat's id is its person's id, so the allow list is the address list.
+// It is how a power alert reaches Telegram: plain text, the title on the first
+// line and the body on the second, the same as everything the bot says itself.
+func (b *Bot) Broadcast(ctx context.Context, text string, kb *InlineKeyboard) int {
+	tok, people, _, _ := b.st.Snapshot()
+	if tok == "" {
+		return 0
+	}
+	for _, p := range people {
+		b.sayWith(ctx, p.ID, text, kb)
+	}
+	return len(people)
+}
+
+// PowerStopKeyboard is the one button a low or critical power alert carries.
+// A machine id too long for Telegram's 64-byte callback cap gets no button,
+// rather than one Telegram would refuse along with the whole message.
+func PowerStopKeyboard(label, machine string) *InlineKeyboard {
+	data := callbackData(CallbackPowerStop, machine)
+	if len(data) > maxCallbackBytes {
+		return nil
+	}
+	return &InlineKeyboard{Rows: [][]InlineButton{{{Text: label, Data: data}}}}
+}
+
+// stopForPower is the power alert's button. It settles the message whatever
+// happens, so the button never sits there looking unanswered; the alert saying
+// how many were stopped follows through the ordinary alert path.
+func (b *Bot) stopForPower(ctx context.Context, chatID int64, q *CallbackQuery, machine string) {
+	b.mu.Lock()
+	fn := b.powerStop
+	b.mu.Unlock()
+	if fn == nil {
+		_ = b.mustAPI().AnswerCallback(ctx, q.ID, "Not available")
+		return
+	}
+	n, err := fn(ctx, machine)
+	answer := ""
+	switch {
+	case err != nil:
+		answer = "Could not reach " + machine
+	case n == 0:
+		answer = "Nothing was running"
+	case n == 1:
+		answer = "Stopped 1 session"
+	default:
+		answer = fmt.Sprintf("Stopped %d sessions", n)
+	}
+	_ = b.mustAPI().AnswerCallback(ctx, q.ID, answer)
+	if err == nil && q.Message != nil && q.Message.Text != "" {
+		// Drop the button: it has done its one job.
+		_ = b.mustAPI().Edit(ctx, chatID, q.Message.MessageID, q.Message.Text, nil)
 	}
 }
 

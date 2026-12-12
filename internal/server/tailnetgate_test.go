@@ -171,8 +171,10 @@ func TestTailnetGateDecisions(t *testing.T) {
 // on purpose, and this test is where that decision has to be made.
 func TestTailnetGatePeerRoutesArePinned(t *testing.T) {
 	want := map[string]bool{
-		"GET /api/stats":       true,
-		"POST /api/push/relay": true,
+		"GET /api/stats":        true,
+		"POST /api/push/relay":  true,
+		"POST /api/power/relay": true,
+		"POST /api/power/stop":  true,
 	}
 	if !reflect.DeepEqual(machineRoutes, want) {
 		t.Fatalf("machineRoutes changed to %v; a peer reaching a new route needs a reason recorded here", machineRoutes)

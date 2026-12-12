@@ -331,6 +331,33 @@ func (m *Manager) StopForThermal() int {
 	return len(sessions)
 }
 
+// BusyCount is how many sessions are working: a turn running, or one stopped
+// on a permission ask. It is the number a low-battery alert offers to stop.
+func (m *Manager) BusyCount() int {
+	n := 0
+	for _, s := range m.snapshot() {
+		if s.Busy() {
+			n++
+		}
+	}
+	return n
+}
+
+// StopBusy stops every working session for reason and returns how many it
+// stopped. Idle sessions are left alone: there is nothing in them to cut off,
+// and they stay resumable either way. The processes stay alive, as with the
+// thermal stop, so a machine that gets its power back carries straight on.
+func (m *Manager) StopBusy(reason string) int {
+	n := 0
+	for _, s := range m.snapshot() {
+		if s.Busy() {
+			_ = s.StopFor(reason)
+			n++
+		}
+	}
+	return n
+}
+
 // snapshot copies the live sessions under the lock, then releases it so a slow
 // per-session call cannot block the registry (the CloseAll pattern).
 func (m *Manager) snapshot() []*Session {

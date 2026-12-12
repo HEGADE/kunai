@@ -168,5 +168,7 @@ func (s *Server) startTelegram(ctx context.Context) {
 	if s.cfg.TelegramDetail {
 		s.telegram.SetDetail(true)
 	}
-	go telegram.New(s.telegram, channelSessions{srv: s}).Run(ctx)
+	s.tgBot = telegram.New(s.telegram, channelSessions{srv: s})
+	s.tgBot.SetPowerStop(s.powerStopMachine)
+	go s.tgBot.Run(ctx)
 }

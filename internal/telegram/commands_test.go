@@ -1,6 +1,9 @@
 package telegram
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseCommand(t *testing.T) {
 	cases := []struct {
@@ -48,6 +51,7 @@ func TestParseCallback(t *testing.T) {
 	}{
 		{"ok:req-1", CallbackApprove, "req-1", true},
 		{"no:req-2", CallbackDeny, "req-2", true},
+		{"ps:linux", CallbackPowerStop, "linux", true},
 		// Anything unrecognised is refused rather than guessed at: the only
 		// buttons in play answer a permission ask, and guessing means answering
 		// one wrongly.
@@ -73,5 +77,17 @@ func TestCallbackDataFitsTelegramsLimit(t *testing.T) {
 		if n := len(prefix) + 1 + uuidLen; n > 64 {
 			t.Errorf("%q + a uuid is %d bytes, over Telegram's 64", prefix, n)
 		}
+	}
+}
+
+// The power alert's button must fit Telegram's callback cap, or the whole
+// message is refused with it; a machine id too long for it loses the button.
+func TestPowerStopKeyboardFitsTheCallbackCap(t *testing.T) {
+	kb := PowerStopKeyboard("Stop 2 sessions", "linux")
+	if kb == nil || kb.Rows[0][0].Data != "ps:linux" || kb.Rows[0][0].Text != "Stop 2 sessions" {
+		t.Fatalf("got %+v", kb)
+	}
+	if PowerStopKeyboard("Stop 2 sessions", strings.Repeat("x", 70)) != nil {
+		t.Fatal("an over-long id got a button Telegram would refuse")
 	}
 }

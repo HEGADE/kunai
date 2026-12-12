@@ -87,6 +87,12 @@ func TestShareGateServesNothingButShareRoutes(t *testing.T) {
 		{"POST", "/api/github/review"},
 		{"GET", "/api/sessions/abc/review"},
 		{"POST", "/api/sessions/abc/review/post"},
+		// Power: the battery, the fleet's last-seen times, the alert settings,
+		// and a button that stops every running session. Owner-only.
+		{"GET", "/api/power"},
+		{"PUT", "/api/power"},
+		{"POST", "/api/power/relay"},
+		{"POST", "/api/power/stop"},
 		{"GET", "/ws/app/abc"},
 		{"GET", "/ws/fleet"},
 		{"GET", "/"},

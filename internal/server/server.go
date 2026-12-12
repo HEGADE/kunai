@@ -140,6 +140,8 @@ type Server struct {
 	failover    *failoverController      // opt-in: roll a walled session onto another account
 	modelVers   modelVersionCache        // newest model version per family, read from the claude binary
 	worktrees   *worktreeStore           // git worktrees, so several agents share one repo safely
+	power       *powerState              // the battery, its alerts, and on the hub the fleet's (power.go)
+	tgBot       *telegram.Bot            // the Telegram bot, for alerts it sends unasked; nil until startTelegram
 	fleet       *fleetHub                // pushes the session list to clients instead of them polling for it
 	usageStats  *usagestats.Collector    // what every session cost, read back out of the transcripts
 	xrayExport  *xrayexport.Exporter     // opt-in: X-ray call metadata to the user's own PostHog
@@ -247,6 +249,7 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	// On a trip the guard also drops the lid hold, so a closed-lid Mac can sleep.
 	s.guardian.releaseLid = func() { _ = s.lid.Set(false) }
 	s.loadThermal() // a persisted policy overrides the flag defaults
+	s.initPower()   // the battery watcher's settings (power.json)
 	s.clis = loadCLIs(cfg.DataDir)
 	// Providers must exist before the first resolveCLI call below (the login
 	// manager resolves the default binary), since resolveCLI now consults them.
@@ -425,6 +428,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/lid", s.handleLid)
 	mux.HandleFunc("GET /api/thermal", s.handleThermal)
 	mux.HandleFunc("POST /api/thermal", s.handleThermal)
+	mux.HandleFunc("GET /api/power", s.handlePower)
+	mux.HandleFunc("PUT /api/power", s.handlePower)
+	mux.HandleFunc("POST /api/power/relay", s.handlePowerRelay)
+	mux.HandleFunc("POST /api/power/stop", s.handlePowerStop)
 	// Pull-request review. Owner-only, and deliberately absent from the share
 	// gate: these read the machine's repositories and can write to GitHub as the
 	// bot, which is the last thing a public link should reach.
@@ -588,6 +595,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	s.startReviewSweeper() // throw away the checkouts of reviews nobody is reading
 	s.startTelegram(ctx)   // opt-in: drive a session from a Telegram chat
+	go s.powerLoop(ctx)    // read the battery; on the hub, watch the fleet's and send their alerts
 	go func() {
 		<-ctx.Done()
 		_ = s.awake.Set(false) // release the keep-awake hold on graceful shutdown

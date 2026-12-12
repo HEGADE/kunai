@@ -10,6 +10,11 @@ const (
 	CallbackResume  = "rs" // bring a closed session back; the arg is its id
 	CallbackModel   = "md" // switch the session's model; the arg is the alias
 	CallbackMode    = "pm" // switch the permission mode; the arg is the mode
+	// CallbackPowerStop stops the working sessions on a machine whose battery
+	// is running out; the arg is the machine's id. It rides on the low and
+	// critical power alerts (Bot.Broadcast), the one thing worth doing from a
+	// phone about a laptop you are not near.
+	CallbackPowerStop = "ps"
 )
 
 // ChatModels are the model aliases offered as buttons. Aliases, not pinned ids,
@@ -92,7 +97,7 @@ func ParseCallback(data string) (action, id string, ok bool) {
 		return "", "", false
 	}
 	switch action {
-	case CallbackApprove, CallbackDeny, CallbackResume:
+	case CallbackApprove, CallbackDeny, CallbackResume, CallbackPowerStop:
 		return action, id, true
 	}
 	return "", "", false

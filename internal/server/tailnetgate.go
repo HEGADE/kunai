@@ -60,9 +60,17 @@ const kunaiTag = "tag:kunai"
 //     peer "appears on its own".
 //   - POST /api/push/relay: a peer handing a wake-up to the hub, which holds
 //     the phone's push subscription (pushfwd.go). The payload is generic.
+//   - POST /api/power/relay: the same for a power alert (power.go), which
+//     carries a machine name, an event and a battery level, nothing more.
+//   - POST /api/power/stop: the hub asking a peer to stop its working
+//     sessions, for the "Stop N sessions" button on a low-battery alert in
+//     Telegram. The most a stolen peer key buys with it is the Stop button:
+//     turns end, nothing is deleted, every session stays resumable.
 var machineRoutes = map[string]bool{
-	"GET /api/stats":       true,
-	"POST /api/push/relay": true,
+	"GET /api/stats":        true,
+	"POST /api/push/relay":  true,
+	"POST /api/power/relay": true,
+	"POST /api/power/stop":  true,
 }
 
 func isMachineRoute(method, path string) bool {

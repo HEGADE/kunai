@@ -44,10 +44,42 @@ const (
 type fleetHub struct {
 	mu   sync.Mutex
 	subs map[chan struct{}]bool
+	// alerts carries power alerts to whoever is connected. Unlike the session
+	// list an alert is not state to be re-read, it is a message, so it is sent
+	// as itself rather than as a wake-up.
+	alerts map[chan powerAlert]bool
 }
 
 func newFleetHub() *fleetHub {
-	return &fleetHub{subs: make(map[chan struct{}]bool)}
+	return &fleetHub{subs: make(map[chan struct{}]bool), alerts: make(map[chan powerAlert]bool)}
+}
+
+// alert hands a power alert to every connected client. Buffered and
+// non-blocking: a client too slow to take it misses one banner rather than
+// holding up the alert's other channels.
+func (h *fleetHub) alert(a powerAlert) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.alerts {
+		select {
+		case ch <- a:
+		default:
+		}
+	}
+}
+
+func (h *fleetHub) subscribeAlerts() chan powerAlert {
+	ch := make(chan powerAlert, 8)
+	h.mu.Lock()
+	h.alerts[ch] = true
+	h.mu.Unlock()
+	return ch
+}
+
+func (h *fleetHub) unsubscribeAlerts(ch chan powerAlert) {
+	h.mu.Lock()
+	delete(h.alerts, ch)
+	h.mu.Unlock()
 }
 
 // notify wakes every subscriber. The channel is depth-1 and the send is
@@ -87,6 +119,7 @@ type fleetMsg struct {
 	T        string         `json:"t"`
 	Sessions []session.Meta `json:"sessions,omitempty"`
 	Stats    *Stats         `json:"stats,omitempty"`
+	Alert    *powerAlert    `json:"alert,omitempty"` // t "power_alert", the hub only
 }
 
 func (s *Server) handleFleetWS(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +134,8 @@ func (s *Server) handleFleetWS(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ch := s.fleet.subscribe()
 	defer s.fleet.unsubscribe(ch)
+	alerts := s.fleet.subscribeAlerts()
+	defer s.fleet.unsubscribeAlerts(alerts)
 
 	stats := time.NewTicker(fleetStatsEvery)
 	defer stats.Stop()
@@ -149,6 +184,10 @@ func (s *Server) handleFleetWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err := send(fleetMsg{T: "sessions", Sessions: s.sessionList()}); err != nil {
+				return
+			}
+		case a := <-alerts:
+			if err := send(fleetMsg{T: "power_alert", Alert: &a}); err != nil {
 				return
 			}
 		case <-stats.C:

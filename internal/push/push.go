@@ -145,6 +145,14 @@ func (m *Manager) Enabled() bool {
 	return len(m.subs) > 0
 }
 
+// Count is how many devices are subscribed, which the Power page shows as
+// "1 phone".
+func (m *Manager) Count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.subs)
+}
+
 // Notify sends a generic wake-up to every subscribed device. Subscriptions the
 // push service reports as gone (404/410) are pruned.
 func (m *Manager) Notify(title, body string) {

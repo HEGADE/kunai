@@ -1034,6 +1034,13 @@ func (s *Session) StopForThermal() error {
 	return s.interrupt("the host got too hot")
 }
 
+// StopFor aborts the turn and any loop for a reason the machine gave, the same
+// stop as the Stop button with the reason saying who pulled it (the power
+// watcher's "the battery ran low").
+func (s *Session) StopFor(reason string) error {
+	return s.interrupt(reason)
+}
+
 // interrupt is the shared stop path: drop the queue, settle any loop with the
 // given reason, abort the turn, and go idle. Stopping the loop under the lock
 // that tests it is what keeps a loop from starting its next iteration a moment
