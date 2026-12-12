@@ -42,6 +42,9 @@ func newPowerRig(t *testing.T, hubURL string) *powerRig {
 	p := &powerState{settings: power.DefaultSettings(), tracker: power.NewTracker()}
 	p.read = func() (power.Status, bool) { r.mu.Lock(); defer r.mu.Unlock(); return r.reading, r.has }
 	p.now = func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.at }
+	// The machine's own name, never the host running the test: CI's is
+	// ip-10-0-..., and the words name the machine.
+	p.host = func() string { return "linux.local" }
 	p.busy = func() int { r.mu.Lock(); defer r.mu.Unlock(); return r.busy }
 	p.stop = func(reason string) int {
 		r.mu.Lock()

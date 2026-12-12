@@ -94,6 +94,7 @@ type powerState struct {
 	// the stop, and a peer's stats.
 	read  func() (power.Status, bool)
 	now   func() time.Time
+	host  func() string // this machine's hostname, which the words name it by
 	busy  func() int
 	stop  func(reason string) int
 	fetch func(ctx context.Context, url string) (*Stats, error)
@@ -109,6 +110,7 @@ func (s *Server) initPower() {
 		tracker:  power.NewTracker(),
 		read:     power.Read,
 		now:      time.Now,
+		host:     hostname,
 		busy:     s.mgr.BusyCount,
 		stop:     s.mgr.StopBusy,
 		fetch:    fetchPeerStats,
@@ -216,7 +218,15 @@ func (s *Server) selfPowerID() string {
 	if self, ok := selfMachine(s.cfg.PublicURL); ok && self.ID != "" {
 		return self.ID
 	}
-	return strings.ToLower(shortHost(hostname()))
+	return strings.ToLower(s.selfPowerName())
+}
+
+// selfPowerName is the name this machine's alerts use.
+func (s *Server) selfPowerName() string {
+	if s.power != nil && s.power.host != nil {
+		return shortHost(s.power.host())
+	}
+	return shortHost(hostname())
 }
 
 func hostname() string {
@@ -242,7 +252,7 @@ func (s *Server) emitPower(ev power.Event) {
 	set := s.powerSettings()
 	r := powerRelay{
 		Machine:  s.selfPowerID(),
-		Name:     shortHost(hostname()),
+		Name:     s.selfPowerName(),
 		Event:    ev,
 		Channels: powerChannels{Phone: set.Phone, Telegram: set.Telegram, Desktop: set.Desktop},
 	}
@@ -499,7 +509,7 @@ func (s *Server) powerInfoNow() powerInfo {
 	st, ok := s.powerReading()
 	info := powerInfo{
 		Machine:  s.selfPowerID(),
-		Name:     shortHost(hostname()),
+		Name:     s.selfPowerName(),
 		Battery:  ok,
 		Settings: s.powerSettings(),
 		Hub:      s.cfg.HubURL == "",
