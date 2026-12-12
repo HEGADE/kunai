@@ -91,6 +91,15 @@ pub fn sample(now_ms: i64) -> (Vec<Meta>, Vec<HistoryEntry>) {
         live("linux", "wm-model", "Choose audio model", whisper_linux, "", "awaiting_permission", 0, ""),
         live("linux", "wm-align", "Align timestamps", whisper_linux, "", "running", 12 * MIN + 5_000, ""),
         live("gpu-box", "gpu-bench", "Benchmark large-v3", whisper_gpu, "", "running", 26 * MIN + 38_000, ""),
+        // The workspace pinned above the tree: three agents at work across
+        // pattaya and kunai after its turn ended.
+        Meta {
+            pinned: true,
+            workspace: "kunai_development".into(),
+            running_agents: 3,
+            projects: 2,
+            ..live("", "kunai-dev", "Set up the dev environment", pattaya, "", "idle", 0, "")
+        },
     ];
     for m in &mut live {
         if m.turn_started_at < 0 {
@@ -100,8 +109,6 @@ pub fn sample(now_ms: i64) -> (Vec<Meta>, Vec<HistoryEntry>) {
     let mut history = vec![
         past("", "pa-1", "Booking flow copy", pattaya, now_ms, 12 * DAY),
         past("", "pa-2", "Hotel page SEO", pattaya, now_ms, 13 * DAY),
-        // The workspace pinned above the tree: three agents across kunai.
-        HistoryEntry { pinned: true, workspace: "kunai_development".into(), ..past("", "kunai-dev", "kunai development", kunai, now_ms, 2 * DAY) },
         past("home-server", "hs-1", "Backups to the NAS", "/home/me/coding/nas-tools", now_ms, 3 * DAY),
         past("home-server", "hs-2", "Caddy config", "/home/me/coding/caddy", now_ms, 6 * DAY),
         // A probe whose folder is gone: never shown.
@@ -125,7 +132,7 @@ mod tests {
         let keys = live.iter().find(|m| m.id == "kunai-keys").unwrap();
         assert_eq!(now - keys.turn_started_at, 8 * MIN + 42_000, "the 8:42 clock");
         assert!(live.iter().any(|m| m.parent == "kunai-keys" && m.cli == "Codex"), "a Codex child under the Claude parent");
-        assert!(history.iter().any(|h| h.pinned));
+        assert!(live.iter().any(|m| m.pinned && m.running_agents == 3));
         assert_eq!(MACHINES.iter().filter(|m| m.is_self).count(), 1);
     }
 }

@@ -30,6 +30,8 @@ pub enum Overlay {
     Needs { at: Point<Pixels> },
     Account { at: Point<Pixels> },
     Pick { which: home::Pick, at: Point<Pixels> },
+    /// A sidebar folder's menu: a new session in it, and all its sessions.
+    Folder { machine: String, key: String, path: Option<String>, at: Point<Pixels> },
     Share(share::ShareDialog),
     Browse(browse::Browse),
     Loop(forms::LoopForm),
@@ -244,6 +246,9 @@ impl Shell {
             Overlay::Needs { at } => float(*at, Anchor::TopLeft, self.render_needs(cx)),
             Overlay::Account { at } => float(*at, Anchor::BottomLeft, self.render_account(cx)),
             Overlay::Pick { which, at } => float(*at, Anchor::TopLeft, self.render_pick(*which, cx)),
+            Overlay::Folder { machine, key, path, at } => {
+                float(*at, Anchor::TopLeft, self.render_folder_menu(machine.clone(), key.clone(), path.clone(), cx))
+            }
             Overlay::Share(s) => dialog(self.render_share(s, cx)),
             Overlay::Browse(b) => dialog(self.render_browse(b, cx)),
             Overlay::Loop(l) => dialog(self.render_loop(l, cx)),

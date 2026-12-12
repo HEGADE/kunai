@@ -2995,13 +2995,25 @@ workspace and is not part of the Go build or the release workflow yet.
   (tried once) made a 96px beige column for three 14px circles. Usage, Reviews
   and Settings name themselves in their own header; the top bar does not
   repeat it.
-- **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`):
-  with more than one machine each machine is a section (reachability and how
-  many need you) with its sessions inside, so no row repeats its machine.
-  Machines and folders fold, remembered in the app's own settings; a folder's
-  `+` starts a new session in it, on its own machine. A row carries a brand
-  mark only when its PROVIDER differs from the default: another Claude account
-  is still Claude, and a logo on every row said nothing.
+- **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`,
+  `api/sidebartree.rs`), as the approved "astra" design
+  (`kunai-notes/designs/sidebar-astra`) draws it: 328 wide, nav rows of 35,
+  pins under a rule, then every machine as a level of its own (even one, called
+  "This Mac"), its folders, and their sessions, joined by 1px guides with
+  rounded elbows. A row is marked by what it needs: a peach bell (Needs you),
+  a blue ring with its clock, a blue dot for a result nobody has opened yet
+  (`Shell::unread`, set when a turn finishes off screen, cleared on opening),
+  or nothing for history. Folders sort by the most urgent thing in them; a
+  delegated child sits one step in under its parent, and the two name their
+  accounts ("Claude", "Codex"). A closed machine or folder shows totals of
+  what it hides. A folder with work running or waiting can never be folded
+  (kept from before: a session that needs you never hides), which the design
+  would allow; any other folder is open if touched in the last week, which
+  the design would fold. "View all sessions" under the list opens everything
+  and drops the previews; a fold while it is on ends it and keeps the rest
+  open. Hover replaces a row's trailing metadata with its + and ... actions; a
+  folder's ... offers New session here and all its sessions. A row carries a
+  brand mark only when its PROVIDER differs from the default.
 - **The fleet is read on a beat, not once** (`ui/shell/fleet.rs`). The
   sidebar draws exactly the machines in the hub's registry, and that registry
   used to be read at start and when the account card or Add a machine

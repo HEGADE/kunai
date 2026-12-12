@@ -4,7 +4,6 @@
 // (calm-base.html) in pixels. What goes in which section is api::sidebar's to
 // decide (the web's rules).
 
-use super::tint::{Tint, square};
 use super::{Screen, Shell, lights_inset, no_drag, now_ms};
 use crate::api::chat::clock;
 use crate::app::{NewSession, Search, ToggleSidebar};
@@ -28,76 +27,118 @@ pub(super) fn hover() -> Rgba {
 pub(super) fn selected() -> Rgba {
     theme::calm().sel
 }
-/// The open sidebar's width.
-pub(super) const SIDEBAR_W: f32 = 268.;
-/// The active nav row: a soft fill a step darker than the sidebar's ground,
-/// across the whole row.
+/// The open sidebar's width, its 1px rule included (the design's 328).
+pub(super) const SIDEBAR_W: f32 = 328.;
+
+/// A tile of the nav and the foot: 24 square, radius 7, its glyph at 16.5
+/// (the plus and the brand mark at 18).
+pub(super) fn nav_tile(glyph: &str, tint: (Rgba, Rgba), size: f32) -> AnyElement {
+    div()
+        .flex_none()
+        .size(px(24.))
+        .rounded(px(7.))
+        .bg(tint.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg().path(icon(glyph)).size(px(size)).text_color(tint.1))
+        .into_any_element()
+}
+
+/// A row of the nav (and of the foot): 35 high, the tile, the label at 14
+/// medium (semibold while it is where you are), and a shortcut or the red
+/// count on the right.
+pub(super) fn bar(id: &'static str, tile: AnyElement, label: impl Into<SharedString>, hint: Option<String>, count: Option<String>, active: bool) -> gpui::Stateful<gpui::Div> {
+    let a = theme::astra();
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(35.))
+        .pl(px(7.))
+        .pr(px(10.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .gap(px(11.))
+        .text_size(px(14.))
+        .line_height(px(18.))
+        .text_color(a.ink)
+        .cursor_pointer()
+        .when(active, move |d| d.bg(a.nav).font_weight(FontWeight::SEMIBOLD))
+        .when(!active, move |d| d.font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(a.hover)))
+        .child(tile)
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
+        .children(hint.map(|h| div().ml_auto().flex_none().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(a.muted).child(h)))
+        .children(count.map(|c| count_badge(c).ml_auto()))
+}
 
 impl Shell {
     pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
+        let a = theme::astra();
         no_drag(div().id("toggle-sidebar"))
-            .size(px(32.))
-            .rounded(px(8.))
+            .size(px(30.))
+            .flex_none()
+            .rounded(px(7.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(hover()))
+            .hover(move |s| s.bg(a.hover))
             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)))
-            .child(ico("sidebar-simple", 18., t.text2))
+            .child(svg().path(icon("a-panel")).size(px(19.)).text_color(a.soft))
+            .tooltip(|_, cx| crate::ui::tip::tip("Collapse sidebar", None, cx))
     }
 
     pub(super) fn render_open_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
+        let a = theme::astra();
         let sb = self.sidebar_model();
         let needs = self.needs_you().len();
         let selected = self.selected.clone();
         let screen = self.screen;
 
-        // The header is the window's title bar on this side: it drags the
-        // window, and on a Mac the window buttons sit at its start.
+        // The title strip is the window's title bar on this side: it drags
+        // the window, and on a Mac the window buttons sit at its start.
         let header = self
             .drag_area(div().id("sidebar-header"), cx)
-            .h(px(40.))
-            .pl(px(8. + lights_inset(window)))
-            .pr(px(2.))
+            .h(px(52.))
+            .flex_none()
+            .pl(px(16. + if lights_inset(window) > 0. { lights_inset(window) - 4. } else { 0. }))
+            .pr(px(12.))
             .flex()
             .items_center()
-            .justify_between()
-            .child(div().font_family(theme::SERIF).font_weight(FontWeight::MEDIUM).text_size(px(21.)).child("kunai"))
+            .child(div().pt(px(4.)).font_family(theme::SERIF).font_weight(FontWeight::MEDIUM).text_size(px(23.)).line_height(px(24.)).text_color(a.ink).child("kunai"))
+            .child(div().flex_1())
             .child(self.toggle_button(cx));
 
-        // Each item's icon sits in a tinted square of its own (tint.rs).
-        let new_icon = square("plus", Tint::Clay);
         let nav = div()
             .flex()
+            .flex_none()
             .flex_col()
-            .gap(px(1.))
-            .mt(px(10.))
-            .mb(px(6.))
+            .px(px(10.))
             .child(
-                nav_item("nav-new", new_icon, "New session", Some(shortcut("N")), None, screen == Screen::Home)
+                bar("nav-new", nav_tile("a-plus-b", (a.clay, theme::calm().on_accent), 18.), "New session", Some(shortcut("N")), None, screen == Screen::Home)
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(NewSession), cx))),
             )
             .child(
-                nav_item("nav-search", square("magnifying-glass", Tint::Blue), "Search", Some(shortcut("K")), None, false)
+                bar("nav-search", nav_tile("a-search-b", a.azure, 16.5), "Search", Some(shortcut("K")), None, false)
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(Search), cx))),
             )
             .child(
-                nav_item("nav-needs", square("bell", Tint::Peach), "Needs you", None, (needs > 0).then(|| needs.to_string()), false)
+                bar("nav-needs", nav_tile("a-bell-b", a.peach, 16.5), "Needs you", None, (needs > 0).then(|| needs.to_string()), false)
                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                         let y = f32::from(ev.position().y);
-                        this.open_needs(point(px(262.), px(y - 10.)), cx)
+                        this.open_needs(point(px(SIDEBAR_W + 6.), px(y - 5.)), cx)
                     })),
             )
             .child(
-                nav_item("nav-reviews", square("eye", Tint::Purple), "Reviews", None, None, screen == Screen::Reviews)
+                bar("nav-reviews", nav_tile("a-eye-b", a.violet, 16.5), "Reviews", None, None, screen == Screen::Reviews)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Reviews, cx))),
             );
 
-        let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
-        // Pinned, then each machine's working sessions and folders (sessions.rs).
+        // Only the pins and the tree scroll; the overlay scrollbar takes no
+        // gutter.
+        let mut list = div().id("session-list").flex().flex_col().flex_1().min_h_0().px(px(10.)).pb(px(8.)).overflow_y_scroll();
+        // Pinned, then each machine with its folders and sessions (sessions.rs).
         list = self.render_sessions(list, &sb, cx);
         self.row_motion.borrow_mut().prime();
         // The snoozed shelf: collapsed by default, because its whole job is to
@@ -108,17 +149,18 @@ impl Shell {
                 div()
                     .id("snoozed-head")
                     .flex_none()
-                    .mt(px(14.))
-                    .mb(px(4.))
+                    .mt(px(12.))
+                    .h(px(28.))
                     .px(px(10.))
+                    .rounded(px(7.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .text_size(px(12.5))
-                    .text_color(t.text3)
+                    .text_color(a.muted)
                     .cursor_pointer()
-                    .hover(|s| s.text_color(theme::calm().text2))
-                    .child(ico(if open { "caret-down" } else { "caret-right" }, 11., t.text3))
+                    .hover(move |s| s.bg(a.hover).text_color(a.soft))
+                    .child(ico(if open { "a-down-c" } else { "a-right-c" }, 14., a.muted))
                     .child("Snoozed")
                     .child(div().font_family(theme::MONO).text_size(px(11.5)).child(sb.snoozed.len().to_string()))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -133,34 +175,53 @@ impl Shell {
                 }
             }
         }
-        // No "View all sessions": no folder is hidden any more, each opens its
-        // older sessions in place, and everything older is in Search.
         if self.live.is_empty() && self.history.is_empty() && self.fixture_rows.is_none() && self.offline.is_none() {
             list = list.child(
                 div()
                     .px(px(10.))
                     .pt(px(18.))
-                    .child(div().text_size(px(13.5)).child("No sessions yet"))
-                    .child(div().text_size(px(12.5)).text_color(t.text3).child("Start one in any project directory on your machine.")),
+                    .child(div().text_size(px(13.5)).text_color(a.ink).child("No sessions yet"))
+                    .child(div().text_size(px(12.5)).text_color(a.muted).child("Start one in any project directory on your machine.")),
             );
         }
+        // The history button stays in reach under the list: every group open
+        // with nothing held back, or back to how it was.
+        let all = self.view_all;
+        let view_all = div()
+            .id("view-all")
+            .flex_none()
+            .mt(px(2.))
+            .mx(px(10.))
+            .mb(px(5.))
+            .h(px(31.))
+            .pl(px(11.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(13.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(a.soft)
+            .cursor_pointer()
+            .hover(move |s| s.bg(a.hover))
+            .child(svg().path(icon("a-history")).size(px(17.)).text_color(a.soft))
+            .child(if all { "Show fewer" } else { "View all sessions" })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_view_all(cx)));
 
         div()
-            .w(px(SIDEBAR_W))
+            .w(px(SIDEBAR_W - 1.))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            // 7 + half the 40px header = 27, the top bar's centre line, so the
-            // wordmark, the window buttons and the session title share one line.
-            .pt(px(7.))
-            .px(px(10.))
-            .pb(px(12.))
+            .bg(a.side)
+            .font_family(theme::SANS)
             .child(header)
             .child(nav)
             .child(list)
+            .child(view_all)
             .children(self.update_pill(cx))
-            // Usage, Settings and the account, under a hairline (sidebarfoot.rs).
+            // Usage and Settings side by side, and the account (sidebarfoot.rs).
             .child(self.sidebar_foot(cx))
             .into_any_element()
     }
@@ -278,43 +339,18 @@ pub(super) fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") { format!("\u{2318}{key}") } else { format!("Ctrl+{key}") }
 }
 
-pub(super) fn nav_item(
-    id: &'static str,
-    icon: AnyElement,
-    label: &'static str,
-    hint: Option<String>,
-    count: Option<String>,
-    active: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let t = theme::calm();
-    div()
-        .id(id)
-        .h(px(36.))
-        .px(px(8.))
-        .rounded(px(10.))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .text_size(px(14.))
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme::calm().nav_on).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(hover())))
-        .child(icon)
-        .child(label)
-        .children(hint.map(|h| div().ml_auto().text_size(px(12.)).text_color(t.text3).child(h)))
-        .children(count.map(|c| count_badge(c).ml_auto()))
-}
 
-/// The red count on Needs you, in the open nav and on the rail.
+/// The red count on Needs you, in the open nav and on the rail: at least
+/// 19 by 18, 5 across, radius 7, Inter 11.5 semibold.
 pub(super) fn count_badge(c: String) -> gpui::Div {
+    let a = theme::astra();
     div()
+        .flex_none()
         .h(px(18.))
-        .min_w(px(18.))
-        .px(px(6.))
-        .rounded(px(9.))
-        // A count is the one loud thing in the nav, in the same warm red
-        // as its square.
-        .bg(theme::calm().badge)
+        .min_w(px(19.))
+        .px(px(5.))
+        .rounded(px(7.))
+        .bg(a.badge)
         .flex()
         .items_center()
         .justify_center()
@@ -324,19 +360,6 @@ pub(super) fn count_badge(c: String) -> gpui::Div {
         .child(c)
 }
 
-/// A section of the list (Pinned): quiet words in sentence case, never
-/// spaced capitals, so it reads like the tree's own folder names.
-pub(super) fn group_label(label: SharedString, _named: bool) -> impl IntoElement {
-    div()
-        .flex_none()
-        .pt(px(10.))
-        .px(px(8.))
-        .pb(px(4.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::calm().text3)
-        .child(label)
-}
 
 /// A row's right side: a blue clock while running, amber "Needs you", or a
 /// quiet note (agents still at work, a loop's count, how long ago).

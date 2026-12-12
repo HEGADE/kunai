@@ -184,6 +184,15 @@ pub struct Shell {
     folded: crate::api::sidebartree::Overrides,
     /// Folders showing all their past sessions rather than the newest few.
     expanded: std::collections::HashSet<String>,
+    /// "View all sessions": every group open, no previews (sessions.rs).
+    view_all: bool,
+    /// What a fold that ended "View all" left open; never saved.
+    kept_open: std::collections::HashSet<String>,
+    /// The machines and folders open in the last drawn tree.
+    open_keys: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Sessions whose turn finished while nobody was looking, and when
+    /// (unix ms): unread until opened.
+    unread: HashMap<String, i64>,
     /// Quota per (machine, account), read when an account menu opens. Keyed
     /// by machine because two machines give one name ("Claude") to two
     /// different logins: keyed by name alone, the Mac's signed-out Claude was
@@ -354,6 +363,10 @@ impl Shell {
                 crate::api::sidebartree::Overrides { open: c.expanded.into_iter().collect(), closed: c.collapsed.into_iter().collect() }
             },
             expanded: Default::default(),
+            view_all: false,
+            kept_open: Default::default(),
+            open_keys: Default::default(),
+            unread: HashMap::new(),
             quotas: HashMap::new(),
             account_move: None,
             move_seq: 0,
@@ -532,6 +545,12 @@ impl Shell {
             }
         }
         let (live, history) = crate::api::busyfixture::sample(now_ms());
+        // The picture of the app starts from the design's disclosure, not
+        // from whatever this computer's own sidebar has folded.
+        self.folded = Default::default();
+        if let Some(m) = live.iter().find(|m| m.id == crate::api::busyfixture::UNREAD) {
+            self.unread.insert(m.id.clone(), m.turn_ended_at);
+        }
         self.live = live;
         self.history = history;
         self.stats.model_versions.insert("opus".into(), "5.5".into());
@@ -541,7 +560,7 @@ impl Shell {
         }
         self.usage = Some(Usage {
             session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
-            cli: "work".into(),
+            cli: "Claude".into(),
             ..Default::default()
         });
         let (running, model_label, effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
@@ -621,6 +640,7 @@ impl Shell {
 
     fn open_session(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_string());
+        self.unread.remove(id);
         self.screen = Screen::Session;
         if !self.tabs.iter().any(|t| t == id) {
             self.tabs.push(id.to_string());
@@ -1503,6 +1523,7 @@ impl Shell {
     }
 
     fn select_row(&mut self, row: &SessionSummary, cx: &mut Context<Self>) {
+        self.unread.remove(&*row.id);
         if self.fixture_rows.is_some() {
             self.selected = Some(row.id.to_string());
             self.screen = Screen::Session;
@@ -1769,7 +1790,7 @@ impl Shell {
     /// after the rail, the window buttons and the toggle when it is closed
     /// (topbar.rs).
     pub(super) fn title_x(&self, window: &Window) -> f32 {
-        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) + 32. + 6. } else { 268. + 16. }
+        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) + 32. + 6. } else { sidebar::SIDEBAR_W + 16. }
     }
 
     /// A point just under the top bar, `x` from the left of the window.
@@ -1898,7 +1919,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
-        let side_bg = theme::calm().side;
+        let side_bg = theme::astra().side;
         // Open or folded, the sidebar runs the full height (its top holds the
         // window buttons on a Mac) and the page beside it carries the top bar.
         let (sidebar, main) = if self.collapsed {
@@ -1923,7 +1944,7 @@ impl Render for Shell {
                 // The sidebar is a shade warmer than the page and the page starts at a
                 // hairline, so the two read as separate places without a heavy rule.
                 .border_l_1()
-                .border_color(theme::calm().side_line)
+                .border_color(theme::astra().rule)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
             (Some(self.render_open_sidebar(window, cx)), page)
