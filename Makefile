@@ -6,7 +6,11 @@ HOST      ?= user@your-hub
 # CHANNEL is "stable" for tagged releases and "nightly" for the nightly channel;
 # it decides which release the self-updater pulls from at runtime.
 CHANNEL   ?= stable
-LDFLAGS   := -s -w -X 'github.com/hegade/kunai/internal/server.buildVersion=$(VERSION)' -X 'github.com/hegade/kunai/internal/server.buildChannel=$(CHANNEL)'
+# KUNAI_TELEMETRY_KEY is the install count's public project key
+# (internal/telemetry), read from the environment. Unset, as it is for any
+# build but the release workflows, the binary sends nothing.
+KUNAI_TELEMETRY_KEY ?=
+LDFLAGS   := -s -w -X 'github.com/hegade/kunai/internal/server.buildVersion=$(VERSION)' -X 'github.com/hegade/kunai/internal/server.buildChannel=$(CHANNEL)' -X 'github.com/hegade/kunai/internal/telemetry.key=$(KUNAI_TELEMETRY_KEY)'
 # Tailscale features the tailnet device does not use; see tailscale.tags.
 TAGS      := $(shell grep -v '^\#' tailscale.tags | grep -v '^$$' | tr '\n' ',' | sed 's/,$$//')
 

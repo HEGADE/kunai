@@ -41,6 +41,10 @@ var buildChannel = "stable"
 // stable and a nightly install on one machine are two devices.
 func Channel() string { return buildChannel }
 
+// Version is this binary's version as /api/stats reports it. Exported for
+// cmd/kunai's install count (internal/telemetry).
+func Version() string { return kunaiVersion() }
+
 // Assets are resolved through the release API (see updatesource.go), not through
 // the name-based /releases/download/... URLs this used to use. Those are served
 // via a CDN that caches by URL, so a nightly whose assets CI had just replaced

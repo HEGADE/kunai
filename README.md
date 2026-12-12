@@ -367,6 +367,19 @@ curl -fsSL https://raw.githubusercontent.com/HEGADE/kunai/main/install.sh | KUNA
 - Certificates from `tailscale cert` last about 90 days; kunai renews them
   before they expire and reloads them without a restart.
 
+## Install count
+
+Released builds count installs, anonymously, so we know how many people use
+kunai. The server and the desktop app each send one event to PostHog the first
+time they start (`kunai_installed`) and one the first time they start on a new
+version (`kunai_updated`), and nothing else, ever: no periodic pings, nothing
+on an ordinary start. Each event carries exactly `install_id` (a random id made
+on first start and kept in the data folder), `source` (`server` or `desktop`),
+`version`, `channel`, `os`, `arch`, and on an update `from_version`; it is sent
+with no person profile, no IP and no location lookup. No names, paths,
+sessions, accounts or usage. Set `DO_NOT_TRACK=1` or `KUNAI_TELEMETRY=0` to
+turn it off. A build from source sends nothing.
+
 ## Develop
 
 ```sh

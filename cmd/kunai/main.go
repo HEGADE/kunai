@@ -19,6 +19,7 @@ import (
 	"github.com/hegade/kunai/internal/server"
 	"github.com/hegade/kunai/internal/session"
 	"github.com/hegade/kunai/internal/tailnode"
+	"github.com/hegade/kunai/internal/telemetry"
 )
 
 func main() {
@@ -65,6 +66,10 @@ func main() {
 	cfg.HostURL = cfg.PublicURL
 	cfg.TelegramToken = *tgToken
 	cfg.TelegramAllowed = parseIDs(*tgAllowed)
+	// The anonymous install count: one event on first start and one per new
+	// version, in the background, never blocking boot. Silent on a build with
+	// no key, and with DO_NOT_TRACK=1 or KUNAI_TELEMETRY=0.
+	telemetry.Report(cfg.DataDir, telemetry.ServerInfo(server.Version(), server.Channel()))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

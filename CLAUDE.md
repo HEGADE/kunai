@@ -1726,6 +1726,16 @@ Behavioral invariants that were bugs before (do not regress):
 - The claude process lifetime must never be bound to an HTTP request context.
 - Push payloads carry a generic wake-up string only, never session content. This is
   the relay-free promise of the project.
+- The **install count** (`internal/telemetry`, `desktop/src/telemetry.rs`) sends
+  `kunai_installed` once per install and `kunai_updated` once per new version,
+  with exactly `install_id`, `source`, `version`, `channel`, `os`, `arch` and
+  `from_version`, as an anonymous PostHog event (no person profile, `$ip` null,
+  GeoIP off). Nothing else may ever be added to it (no names, paths, sessions,
+  accounts, counts or timing, nothing periodic) without the owner's explicit OK;
+  the tests assert the full key set. The key is baked in from the
+  `KUNAI_TELEMETRY_KEY` repository variable, so a build without it is silent,
+  and `DO_NOT_TRACK=1` / `KUNAI_TELEMETRY=0` turn it off. It shares nothing with
+  the X-ray export, which is the user's own key and project.
 - `POST /api/handoff` (`handoff.go`) turns a terminal Claude Code session into a
   kunai link, for the `/kunai` slash command the server itself writes to
   `~/.claude/commands/kunai.md` on every boot (`handoffcmd.go`, so a self-update
