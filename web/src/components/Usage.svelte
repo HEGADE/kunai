@@ -375,8 +375,8 @@
             {/if}
             <div class="spacer"></div>
             <p class="hnote">
-              What these tokens would have cost at API rates. Not what you were billed —
-              this work ran on subscriptions.
+              What these tokens would have cost at API rates. It is not your bill: this
+              work ran on subscriptions.
             </p>
           </div>
 
