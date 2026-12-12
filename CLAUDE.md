@@ -1527,11 +1527,20 @@ live with no sequence number and never enters the replay ring (the delta rule);
 `hello` carries it, which is all a late attach needs. Elapsed is measured on the
 server at send time and the client adds only time since receipt, so a phone with
 a wrong clock counts right; "just finished" is when THIS device saw it finish, so
-an agent already done in a hello is never flashed. It sits ON the composer like
-the queue (agents, then queue, then field, as one surface), unnumbered because
-agents run at once and a number would claim an order. The sidebar says
-`Working 1:12 · 3 agents`, or `1 agent in the background` once the turn is over,
-and `busy` counts a session with agents so that line keeps the fast poll. Proven
+an agent already done in a hello is never flashed. The web shows it as the
+desktop's agent pill: ONE line on the composer's edge, a stack of circles
+(numbered among agents, a terminal glyph for a background command, since a
+command has no kind) beside `summary()` ("2 agents · 3 commands running · 1
+done", counted apart so a shell command is never called an agent) and the
+longest running clock; a tap opens the list, summary first, each row its title,
+its kind in sentence case, the clock, and its activity only when that says
+something (`activityLine` drops the `cd <dir> &&` the agent prepends, and an
+activity that repeats the title). It replaced a stacked panel of full-width rows
+with raw activity lines and uppercase tags that took a third of a phone screen.
+A dismissed preview's "N hidden" sits in the same row as a pill rather than
+floating on a line of its own. The sidebar row says the clock and keeps the
+agents count in its tooltip, or `1 agent in the background` once the turn is
+over, and `busy` counts a session with agents so that line keeps the fast poll. Proven
 live on a real CLI: three parallel agents with one backgrounded, and one
 background agent outliving its turn at phone width.
 
@@ -2685,12 +2694,29 @@ as portable as the font behind it, and the fonts here are chosen for text.
   remembered (`kunai-sb-folds`). Home and `/tmp` sessions go under Other (last),
   a `cwd_gone` session is hidden, each folder shows its newest three (live ones
   always) and N more, and the newest 40 past sessions are held (the rest are in
-  All sessions). With one machine the machine level is skipped. Search opens a
-  field (with the machine scope) and expands everything it matches; Needs you
-  opens the one session waiting or lists them; Reviews goes to the dashboard's
-  pull requests. Pinned stays a flat list above the tree and the snoozed shelf
-  below it; every row keeps its menu; a folder offers + (new session), a
-  worktree session where it is a repository, and clearing its past sessions.
+  All sessions). Since the astra port it follows the desktop's newer rules too:
+  every machine is a level even when there is only one ("This Mac" / "This
+  machine"); a machine opens by default only when it is this one or holds live or
+  unread work, and an offline one is one muted line that cannot open; a closed
+  machine or folder shows totals (bell, ring, unread dot); folders and families
+  sort by urgency, then recency, then name; a delegated session nests one level
+  in under its parent, the family naming its accounts; a branch shared by a
+  folder's live work is named on the folder, several under each title; three
+  sessions or fewer on one machine opens everything; View all sessions under the
+  list opens every group with nothing held back (a fold ends it and keeps the
+  rest open). Colours are the desktop's `astra()` set as `--a-*` tokens and
+  glyphs its icon set (`lib/glyphs.ts`). Search (Ctrl/Cmd K) opens a field (with
+  the machine scope) and expands everything it matches; Needs you opens the one
+  session waiting or lists them; Reviews goes to the dashboard's pull requests.
+  Pins are plain rows above the tree and the snoozed shelf sits below it; every
+  row keeps its menu; a folder offers + (new session) on hover and a menu with
+  a worktree session where it is a repository, View all sessions, and clearing
+  its past sessions (armed). New session and a machine's + aim the New session
+  screen (`app.launchAt`), which is the desktop's: the question beside the
+  mountain print, the composer's sheet (attach, permission mode, model, effort
+  bars, Send) over the destination line (machine / folder / checkout, account),
+  then Recent folders and Machines; the quota, vitals, pull requests and
+  schedules follow under it. The desktop's mic has no web counterpart.
   Channels, Accounts and Providers left the foot for the Settings tree (the
   account row opens Accounts). On a phone the sidebar scrolls as one page,
   rows are 44px, and Usage, Settings and the account are one row along the

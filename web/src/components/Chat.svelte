@@ -910,11 +910,15 @@
     {/if}
 
     <LoopBar {chat} />
-    <!-- What the agent is running, if anything: a dev server it started, and a
-         way to reach it from whatever device you are holding. -->
-    <Previews base={chat.apiBase} sessionId={chat.sessionId} />
-    <!-- What is working now, then what is waiting, then the field: one surface. -->
-    <AgentStrip {chat} bind:shown={agentsShown} />
+    <!-- What is working now (the agents and commands, one pill on the field's
+         edge) and what the agent is running that you can open (a dev server,
+         and a way to reach it from whatever device you are holding), in one
+         row above the field: a dismissed preview's "N hidden" sits beside the
+         pill rather than floating on its own line. -->
+    <div class="pillrow">
+      <AgentStrip {chat} bind:shown={agentsShown} />
+      <Previews base={chat.apiBase} sessionId={chat.sessionId} />
+    </div>
     <Queued {chat} under={agentsShown} />
     <!-- A session that no longer exists says so INSIDE the composer, because the
          composer is the thing that has stopped working. It was a bordered strip
@@ -1641,6 +1645,29 @@
      beneath it; the field's own edge defines it. */
   .dock {
     padding: 6px 16px calc(var(--safe-bottom) + 12px);
+  }
+  /* The agents pill and the previews share one row on the field's width. A
+     full preview card takes the row's whole width and wraps under the pill;
+     with nothing in it the row takes no space. */
+  .pillrow {
+    max-width: 720px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+  .pillrow:has(> :global(*)) {
+    margin-bottom: 8px;
+  }
+  .pillrow:has(:global(.card:not(.bare))) {
+    flex-wrap: wrap;
+  }
+  .pillrow > :global(.card:not(.bare)) {
+    flex-basis: 100%;
+  }
+  .pillrow > :global(.card.bare) {
+    flex: none;
   }
   /* Why the last action failed, directly above the composer that asked. It is
      transient and dismissible, so unlike the ended state it stays a strip. It

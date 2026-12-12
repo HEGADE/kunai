@@ -155,7 +155,8 @@
      property of the dock rather than of any one strip in it. */
   .card {
     max-width: 720px;
-    margin: 0 auto 8px;
+    width: 100%;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
     background: var(--panel-2);
@@ -163,9 +164,19 @@
     border-radius: var(--r-lg);
     overflow: hidden;
   }
+  /* Everything dismissed: what is left is the receipt, a quiet pill beside
+     the agents' one rather than a line floating on its own. */
   .card.bare {
-    background: none;
-    border-color: transparent;
+    width: auto;
+    margin: 0;
+    background: var(--panel);
+    border-color: var(--border);
+    border-radius: 14px;
+  }
+  .card.bare .held {
+    height: 26px;
+    padding: 0 4px 0 11px;
+    gap: 2px;
   }
   .row {
     display: flex;

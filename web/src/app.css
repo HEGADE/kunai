@@ -535,10 +535,13 @@ samp,
   --pop-bg: #0e0e0e;
 }
 :root {
+  /* A running agent's circle on the composer's pill: clay on a clay tint. */
+  --run-fill: #f6e3d8;
   --spin-track: #c7d6fb;
   --row-shadow: 0 1px 2px rgba(28, 26, 23, 0.06);
 }
 :root[data-theme='dark'] {
+  --run-fill: #2e140a;
   --spin-track: #1c3a66;
   --row-shadow: none;
 }

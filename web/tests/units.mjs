@@ -42,7 +42,7 @@ import { summarize as traceSummary, programOf, latest as traceLatest } from '../
 import { isLongPaste, makePaste, pasteSize, assemblePaste, splitPastes } from '../src/lib/paste.ts'
 import { parseChoice, resolveTheme, coverRadius } from '../src/lib/themeRule.ts'
 import { themeColorFor } from '../src/lib/themeColor.ts'
-import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
+import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS, summary as agentSummary, kindWord, activityLine, longestMs } from '../src/lib/agents.ts'
 
 let pass = 0
 const fails = []
@@ -506,6 +506,20 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   eq('agents: clock past an hour', clock(3_723_000), '1:02:03')
   eq('agents: label singular', agentsLabel(1), '1 agent')
   eq('agents: label plural', agentsLabel(3), '3 agents')
+
+  // The pill's line, the desktop's words: agents and commands counted apart,
+  // what is done said after what runs, "finished" once nothing runs.
+  const ag = (running, kind = 'general-purpose') => ({ running, kind })
+  const cmd = (running) => ({ running })
+  eq('agents: agents working', agentSummary([ag(true), ag(true)]), '2 agents working')
+  eq('agents: mixed is running', agentSummary([ag(true), cmd(true), cmd(false)]), '1 agent \u00b7 1 command running \u00b7 1 done')
+  eq('agents: commands alone', agentSummary([cmd(true)]), '1 command running')
+  eq('agents: all finished', agentSummary([ag(false), cmd(false)]), '1 agent \u00b7 1 command finished')
+  eq('agents: the longest running clock', longestMs(mergeBoard([], [run('a', 5000), run('b', 9000), done('c', 99_000)], T, false), T), 9000)
+  eq('agents: a kind in sentence case', [kindWord({ kind: 'general-purpose' }), kindWord({ kind: 'Explore' }), kindWord({})], ['General purpose agent', 'Explore agent', 'Command'])
+  eq('agents: the cd boilerplate goes', activityLine({ activity: 'Running cd /home/me/kunai && go test ./...' }), 'Running go test ./...')
+  eq('agents: an activity that is the title says nothing', activityLine({ activity: 'make', title: 'make' }), '')
+  eq('agents: only the first line', activityLine({ activity: 'a\nb' }), 'a')
 }
 
 // --- long user messages fold ----------------------------------------------

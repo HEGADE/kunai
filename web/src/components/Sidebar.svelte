@@ -692,7 +692,7 @@
     class:twoline={!!node?.branch}
     class:marked={!!kind}
   >
-    <button class="hit" onclick={() => app.open(m.machineId, m.id)} title={shortName(m)}>
+    <button class="hit" onclick={() => app.open(m.machineId, m.id)} title="{shortName(m)}{agents > 0 ? ` · ${agentsLabel(agents)}` : ''}">
       {@render mark(kind)}
       <span class="tcol">
         <span class="tline">
@@ -709,7 +709,6 @@
           {#if awaiting}
             <span class="needs">Needs you</span>
           {:else if working}
-            {#if agents > 0}<span class="note">{agentsLabel(agents)}</span>{/if}
             {#if app.liveTurnStart(m)}<span class="mono time" class:wide={node?.handoff}>{clock(now - app.liveTurnStart(m))}</span>{/if}
           {:else if agents > 0}
             <!-- The turn is over and agents are still at it: they were sent to
