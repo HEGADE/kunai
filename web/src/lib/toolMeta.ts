@@ -121,6 +121,14 @@ export function describe(name: string, input: unknown, result?: { content: strin
   const i = obj(input)
   const base: ToolLabel = { action: name, mono: false, added: 0, removed: 0 }
   switch (name) {
+    // kunai's own delegation tools (internal/delegate), named for what they do
+    // rather than by their MCP plumbing.
+    case 'mcp__kunai__delegate':
+      return { ...base, action: 'Delegate', agent: str(i.account) || undefined, text: str(i.model) || undefined, mono: true }
+    case 'mcp__kunai__list_delegates':
+      return { ...base, action: 'List delegates' }
+    case 'mcp__kunai__delegate_status':
+      return { ...base, action: 'Check delegate', text: str(i.id).slice(0, 8) || undefined, mono: true }
     case 'Edit': {
       const d = diffLines(str(i.old_string), str(i.new_string))
       return { ...base, action: 'Edit', file: baseName(str(i.file_path)), path: str(i.file_path), added: d.added, removed: d.removed }

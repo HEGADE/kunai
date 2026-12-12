@@ -10,6 +10,7 @@
   import { visited } from '../lib/visited.svelte'
   import { markFor } from '../lib/providerMarks'
   import { isGitRepo } from '../lib/worktrees'
+  import { nestDelegates } from '../lib/delegate'
   import { updateAvailable } from '../lib/update'
   import { fetchQuery, keys, peek, SLOW_TTL } from '../lib/query.svelte'
   import Wordmark from './Wordmark.svelte'
@@ -296,6 +297,11 @@
     project?: string
   }
   const rowId = (r: Row) => (r.kind === 'live' ? r.m.id : r.h.id)
+  const rowKey = (r: Row & { machineId: string }) => ({
+    machineId: r.machineId,
+    id: rowId(r),
+    parent: r.kind === 'live' ? r.m.parent : r.h.parent,
+  })
   // How many folders that hold nothing but PAST work the sidebar will show.
   //
   // A folder with a live session is never counted against it and never dropped:
@@ -827,12 +833,16 @@
              branch line, with each session a node on it. That is where this list's
              structure lives now, and it is the one place any line is spent. -->
         <div class="kids" class:stemmed={sessionGroups.length > 1}>
-          {#each g.items as it (it.kind + ':' + it.machineId + ':' + rowId(it))}
-            {#if it.kind === 'live'}
-              {@render activeRow(it.m, g.label)}
-            {:else}
-              {@render recentRow(it.h)}
-            {/if}
+          <!-- A delegated session sits right under the session that asked for
+               it, indented, so the two read as one piece of work. -->
+          {#each nestDelegates(g.items, rowKey) as it (it.kind + ':' + it.machineId + ':' + rowId(it))}
+            <div class="nestwrap" class:delegated={!!rowKey(it).parent}>
+              {#if it.kind === 'live'}
+                {@render activeRow(it.m, g.label)}
+              {:else}
+                {@render recentRow(it.h)}
+              {/if}
+            </div>
           {/each}
         </div>
       {/if}
@@ -1481,6 +1491,10 @@
   .row {
     position: relative;
     border-radius: var(--r);
+  }
+  /* A delegated session, under the one that delegated it. */
+  .nestwrap.delegated {
+    margin-left: 14px;
   }
   .row:hover {
     background: var(--panel);

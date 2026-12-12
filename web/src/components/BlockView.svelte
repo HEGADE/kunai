@@ -3,7 +3,8 @@
   import Markdown from './Markdown.svelte'
   import ToolCard from './ToolCard.svelte'
   import ChartBlock from './chart/ChartBlock.svelte'
-  import { chartState } from '../lib/turns'
+  import DelegateCard from './DelegateCard.svelte'
+  import { chartState, DELEGATE_TOOL } from '../lib/turns'
 
   // Everything this needs from a connection, and nothing else. Taking the whole
   // ChatConnection meant the guest page could not render a turn without one, and
@@ -29,6 +30,10 @@
 {:else if block.type === 'tool_use' && chartState(block, chat.toolResults) === 'pending'}
   <!-- The answer has not come back yet; it does within milliseconds, and
        drawing first would flash a spec the server is about to refuse. -->
+{:else if block.type === 'tool_use' && block.name === DELEGATE_TOOL}
+  <!-- Another account or provider doing a task for this one: a card that
+       says how it is going and opens the session doing it. -->
+  <DelegateCard id={block.id ?? ''} input={block.input} result={block.id ? chat.toolResults[block.id] : undefined} />
 {:else if block.type === 'tool_use'}
   <!-- An Agent call also carries what its subagent did (keyed by this call's id),
        so that work threads under the card that spawned it. -->

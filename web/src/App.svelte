@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, setContext } from 'svelte'
   import { app } from './lib/app.svelte'
+  import { DELEGATES, type DelegateResolver } from './lib/delegate'
   import { reviewDraft } from './lib/api'
   import Sidebar from './components/Sidebar.svelte'
   import Chat from './components/Chat.svelte'
@@ -24,6 +25,36 @@
     applyThemeColor(
       themeColorFor({ nightly: app.isNightly, fullView: !!app.chat || !!app.view }),
     )
+  })
+
+  // A delegate call's card finds the session it started among the sessions
+  // the app already lists (live first, then Recent), matched on the tool_use
+  // id the server tagged it with. See lib/delegate.ts.
+  setContext<DelegateResolver>(DELEGATES, {
+    find(toolUseId) {
+      const live = app.sessions.find((m) => m.delegate?.tool_use_id === toolUseId)
+      if (live?.delegate) {
+        const start = app.liveTurnStart(live)
+        const since = start || (live.state === 'starting' ? Date.parse(live.created_at) : 0)
+        return { machineId: live.machineId, id: live.id, tag: live.delegate, live: true, since }
+      }
+      const past = app.history.find((h) => h.delegate?.tool_use_id === toolUseId)
+      if (past?.delegate) return { machineId: past.machineId, id: past.id, tag: past.delegate, live: false, since: 0 }
+      return undefined
+    },
+    open(c) {
+      if (c.live) return app.open(c.machineId, c.id)
+      // A finished child that has closed reopens from its transcript, on the
+      // account it ran on, like any Recent row.
+      const h = app.history.find((x) => x.machineId === c.machineId && x.id === c.id)
+      if (!h) return
+      void app
+        .resumeChecked(c.machineId, { cwd: h.cwd, resume: h.id, title: h.title, cli: h.cli }, (meta) => {
+          app.open(c.machineId, meta.id)
+          app.refresh()
+        })
+        .catch((e) => (app.actionError = (e as Error).message))
+    },
   })
 
   onMount(() => {

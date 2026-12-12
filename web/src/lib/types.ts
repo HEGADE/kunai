@@ -149,6 +149,10 @@ export interface Meta {
   // first paint instead of asking the server and showing the transcript in the
   // meantime. See internal/session Meta.Review.
   review?: boolean
+  // parent is the session that delegated this one, and delegate the delegation
+  // it is answering. See internal/session Meta.Parent and internal/delegate.
+  parent?: string
+  delegate?: DelegateTag
   id: string
   cwd: string
   model: string
@@ -455,6 +459,29 @@ export interface HistoryEntry {
   snoozed_until?: number // parked on the snoozed shelf until this time (unix ms)
   snoozed_at?: number // when the snooze was set
   cwd_gone?: boolean // the folder it ran in no longer exists (a probe's temp dir, usually)
+  parent?: string // the session that delegated this one
+  delegate?: DelegateTag
+}
+
+// DelegateTag mirrors internal/session DelegateTag: which tool call started a
+// delegated session, on what, and how it is going.
+export interface DelegateTag {
+  tool_use_id?: string
+  account: string
+  kind?: string // claude | codex | grok | glm | kimi
+  model?: string
+  mode: 'read' | 'edit'
+  branch?: string
+  state: 'running' | 'done' | 'failed' | 'stopped'
+}
+
+// Delegation is one row of GET /api/delegations.
+export interface Delegation extends DelegateTag {
+  id: string
+  parent: string
+  started_at: number
+  ended_at?: number
+  cost_usd?: number
 }
 
 // --- multi-machine ---

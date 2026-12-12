@@ -6,7 +6,7 @@
   import { uploadFile, getProviderModels, getShare } from '../lib/api'
   import type { ChatConnection } from '../lib/chat.svelte'
   import type { Attachment, Share } from '../lib/types'
-  import { groupTurns, chartState } from '../lib/turns'
+  import { groupTurns, liveInReply } from '../lib/turns'
   import { MODELS, EFFORTS, modelLabel, modelOptionLabel, modelFamily, effortLabel } from '../lib/models'
   import { BYPASS, PERMISSION_MODES, permissionLabel } from '../lib/permissions'
   import type { PermissionMode } from '../lib/types'
@@ -700,7 +700,7 @@
                        paragraph and a command took turns shoving the page down.
                        It collapses up into the ToolGroup summary when the turn
                        ends; see liveOpen. -->
-                  {#each turn.blocks.filter((b) => b.type !== 'tool_use' || chartState(b, chat.toolResults) === 'drawn') as b, j (j)}
+                  {#each turn.blocks.filter((b) => liveInReply(b, chat.toolResults)) as b, j (j)}
                     <BlockView block={b} {chat} />
                   {/each}
                   <LiveActivity blocks={turn.blocks} {chat} bind:open={liveOpen} />

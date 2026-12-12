@@ -81,6 +81,10 @@ func (s *Server) registerDelegateTools() {
 		MCPTool: claude.MCPTool{
 			Name: delegate.ToolDelegate, Description: delegate.DelegateDescription,
 			InputSchema: delegate.DelegateSchema(),
+			// Loaded from the first turn, or the prompt line names a tool the
+			// model has to search for before it can use it; the other two are
+			// found by name from this one's description.
+			AlwaysLoad: true,
 			Call: func(c claude.ToolCall, args json.RawMessage) (string, bool) {
 				return reg.Delegate(s.lifetime(), c.SessionID, c.ToolUseID, args)
 			},
