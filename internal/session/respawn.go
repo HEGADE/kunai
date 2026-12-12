@@ -51,6 +51,10 @@ type spawnSpec struct {
 	// restart may fork, since a copy with turns of its own resumes as itself.
 	forkFrom string
 	forkAt   string
+
+	// parent: a delegated child stays a child across a respawn, or an effort
+	// change would hand it the delegate tools and lift the depth limit.
+	parent string
 }
 
 // specOf reads the spawn-time state off a live session. The account fields are
@@ -75,6 +79,7 @@ func specOf(s *Session) spawnSpec {
 		overhead:        s.overhead,
 		forkFrom:        s.forkFrom,
 		forkAt:          s.forkAt,
+		parent:          s.parent,
 	}
 }
 
@@ -136,4 +141,5 @@ func (sp spawnSpec) apply(opts *CreateOptions) {
 	opts.Unattended = sp.unattended
 	opts.ContextTokens = sp.contextTokens
 	opts.Overhead = sp.overhead
+	opts.Parent = sp.parent
 }

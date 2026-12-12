@@ -16,7 +16,7 @@ import (
 func TestChartToolIsAllowedThroughTheShareGuard(t *testing.T) {
 	drv := newFakeDriver()
 	s := newSession("s", t.TempDir(), "", drv)
-	s.autoAllow = NewManager().toolsFor("s", "").autoAllow
+	s.autoAllow = NewManager().toolsFor("s", "", false).autoAllow
 	s.SetToolGuard(fakeGuard{deny: chart.FullToolName})
 	s.mu.Lock()
 	s.turnFrom = FromGuest
@@ -47,7 +47,7 @@ func TestOnlyKunaiAutoAllowToolsAreOwn(t *testing.T) {
 	s := newSession("s", t.TempDir(), "", newFakeDriver())
 	m := NewManager()
 	m.RegisterTool(KunaiTool{MCPTool: claude.MCPTool{Name: "asks"}})
-	s.autoAllow = m.toolsFor("s", "").autoAllow
+	s.autoAllow = m.toolsFor("s", "", false).autoAllow
 	if !s.ownTool(chart.FullToolName) {
 		t.Error("render_chart is not auto-allowed")
 	}
@@ -69,7 +69,7 @@ func TestRegisteredToolsShareOneServerAndComposePrompts(t *testing.T) {
 			Call: func(c claude.ToolCall, _ json.RawMessage) (string, bool) { caller = c; return "ok", false }},
 		Prompt: "Delegate with delegate.",
 	})
-	ts := m.toolsFor("sess-7", "You are in a worktree.")
+	ts := m.toolsFor("sess-7", "You are in a worktree.", false)
 	if ts.server.Name() != "kunai" {
 		t.Fatalf("server %q", ts.server.Name())
 	}
@@ -85,7 +85,7 @@ func TestRegisteredToolsShareOneServerAndComposePrompts(t *testing.T) {
 	if caller.SessionID != "sess-7" || caller.ToolUseID != "toolu_3" {
 		t.Errorf("caller %+v", caller)
 	}
-	if NewManager().toolsFor("x", "").prompt != chart.PromptLine {
+	if NewManager().toolsFor("x", "", false).prompt != chart.PromptLine {
 		t.Error("with nothing else, the prompt is the chart line alone")
 	}
 }

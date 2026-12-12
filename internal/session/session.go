@@ -170,6 +170,18 @@ type Session struct {
 	// autoAllow names kunai's own tools this session answers yes to without
 	// asking (KunaiTool.AutoAllow), fixed at spawn like the toolset itself.
 	autoAllow map[string]bool
+
+	// parent is the session that delegated this one ("" for an ordinary
+	// session); see delegate.go. Spawn-time and carried across a respawn.
+	parent string
+	// delegatedUSD is what this session's delegates have cost in total, and
+	// delegatedPending the part not yet folded into a turn result.
+	delegatedUSD     float64
+	delegatedPending float64
+	// onResult and onStop are the manager's delegation hooks, copied in at
+	// create so a respawned session keeps them. See delegate.go.
+	onResult func(id string, out TurnOutcome)
+	onStop   func(id string)
 }
 
 // SetCheckpointHook registers the pre-turn working-tree snapshot callback. The hook
@@ -535,6 +547,7 @@ func (s *Session) pump() {
 				}
 				s.notifyAttention(kind, turnSummary(res))
 			}
+			s.fireResultHook(res)
 			s.drainQueue()
 			s.afterTurn(res.IsError)
 
@@ -1032,6 +1045,10 @@ func (s *Session) interrupt(reason string) error {
 	s.mu.Unlock()
 	err := s.drv.Interrupt()
 	s.setState(StateIdle)
+	// Stopping a session stops the work it handed out: a parent stopped while a
+	// delegate it started is still reading must not leave that delegate running
+	// on, spending, with nobody left to give the answer to.
+	s.fireStopHook()
 	return err
 }
 
@@ -1335,6 +1352,26 @@ type Meta struct {
 	// and a question the client had to ask over the network is a question it
 	// cannot answer at first paint. See tagReviewRepos.
 	Review bool `json:"review,omitempty"`
+	// Parent is the session that delegated this one, so the sidebar can show it
+	// under the session that asked for it. Set by the session itself (it is
+	// spawn-time, see delegate.go); empty for an ordinary session.
+	Parent string `json:"parent,omitempty"`
+	// Delegate describes the delegation this session is answering, merged in by
+	// the server from its delegation registry: which tool call asked for it, so
+	// the parent's tool card can find its child while it works.
+	Delegate *DelegateTag `json:"delegate,omitempty"`
+}
+
+// DelegateTag is what a client needs to draw a delegated session's tool card
+// and its row: which call made it, on what, and in which mode.
+type DelegateTag struct {
+	ToolUseID string `json:"tool_use_id,omitempty"`
+	Account   string `json:"account"`
+	Kind      string `json:"kind,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Mode      string `json:"mode"`
+	Branch    string `json:"branch,omitempty"`
+	State     string `json:"state"`
 }
 
 func (s *Session) Meta() Meta {
@@ -1345,6 +1382,7 @@ func (s *Session) Meta() Meta {
 		Title: s.title, State: s.state, CreatedAt: s.CreatedAt,
 		Projects: len(s.projects), TurnStartedAt: s.turnStartedAt, TurnEndedAt: s.turnEndedAt,
 		RunningAgents: s.agents.running(), PendingCLI: s.pendingCLI,
+		Parent: s.parent,
 	}
 }
 
@@ -1391,18 +1429,23 @@ func toAppBlocks(msg *claude.AssistantMessage) []AppBlock {
 // from whatever it inherited, so its first turn can only be the total so far.)
 func (s *Session) turnResult(raw json.RawMessage) AppEvent {
 	ev := parseResult(raw)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// What this turn's delegates spent is part of what this turn cost, though
+	// this session's own CLI never saw it. See delegate.go.
+	extra := s.delegatedPending
+	s.delegatedPending = 0
 	if ev.CostUSD <= 0 {
+		ev.CostUSD = extra
 		return ev
 	}
-	s.mu.Lock()
 	total := ev.CostUSD
 	turn := total - s.lastCostUSD
 	if turn < 0 {
 		turn = total // the total went backwards; trust the frame
 	}
 	s.lastCostUSD = total
-	s.mu.Unlock()
-	ev.CostUSD = turn
+	ev.CostUSD = turn + extra
 	return ev
 }
 
@@ -1488,5 +1531,5 @@ func (s *Session) PID() int { return s.drv.PID() }
 func (s *Session) SpentUSD() float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastCostUSD
+	return s.spentLocked()
 }

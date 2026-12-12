@@ -43,6 +43,11 @@ type KunaiTool struct {
 	// that might touch a file. Leave it false and the tool is asked about
 	// like any other.
 	AutoAllow bool
+	// TopLevelOnly withholds the tool from a delegated session (one with a
+	// Parent). The delegate tools are registered this way, which is what holds
+	// delegation to a depth of one: a child is never offered the tool, and the
+	// tool itself refuses a child too, in case anything ever slips through.
+	TopLevelOnly bool
 }
 
 // RegisterTool adds a tool to kunai's in-process MCP server. Call it at
@@ -88,7 +93,7 @@ type toolSet struct {
 	autoAllow map[string]bool
 }
 
-func (m *Manager) toolsFor(sessionID, ownPrompt string) toolSet {
+func (m *Manager) toolsFor(sessionID, ownPrompt string, child bool) toolSet {
 	m.mu.Lock()
 	tools := append([]KunaiTool(nil), m.tools...)
 	m.mu.Unlock()
@@ -96,6 +101,9 @@ func (m *Manager) toolsFor(sessionID, ownPrompt string) toolSet {
 	var mcp []claude.MCPTool
 	var lines []string
 	for _, t := range tools {
+		if child && t.TopLevelOnly {
+			continue
+		}
 		mcp = append(mcp, t.MCPTool)
 		if t.Prompt != "" {
 			lines = append(lines, t.Prompt)

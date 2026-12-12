@@ -159,7 +159,7 @@ func (s *Session) StartLoop(cfg LoopConfig) error {
 	// Spend is measured against the session total as it stands now, so a loop
 	// started in a long conversation is billed for its own turns and not the ones
 	// that came before it.
-	s.loop = &loopRun{cfg: cfg, startCost: s.lastCostUSD, state: LoopRunning, prevMode: s.mode}
+	s.loop = &loopRun{cfg: cfg, startCost: s.spentLocked(), state: LoopRunning, prevMode: s.mode}
 	s.emitLocked(s.sequenceLocked(s.loopEventLocked()))
 	s.persistLoopLocked()
 	s.mu.Unlock()
@@ -263,7 +263,7 @@ func (s *Session) loopStatusLocked() *LoopStatus {
 		Promise:   l.cfg.Promise,
 		Iteration: l.iteration,
 		MaxIters:  l.cfg.MaxIters,
-		SpentUSD:  s.lastCostUSD - l.startCost,
+		SpentUSD:  s.spentLocked() - l.startCost,
 		MaxUSD:    l.cfg.MaxUSD,
 		Reason:    l.reason,
 	}
@@ -292,7 +292,7 @@ func (s *Session) persistLoopLocked() {
 		Env:       s.cliEnv,
 		Config:    l.cfg,
 		Iteration: l.iteration,
-		SpentUSD:  s.lastCostUSD - l.startCost,
+		SpentUSD:  s.spentLocked() - l.startCost,
 		Resumes:   l.resumes,
 		State:     l.state,
 	})
@@ -331,7 +331,7 @@ func (s *Session) LoopHandoff() (rec LoopPersist, prevMode string, ok bool) {
 		Env:       s.cliEnv,
 		Config:    l.cfg,
 		Iteration: l.iteration,
-		SpentUSD:  s.lastCostUSD - l.startCost,
+		SpentUSD:  s.spentLocked() - l.startCost,
 		Resumes:   l.resumes,
 		State:     l.state,
 	}, l.prevMode, true
@@ -424,7 +424,7 @@ func (s *Session) afterTurn(turnFailed bool) {
 		}
 		return
 	}
-	spent := s.lastCostUSD - l.startCost
+	spent := s.spentLocked() - l.startCost
 
 	// Order matters. The model reporting completion is a success even if this
 	// turn also happened to exhaust something, so it is asked first.

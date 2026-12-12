@@ -35,6 +35,10 @@ type Manager struct {
 	respawning IDLocks
 	// tools is kunai's own in-process MCP server's registry (kunaitools.go).
 	tools []KunaiTool
+	// Delegation hooks, copied into every session at create (delegate.go).
+	onResult func(id string, out TurnOutcome)
+	onStop   func(id string)
+	onClose  func(id string)
 }
 
 func NewManager() *Manager {
@@ -147,6 +151,10 @@ type CreateOptions struct {
 	//
 	// Spawn-time and carried by spawnSpec, for the same reason DisallowedTools is.
 	Unattended []string
+	// Parent names the session that delegated this one. A session with a parent
+	// is never offered the delegate tools, which is what holds delegation to a
+	// depth of one. Spawn-time and carried by spawnSpec.
+	Parent string
 }
 
 // Create registers a new claude session and returns immediately; the CLI boots
@@ -180,7 +188,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 
 	// kunai's own tools and their prompt lines, composed with whatever else was
 	// asked for (a worktree's brief). See kunaitools.go.
-	tools := m.toolsFor(id, opts.AppendSystemPrompt)
+	tools := m.toolsFor(id, opts.AppendSystemPrompt, opts.Parent != "")
 	drvOpts := claude.Options{
 		Cwd: opts.Cwd, Model: opts.Model, Effort: opts.Effort, PermissionMode: CLIModeFor(mode),
 		Bin: opts.Bin, Env: envKV(opts.Env), AppendSystemPrompt: tools.prompt,
@@ -216,6 +224,8 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 	s.overhead = opts.Overhead
 	s.histBefore = opts.HistBefore
 	s.forkFrom, s.forkAt = opts.ForkFrom, opts.ForkAt
+	s.parent = opts.Parent
+	s.onResult, s.onStop = m.hooks()
 	if len(opts.Seed) > 0 {
 		s.Seed(opts.Seed)
 	}
@@ -292,9 +302,13 @@ func (m *Manager) List() []Meta {
 func (m *Manager) Close(id string) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
+	fn := m.onClose
 	m.mu.Unlock()
 	if ok {
 		s.Close()
+		if fn != nil {
+			go fn(id) // its delegates end with it (delegate.go)
+		}
 	}
 }
 
