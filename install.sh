@@ -509,6 +509,10 @@ Environment=PATH=$CLAUDE_DIR:/usr/local/bin:/usr/bin:/bin
 ExecStart=$BIN_DIR/$NAME -addr $BIND $TLS_ARGS -data $DATA_DIR $IDENT_ARGS $PUSH_ARG
 Restart=always
 RestartSec=2
+# Every session's CLI, and every build or test it runs, lives in this unit.
+# The default (stop) answers one of them being OOM-killed by stopping kunai
+# and every other session with it.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
