@@ -214,9 +214,9 @@ impl Shell {
 
     /// The sessions part of the open sidebar, appended to `list`.
     pub(super) fn render_sessions(&mut self, mut list: Stateful<Div>, sb: &Sidebar, cx: &mut Context<Self>) -> Stateful<Div> {
-        let a = theme::astra();
-        // Pinned is a priority list across everything, under the nav's rule.
-        let mut pins = div().flex().flex_col().flex_none().mt(px(9.)).border_t_1().border_color(a.rule);
+        // Pinned is a priority list across everything, under the nav's rule
+        // (drawn full width by the sidebar, the same device as the foot's).
+        let mut pins = div().flex().flex_col().flex_none();
         if sb.pinned.is_empty() {
             pins = pins.pb(px(9.));
         } else {
@@ -578,25 +578,32 @@ impl Shell {
             this.open_menu(&menu_id, at, window, cx);
         }));
         let rid_menu = rid.clone();
+        // A plain row in the nav's shape (sidebar.rs `bar`): 35 high, the
+        // glyph centred in the nav tiles' 24 column at their 16.5, the label
+        // at the nav's 14 medium, the note where the nav's shortcuts sit. No
+        // card and no edge: it used to carry the selected look's border, so
+        // it read as a text field sitting in the list. Selected, it fills
+        // white like any other row; otherwise only hover grounds it.
         div()
             .id(gid.clone())
             .group(gid.clone())
             .relative()
             .flex_none()
-            .h(px(32.))
-            .pl(px(10.))
+            .h(px(35.))
+            .pl(px(7.))
             .pr(px(10.))
             .rounded(px(7.))
             .flex()
             .items_center()
-            .gap(px(14.))
-            .text_size(px(13.5))
+            .gap(px(11.))
+            .text_size(px(14.))
+            .line_height(px(18.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(a.ink)
             .cursor_pointer()
-            .when(on, move |d| d.bg(a.sel).border_1().border_color(a.sel_edge))
+            .when(on, move |d| d.bg(a.sel))
             .when(!on, move |d| d.hover(move |s| s.bg(a.hover)))
-            .child(glyph("a-pin", 17., a.muted))
+            .child(div().flex_none().w(px(24.)).flex().justify_center().child(glyph("a-pin", 16.5, a.muted)))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(workspace.unwrap_or_else(|| row.title.clone())))
             .child(
                 div()
@@ -605,10 +612,10 @@ impl Shell {
                     .items_center()
                     .gap(px(8.))
                     .children(state_tile)
-                    .children(note.map(|n| div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(n)))
+                    .children(note.map(|n| div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(a.muted).child(n)))
                     .group_hover(gid.clone(), |s| s.invisible()),
             )
-            .child(div().absolute().right(px(4.)).top(px(4.)).invisible().group_hover(gid.clone(), |s| s.visible()).child(more))
+            .child(div().absolute().right(px(4.)).top(px(5.5)).invisible().group_hover(gid.clone(), |s| s.visible()).child(more))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {

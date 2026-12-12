@@ -53,6 +53,28 @@ fn path() -> Option<PathBuf> {
     Some(crate::userdirs::config_dir()?.join("fleet.json"))
 }
 
+/// The server Settings reads the fleet from: always the one the app runs
+/// beside, never the machine the window happens to be pointed at. A peer's
+/// registry calls that peer `is_self`, and it was drawn as "This Mac" with
+/// the real Mac missing. `view` stands in only where no app server is set
+/// (the examples).
+pub fn hub(app_server: Option<&str>, view: &str) -> String {
+    app_server.unwrap_or(view).trim().trim_end_matches('/').to_string()
+}
+
+/// The machine Settings opens on: the peer the window is pointed at, found
+/// by its address in the registry. None means this machine, which is also
+/// the answer for a window on the app's own server and for an address the
+/// registry does not name.
+pub fn opened_on(machines: &[Machine], view: &str, hub: &str) -> Option<String> {
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_string();
+    let view = norm(view);
+    if view.is_empty() || view == norm(hub) {
+        return None;
+    }
+    machines.iter().find(|m| !m.info.is_self && !m.info.url.is_empty() && norm(&m.info.url) == view).map(|m| m.info.id.clone())
+}
+
 /// The address a machine is reached at: this one at the address the app
 /// talks to (the one proven reachable; the registry's URL for it is its
 /// tailnet name), a peer at its own.
@@ -306,6 +328,28 @@ mod tests {
         let list = with_registry(&seed, vec![info("mac", "mac", true), info("ubuntu", "ubuntu", false)], BASE);
         assert_eq!(list[1].reach, Reach::Unknown);
         assert_eq!(list[1].last, Reach::Online, "kept for ordering");
+    }
+
+    #[test]
+    fn the_hub_is_the_apps_own_server_whichever_machine_the_window_is_on() {
+        let peer = "https://linux.example.ts.net:8443";
+        assert_eq!(hub(Some(BASE), peer), BASE);
+        assert_eq!(hub(Some("http://127.0.0.1:8443/"), BASE), BASE);
+        // Only with no app server at all (the examples) does the window's stand in.
+        assert_eq!(hub(None, peer), peer);
+    }
+
+    #[test]
+    fn settings_opens_on_the_machine_the_window_is_pointed_at() {
+        let list = with_registry(&[], vec![info("mac", "mac", true), info("linux", "linux", false), info("ubuntu", "ubuntu", false)], BASE);
+        // A peer, matched by its address, a trailing slash either side.
+        assert_eq!(opened_on(&list, "https://linux.example.ts.net:8443", BASE).as_deref(), Some("linux"));
+        assert_eq!(opened_on(&list, "https://ubuntu.example.ts.net:8443/", BASE).as_deref(), Some("ubuntu"));
+        // The app's own server is this machine.
+        assert_eq!(opened_on(&list, BASE, BASE), None);
+        assert_eq!(opened_on(&list, "http://127.0.0.1:8443/", BASE), None);
+        // An address the registry does not name falls back to this machine.
+        assert_eq!(opened_on(&list, "https://elsewhere.example.ts.net:8443", BASE), None);
     }
 
     #[test]

@@ -145,6 +145,10 @@ impl UsageView {
         let xray = cx.new(XrayView::new);
         // The header shows the X-ray's own loading state and reading time.
         cx.observe(&xray, |_, _, cx| cx.notify()).detach();
+        // The fleet is read from the server the app runs beside, whichever
+        // machine the window is pointed at: a peer's registry calls that peer
+        // "this machine" and leaves this computer out of the total.
+        let client = Client::new(crate::app::server().unwrap_or(client.base()));
         Self {
             tab: Tab::Report,
             xray,
@@ -205,7 +209,7 @@ impl UsageView {
     }
 
     /// (id, label, base URL) for every machine in scope. With no registry the
-    /// server this window talks to is the one machine.
+    /// app's own server is the one machine.
     fn targets(&self) -> Vec<(String, String, Client)> {
         if self.machines.is_empty() {
             return vec![(String::new(), "this machine".into(), self.client.clone())];

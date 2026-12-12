@@ -2996,7 +2996,8 @@ workspace and is not part of the Go build or the release workflow yet.
   themselves in their own header; the top bar does not repeat it.
 - **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`,
   `api/sidebartree.rs`), as the approved "astra" design
-  (`kunai-notes/designs/sidebar-astra`) draws it: 328 wide, nav rows of 35,
+  (`kunai-notes/designs/sidebar-astra`) draws it: 288 wide (the design's 328
+  read a little big), nav rows of 35,
   pins under a rule, then every machine as a level of its own (even one, called
   "This Mac"), its folders, and their sessions, joined by 1px guides with
   rounded elbows. A row is marked by what it needs: a peach bell (Needs you),
@@ -3102,6 +3103,12 @@ workspace and is not part of the Go build or the release workflow yet.
   240px column every value, drop-down, switch and link sits in (`look.rs`
   holds the numbers). Flows stay inline in their group, never in a dialog.
   `--fixture` seeds a three-machine fleet so it can be shot without a server.
+- **Settings reads the fleet from the app's own server**, the one the app
+  runs beside, whichever machine the window is pointed at; Usage does the
+  same. A peer's registry calls that peer `is_self`, so reading it from the
+  window's machine drew Linux as "This Mac" and left the Mac out. The
+  window's machine only chooses which machine Settings opens on, matched by
+  its address in the registry, else this computer.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

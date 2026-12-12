@@ -1,4 +1,4 @@
-// The Calm sidebar, open: 268px, wordmark, nav, the session list, and the
+// The Calm sidebar, open: 288px, wordmark, nav, the session list, and the
 // foot (sidebarfoot.rs) pinned under a hairline.
 // Closed it folds into the rail (rail.rs). Sizes are the mockup's CSS
 // (calm-base.html) in pixels. What goes in which section is api::sidebar's to
@@ -27,8 +27,10 @@ pub(super) fn hover() -> Rgba {
 pub(super) fn selected() -> Rgba {
     theme::calm().sel
 }
-/// The open sidebar's width, its 1px rule included (the design's 328).
-pub(super) const SIDEBAR_W: f32 = 328.;
+/// The open sidebar's width, its 1px rule included: the design's 328 read a
+/// little big, so 288. Every row inside gives way at its title or machine
+/// name, so nothing else is keyed on the number.
+pub(super) const SIDEBAR_W: f32 = 288.;
 
 /// A tile of the nav and the foot: 24 square, radius 7, its glyph at 16.5
 /// (the plus and the brand mark at 18).
@@ -221,6 +223,10 @@ impl Shell {
             .font_family(theme::SANS)
             .child(header)
             .child(nav)
+            // The rule over the pins runs the sidebar's full width, as the
+            // foot's does, so the two separators read as the same device. It
+            // used to be the pins' own border inside the list's 10 of inset.
+            .child(div().flex_none().mt(px(9.)).border_t_1().border_color(a.rule))
             .child(list)
             .child(view_all)
             .children(self.update_pill(cx))

@@ -93,6 +93,10 @@ impl Shell {
             .cursor_pointer()
             .hover(move |s| s.bg(a.hover))
             .child(div().flex_none().size(px(24.)).rounded(px(7.)).bg(rose.0).flex().items_center().justify_center().child(mark))
+            // The account, the machine and the quota share one text baseline.
+            // The quota used to sit in the row's centred flex on its own, and
+            // at 11px mono beside 13.5px names it floated about a point high.
+            // The machine is the part that gives way when the row is short.
             .child(
                 div()
                     .flex_1()
@@ -102,21 +106,45 @@ impl Shell {
                     .gap(px(8.))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(div().flex_none().child(account))
+                    .child(div().flex_none().line_height(on_baseline(13.5)).child(account))
                     .children(place.map(|(p, c)| {
-                        div().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.5)).font_weight(FontWeight::NORMAL).text_color(c).child(p)
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(px(12.5))
+                            .line_height(on_baseline(12.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(c)
+                            .child(p)
+                    }))
+                    .children(session.map(|p| {
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .line_height(on_baseline(11.))
+                            .text_color(a.muted)
+                            .child(format!("{}% of 5h", p.round() as i64))
                     })),
             )
-            .children(session.map(|p| {
-                div()
-                    .flex_none()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(a.muted)
-                    .child(format!("{}% of 5h", p.round() as i64))
-            }))
             .child(ico("a-switch", 15., a.muted))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx)))
             .into_any_element()
     }
+}
+
+/// How far the account row's baseline sits above the bottom of each text's
+/// box.
+const ROW_BASELINE: f32 = 6.;
+
+/// A line height that puts text of `size` on the account row's baseline.
+/// A flex row's baseline alignment lines GPUI's text boxes up by their
+/// bottoms, and a line centres the font's ascent plus descent, so the
+/// baseline sits at half the line height less 0.36 of the size above the
+/// bottom (Inter and JetBrains Mono alike). Text of three sizes on their
+/// default line heights therefore sat on three baselines, a point apart.
+fn on_baseline(size: f32) -> gpui::Pixels {
+    px(2. * (ROW_BASELINE + 0.36 * size))
 }
