@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { app } from '../lib/app.svelte'
+  import ThemeToggle from './ThemeToggle.svelte'
 
   // The chrome every place shares.
   //
@@ -18,17 +19,21 @@
     sub = '',
     actions,
     children,
+    onBack = () => app.closeView(),
   }: {
     title: string
     sub?: string
     actions?: Snippet
     children: Snippet
+    // Where the back button goes: out of the place, unless the place has a
+    // step of its own to go back to (a Settings page on a phone, to its tree).
+    onBack?: () => void
   } = $props()
 </script>
 
 <section class="page" aria-label={title}>
   <header class="top">
-    <button class="back" onclick={() => app.closeView()} aria-label="Back" title="Back">
+    <button class="back" onclick={onBack} aria-label="Back" title="Back">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
     </button>
     <div class="ttl">
@@ -38,6 +43,7 @@
     {#if actions}
       <div class="acts">{@render actions()}</div>
     {/if}
+    <ThemeToggle size={32} />
   </header>
   <div class="body">{@render children()}</div>
 </section>

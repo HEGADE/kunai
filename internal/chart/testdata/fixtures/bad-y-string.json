@@ -1,0 +1,1 @@
+{"name": "y is a string", "spec": {"type": "bar", "title": "T", "x": {"field": "a"}, "y": {"field": "b"}, "rows": [{"a": "Mon", "b": "12"}]}, "valid": false, "errors": ["rows[0].b must be a number, not a string"]}

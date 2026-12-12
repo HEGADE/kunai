@@ -280,19 +280,34 @@ impl Composer {
     pub(super) fn render_mic(&self, cx: &mut Context<Self>) -> AnyElement {
         let listening = self.voice.held;
         let has_key = voice::has_key();
+        // The New session sheet's mic is the design's: 36 round on the
+        // control fill, 0 5 0 9 around it, its own glyph at 17.
+        let a = theme::astra();
+        let (side, glyph, rest, hov) = if self.embedded {
+            (36., "a-mic", a.control, a.selected)
+        } else {
+            (34., "microphone", theme::pick(MIC_REST_BG, 0x161616), theme::calm().line)
+        };
         let mic = div()
             .id("voice-mic")
             .flex_none()
-            .size(px(34.))
-            .mr(px(4.))
-            .rounded(px(17.))
+            .size(px(side))
+            .when(self.embedded, |d| d.ml(px(9.)).mr(px(5.)))
+            .when(!self.embedded, |d| d.mr(px(4.)))
+            .rounded(px(side / 2.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(if listening { rgb(CLAY) } else { theme::pick(MIC_REST_BG, 0x161616) })
-            .when(!listening, |d| d.hover(|s| s.bg(theme::calm().line)))
-            .child(svg().path(icon("microphone")).size(px(16.)).text_color(if listening { theme::calm().on_accent } else { theme::calm().text2 }));
+            .bg(if listening { rgb(CLAY) } else { rest })
+            .when(!listening, |d| d.hover(move |s| s.bg(hov)))
+            .child(svg().path(icon(glyph)).size(px(if self.embedded { 17. } else { 16. })).text_color(if listening {
+                theme::calm().on_accent
+            } else if self.embedded {
+                a.soft
+            } else {
+                theme::calm().text2
+            }));
         let mic = if has_key {
             mic.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();

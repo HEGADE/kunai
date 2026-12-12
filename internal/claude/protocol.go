@@ -64,11 +64,14 @@ type CommandLifecycle struct {
 
 // Control request subtypes.
 const (
-	SubInitialize      = "initialize"
-	SubCanUseTool      = "can_use_tool"
-	SubInterrupt       = "interrupt"
-	SubSetModel        = "set_model"
-	SubSetPermMode     = "set_permission_mode"
+	SubInitialize  = "initialize"
+	SubCanUseTool  = "can_use_tool"
+	SubInterrupt   = "interrupt"
+	SubSetModel    = "set_model"
+	SubSetPermMode = "set_permission_mode"
+	// SubMCPMessage carries one JSON-RPC message between the CLI and an MCP
+	// server that lives in this process (named in sdkMcpServers at initialize).
+	SubMCPMessage      = "mcp_message"
 	SubInit            = "init"             // system/init
 	SubCompactBoundary = "compact_boundary" // system/compact_boundary
 
@@ -146,12 +149,21 @@ type ControlRequestBody struct {
 	Title                 string          `json:"title,omitempty"`
 	DisplayName           string          `json:"display_name,omitempty"`
 	Description           string          `json:"description,omitempty"`
+
+	// mcp_message fields
+	ServerName string          `json:"server_name,omitempty"`
+	Message    json.RawMessage `json:"message,omitempty"`
 }
 
 // InitializeRequest is the control_request we send to configure the session.
 // All fields are optional; we send a minimal one.
 type InitializeRequest struct {
 	Subtype string `json:"subtype"` // "initialize"
+	// SDKMCPServers names MCP servers that live in THIS process rather than as
+	// a subprocess or URL. The CLI connects to each by sending mcp_message
+	// control requests and expects an mcp_response back. Verified against CLI
+	// 2.1.346: initialize, tools/list and tools/call all arrive this way.
+	SDKMCPServers []string `json:"sdkMcpServers,omitempty"`
 }
 
 // InterruptRequest aborts the current turn.

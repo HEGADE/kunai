@@ -752,6 +752,140 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   reality. Proven end to end through the real app on a real Codex session --
   generate, and edit of an uploaded PNG -- each rendering inline in the chat at
   1254x1254.
+- **Agent-drawn charts** (`internal/chart`, `internal/claude/mcp.go`,
+  `internal/session/kunaitools.go`, `web/src/components/chart/`,
+  `desktop/src/ui/chart/`): the agent draws bar, line, area, scatter and pie
+  charts that render natively in the reply, on the web and the desktop. The
+  emission is a TOOL whose input is the chart: `render_chart` takes a small
+  spec (`type`, `title`, `x`/`y` naming fields with an optional `type`,
+  `label`, `unit`, an optional `series` and `stack`, and flat `rows`, at most
+  500), validated in Go with every error at once and each worded for the model
+  (`internal/chart/spec.go`), so a refused spec costs one retry and the model
+  corrects itself. Proven against CLI 2.1.346 (`TestChartEndToEnd`, KUNAI_E2E):
+  given only numbers and no tool name, the model drew them, and a spec refused
+  as `donut` came back as `pie` on its own.
+  The tool is served by an **in-process MCP server**, not a port: the
+  initialize request names it in `sdkMcpServers`, and the CLI reaches it with
+  `control_request` subtype `mcp_message` (initialize, tools/list, tools/call,
+  the tool_use id in `params._meta["claudecode/toolUseId"]`), answered with
+  `{"mcp_response": <JSON-RPC reply>}`. A loopback HTTP server via
+  `--mcp-config` would also work and was rejected: it is a port anything local
+  can call. Two measured facts are load-bearing. The CLI **defers MCP tools
+  behind its tool search**, so the model had to think of looking for the
+  tool; `_meta["anthropic/alwaysLoad"]` on the tool keeps it in the toolset
+  from the first turn. And a description alone does not make it used: one
+  system prompt line (`chart.PromptLine`) says the app draws charts and to
+  prefer the tool over chart code, ASCII bars or image files; the form
+  heuristics (a stat or a table beats a chart, one axis, at most 8 series)
+  live in the description.
+  The server is a **registry**, because more kunai tools are coming:
+  `Manager.RegisterTool(session.KunaiTool{MCPTool, Prompt, AutoAllow})`
+  before sessions exist. Every tool is `mcp__kunai__<name>`, one server is
+  built per session (so `claude.ToolCall` carries the calling session's id),
+  and the tools' prompt lines compose in order ahead of the session's own
+  (a worktree's brief), recomposed in `Create` so a respawn never doubles
+  them. `AutoAllow` answers the ask in every mode AND ahead of the share
+  guard, which is right only for a tool that touches nothing: the guard
+  refuses any tool it does not recognise, and a guest asking for a chart of
+  the numbers on screen is the feature working. render_chart is the only
+  built-in and the only auto-allowed tool.
+  **The tool does nothing on this machine**: it validates and answers
+  "rendered" or the errors. The drawing happens in each client from the
+  tool_use input, which is already on the wire and already in the transcript,
+  so there is no new event and a **resumed session draws its old charts for
+  free** (seeding carries the call and the answer's error flag;
+  `TestSeedCarriesAChartAndItsAnswer`). A chart is **promoted out of the
+  collapsed tool group** into the reply at the place it was called
+  (`turns.ts` `chartState`, the desktop's `turns.rs` -> `Block::Chart`),
+  because it is part of the answer, not a record of the work. A REFUSED call
+  stays an ordinary tool card in the group, and an unanswered one draws
+  nothing yet (it would flash a spec about to be refused). Each chart has a
+  Data table (the table view the dataviz rules require, so no value is
+  reachable only by hovering) and its Spec.
+  The renderers keep the dataviz mark rules: bars at most 24px with a 4px
+  rounded data end and a square baseline, a 2px surface gap between touching
+  marks (never an outline), 2px lines, ringed dots, hairline grids, text in
+  text tokens never the series colour, a legend for two or more series, and
+  hover (crosshair on line/area, the band on bars, nearest point on scatter,
+  the slice on a pie). **Three implementations of one arithmetic**
+  (`internal/chart/scale.go`, `web/src/lib/chart/scale.ts`,
+  `desktop/src/ui/chart/scale.rs`: nice scales, tick labels, value formats,
+  ISO dates read as UTC) are pinned to `internal/chart/testdata` -- the
+  fixtures carry each spec's derived model (`go test ./internal/chart
+  -update` rewrites them; review that diff, it is the contract) and
+  `format.json` the formats -- and the Go, web (`node web/tests/chart.mjs`)
+  and desktop tests all read the same files.
+  The **palette** is the second use of the Usage page's rule and starts from
+  its hues: blue, clay, green, violet, magenta (the agent colours), then
+  indigo, ochre and teal, in that FIXED order, the same hex in light and
+  dark. Validated in order against `#faf9f6`, `#000000` and `#0b0b0c`: every
+  check passes, worst adjacent CVD dE 9.4 (green/clay), normal vision 15.9
+  (magenta/violet), all >= 3:1. Two caps come from the validator and the
+  server enforces them: a scatter puts every pair side by side and only the
+  first four slots pass all-pairs, so it takes four series; a pie is a ring,
+  so its last slice touches its first, and five slices keep the wrap apart.
+  `web/src/lib/chart/palette.ts` and `desktop/src/ui/chart/palette.rs` must
+  change together (a desktop test reads the web file).
+  **Telegram** gets the title and a markdown table of at most 15 rows inside
+  the reply (`internal/telegram/chart.go`), under the strict policy too,
+  since a chart is part of the answer rather than incidental spill.
+- `internal/delegate`, `internal/session/delegate.go`, `internal/server/delegate.go`:
+  **delegation**, the agent in one session handing a task to another account
+  or provider set up on this machine (Codex, Grok, GLM, another Claude
+  account) and getting the answer back as a tool result. It rests on a fact
+  kunai already had: a provider session IS the full Claude Code harness with
+  that provider's model as its brain, so a delegation is not a new kind of
+  agent but an ordinary session started from a tool call. The CLI's own
+  subagents only take Anthropic models, and routing Claude's own traffic
+  through a kunai proxy is ruled out because kunai never touches Claude's
+  login; this is how the model in front of you reaches a different one.
+  Three tools on the shared in-process `kunai` MCP server (the registry
+  render_chart uses): `list_delegates`, `delegate {account, model?, task,
+  cwd?, mode: read|edit, wait}` and `delegate_status {id}`. `delegate` is
+  AlwaysLoad and carries the one prompt line, which says when it helps (a
+  second opinion from a different model, a parallel read-only investigation,
+  a subscription with headroom) and that it is optional.
+  The child is made through the manager and `armSession` like any other
+  session, on the account's compiled profile with its provider env, and is
+  listed with `Meta.Parent` / `Meta.Delegate` (tagged from the registry, so
+  the tool_use id that started it is on the wire). **Read** mode takes the
+  reviewer's unattended read-only toolset (`reviewToolset`/`reviewReadable`).
+  **Edit** mode makes a new worktree of the caller's repository and allows
+  edits there with the shell withheld: unattended Bash can reach past the
+  worktree, and the worktree is the whole promise. Only a setup command the
+  project DECLARED is run for it, never a suggested one, since nobody is there
+  to see it first. A named provider model is baked into that child's env
+  only; pinning it on the provider would change its default for every later
+  session as a side effect of one tool call.
+  The rules, each pinned by a test: **depth one** (a session with a Parent is
+  never offered a `TopLevelOnly` tool, and the tools refuse a child anyway;
+  Parent rides `spawnSpec`, so an effort change or failover cannot lift it);
+  **no guests** (a session with a ToolGuard installed is refused at call
+  time, because a guard arrives long after the toolset was fixed);
+  **no fallback** (a signed-out or walled account IS the answer: the model
+  asked for that model, and an answer from a different one is a lie);
+  **stop cascades** (the manager's stop and close hooks reach the registry,
+  installed on every session at create so a respawned child keeps them);
+  **cost rolls up** (the child's turn cost is added to the parent's next turn
+  result and `SpentUSD`, once; an interrupted child's spend arrives AFTER the
+  stop settled the run and is billed late rather than dropped). Waiting is
+  bounded at 20 minutes, after which the call says "still running" with the
+  id; a child that dies without a result is noticed by a liveness tick rather
+  than waited out. The registry persists in `delegations.json`, and a run left
+  running by a restart is failed on load, never reported as working.
+  The answer is collected by a manager-level turn-result hook, not by
+  subscribing (a subscriber is dropped for lag, see answer.go) and not by
+  the session's answer hook (a respawn builds a new Session and would drop it).
+  The app draws a delegate call as a **card in the reply**, promoted out of
+  the collapsed activity like a chart and shown while the turn runs
+  ("Delegated to Codex · gpt-6.3-astra · Working 1:12"), with Open to the
+  child; the sidebar puts a child right after its parent. The guest page
+  gets no resolver, so a guest sees the card and no way into the owner's
+  other session. Proven end to end against a real CLI: a Claude session
+  delegated a read-only question to Codex gpt-6.3-astra, the child appeared
+  tagged with its parent, and the answer came back as the tool result.
+  Residue: a provider child's cost is the CLI's own estimate at the Claude
+  slot's prices, the same number every provider session already shows.
 - `internal/review`, `internal/ghapp`, `internal/server/prreview*.go`: **reviewing a
   pull request**. A review is an ORDINARY SESSION (same manager, same socket, same
   sidebar) given a detached worktree at the pull request's head, a prompt, and a
@@ -1294,6 +1428,20 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
 The web client renders the conversation richly from data already on the client
 (tool inputs) plus tool results streamed from the driver:
 
+- **The conversation is in the desktop's shape.** A reply is marked with the
+  answering agent's mark in a tinted square in the gutter (leading the reply on a
+  phone), your own message is the warm `--me-bg` bubble, the composer row is the
+  desktop's quiet pills (mode sliders, model with its brand mark, effort in grey,
+  account) with Send and Stop in clay, and on a wide screen the session's actions
+  are icons in one hairline pill, as in the desktop's top bar. A subagent's trace
+  (`AgentTrace.svelte`) is **summary first** (`lib/traceSum.ts`, the desktop's
+  `tracesum.rs`): NOW, the counts, CHANGED / READ / RAN, then the latest seven
+  steps with Show all. A **long paste** (over 20 lines or 2000 characters,
+  `lib/paste.ts`, the desktop's `paste.rs`) is a chip in the composer, sent after
+  the typed words under a `Pasted text:` heading in a fence longer than any it
+  contains, and shown as the same chip in the sent bubble (`splitPastes`); a staged
+  paste counts as a draft for the reload guard.
+
 - `web/src/components/Markdown.svelte` highlights fenced code with `highlight.js`
   (a curated language set; the theme lives in `web/src/hljs-theme.css`) and adds
   a copy button. The in-flight streaming block
@@ -1515,6 +1663,9 @@ Contracts that must stay in sync manually:
   `project`, `compact`, `loop`, `mode` and `elsewhere` all live there.
 - Session state strings (`starting|idle|running|awaiting_permission`) appear in
   both, plus status maps in `Chat.svelte`/`Sidebar.svelte`.
+- The chart arithmetic and palette: `internal/chart` (scale.go, derive.go),
+  `web/src/lib/chart/` and `desktop/src/ui/chart/`, held together by the
+  fixtures in `internal/chart/testdata`.
 - `MachineInfo` (`machines.go`) mirrors `web/src/lib/types.ts`, and `/api/stats`
   `Stats` fields mirror the `Stats` interface there.
 
@@ -2426,27 +2577,47 @@ a placeholder), so the shape matters more than the one implementation.
 
 ## UI conventions
 
-Dark near-monochrome theme; tokens in `web/src/app.css`. No glows or emojis in the
-UI, and no gradients except **one**: the home screen's ambient wash
-(`.ambient` in `Home.svelte`), two radial pools at a few percent white that drift on
-a slow 42s cycle. It is deliberately near-invisible and sits under the content at
-`z-index: 0` with `pointer-events: none`, so the page still reads as flat monochrome
-and nothing competes with the data; `prefers-reduced-motion` drops the motion and
-keeps the wash. Do not spend this exception anywhere else.
-White is the only accent (primary buttons); amber and green are
-reserved for status dots and the permission gate. Hue carries meaning in exactly
-three places, each of which had to earn it: code syntax highlighting (below), the
-brand marks that say which account a session runs on, and the Usage page's agent
-palette (`web/src/lib/agentColors.ts`, validated for colour-vision separation
-against `--bg`). The last two are the same rule, which is the rule to apply to any
-fourth candidate: a colour is spent only where it stands for somebody else's
-product, because there the colour is the identity and carries real information.
-kunai's own furniture stays on the gray ramp. Fonts: Geist (UI), Geist Mono
-(paths and code), Source Serif 4 (Claude's rendered markdown only). Paths use the
-rtl-ellipsis trick and need `unicode-bidi: plaintext` to keep the leading slash from
-jumping to the end.
+The PWA wears the **desktop app's two themes** (see "Desktop app"), tokens in
+`web/src/app.css`: **Calm** light (cream canvas `#faf9f6`, a warmer sidebar
+`#f3f0ea`, `#e0dcd3` hairlines, white cards and popovers, ink `#1f1e1c`) and
+**K3** dark (true black, `#222` hairlines, off-white text, the tinted icon squares
+left as the only real colour). The values are `desktop/src/theme.rs`'s, so the two
+clients can be read side by side, and every component reads tokens (`--on-white`
+for ink on the primary button, `--scrim`, `--shadow-pop`, `--pop-bg`, `--wash`,
+the `--tint-*` pairs, `--me-bg`, `--code-bg`...), never a literal; a hex in a
+component is a bug in one of the two themes. This **superseded** the dark-only
+near-monochrome theme, and the rules below that are about restraint survived it.
+**Light is the default and the app never opens dark** unless somebody chose
+Dark, or System on a dark device (the owner insists). The choice is per device in
+`localStorage` (`kunai-theme`, `lib/theme.svelte.ts`, pure rules in
+`lib/themeRule.ts`), applied by an inline script in `index.html`/`share.html`
+before the first paint, so neither theme flashes the other; that script also
+writes the iOS status-bar style for the theme the app opens in (black-translucent
+means WHITE status text, invisible over cream) and, on a nightly shell whose
+light colour the server rewrote (`spa.go`), picks the night sky for dark. Settings
+> Appearance offers Light / Dark / System, and the moon and sun sit in the top bar
+(the chat header, the dashboard, every Page; the sidebar header on a phone).
+Switching grows the new theme as a **circle from the button** (a view transition
+whose pseudo-element is clipped by an animated `circle()`, 550ms ease-out cubic,
+the desktop's `reveal.rs`); the dark side is always the circle, a second press
+mid-sweep runs it back from where it got to, and reduced motion or a browser
+without view transitions simply switches.
+No glows or emojis, and gradients only where they were already sanctioned: the
+dashboard's ambient wash (dark only now; on cream the white launcher card does the
+lifting) and the nightly header (a lavender wash in light, the night sky in dark).
+Hue means something. The clay accent (`--accent`) is kunai's own primary action
+(New session's square, Send and Stop); the working blue (`--run`) is "running";
+amber is "needs you"; the tinted squares (blue, peach, purple, green, grey) lead
+nav items, Settings pages and session rows; code highlighting has a palette per
+theme; and a colour still stands for somebody else's product where it is the
+identity (brand marks, the Usage agent palette). Fonts are the desktop's: **Inter**
+(UI), **JetBrains Mono** (data, paths, code), **Newsreader** for Claude's replies in
+light, and Inter for replies in dark, where the serif's thin strokes shimmer
+(`--reply`). Paths use the rtl-ellipsis trick and need `unicode-bidi: plaintext`
+to keep the leading slash from jumping to the end.
 **Ligatures are off** (`font-variant-ligatures: none` on `:root`, restated on
-`code`/`pre`/`.mono`), because the code shown must BE the code. Geist Mono ships
+`code`/`pre`/`.mono`), because the code shown must BE the code. JetBrains Mono
+(like Geist Mono before it) ships
 coding ligatures on by default, so `!=` painted as one glyph and `args[1:]...)`
 painted as `args[1:].)`: a reader judging a pull-request finding against its hunk
 was reading characters the file does not contain, with no way to know. Set on the
@@ -2487,10 +2658,13 @@ as portable as the font behind it, and the fonts here are chosen for text.
   means that thing here. The text was a paragraph -- "Applied to
   internal/server/shareupload.go:196 (-1 +2). Not committed." is two sentences
   in a 560px box -- so a toast is now a title plus an optional quieter `detail`
-  line, and the copy was rewritten to fit. And an auto-dismissing toast shows
-  its own dwell as a hairline that burns down, because a message that vanishes
-  with no warning reads as a glitch the first time it happens; the close button
-  is only on the errors, which are the only ones that wait.
+  line, and the copy was rewritten to fit. And an auto-dismissing toast fades
+  over its last half second, because a message that vanishes with no warning
+  reads as a glitch the first time it happens; the close button is only on the
+  errors, which are the only ones that wait. The card is the desktop's alert
+  (white, a hairline, two close shadows); the burning dwell hairline it had
+  before could only sit ON the rounded card's border, a stray grey line across
+  the foot of every toast, which is why the desktop dropped it and so did this.
   An error next to the FIELD that caused it (a dialog, a form) stays where it is:
   that is validation, and a toast is worse for it.
 - The composer floats on the canvas with no full-width divider or band; the
@@ -2499,6 +2673,40 @@ as portable as the font behind it, and the fonts here are chosen for text.
   that **fades at both ends** (a masked gradient, not a hard rule), so the compact
   top chrome reads as a seam over the canvas. A hairline `.asep` sets the terminal
   Close action apart from the safe ones.
+- **The sidebar is the desktop's tree** (`lib/sidebarTree.ts`, the desktop's
+  `api/sidebartree.rs` + `sidebar.rs` ported and unit-tested;
+  `Sidebar.svelte` draws it): a serif wordmark, the tinted-square nav (New
+  session, Search, Needs you with its red count, Reviews), then machine > folder
+  > session with curved guides (6px elbows), then Usage, Settings and the
+  account row under a hairline. Machines sort this one, online, checking,
+  offline; a peer nobody has asked yet is *checking* (`Machine.checked`), never
+  offline. A folder with a session at work is always open, any other only if
+  touched within a week, and what was opened or closed by hand wins and is
+  remembered (`kunai-sb-folds`). Home and `/tmp` sessions go under Other (last),
+  a `cwd_gone` session is hidden, each folder shows its newest three (live ones
+  always) and N more, and the newest 40 past sessions are held (the rest are in
+  All sessions). With one machine the machine level is skipped. Search opens a
+  field (with the machine scope) and expands everything it matches; Needs you
+  opens the one session waiting or lists them; Reviews goes to the dashboard's
+  pull requests. Pinned stays a flat list above the tree and the snoozed shelf
+  below it; every row keeps its menu; a folder offers + (new session), a
+  worktree session where it is a repository, and clearing its past sessions.
+  Channels, Accounts and Providers left the foot for the Settings tree (the
+  account row opens Accounts). On a phone the sidebar scrolls as one page,
+  rows are 44px, and Usage, Settings and the account are one row along the
+  bottom edge. The rules below about headings and rows describe what the tree's
+  rows are made of: grouping (`grouping.ts`) still decides a folder's LABEL.
+- **Settings is the desktop's machine-first tree (S7)** (`SettingsTree.svelte`,
+  `lib/settingsTree.ts`): opening Settings swaps the sidebar for Back to
+  sessions, App (Appearance, Notifications, Machines), This computer, then every
+  other machine folded, each page a tinted square. The machine Settings is about
+  is open; another machine's page is `/settings/<machine>/<section>`. A page
+  opens with a breadcrumb and its icon, and its groups are white cards
+  (`.st-card`, reversing settings.css's no-box rule for the group itself, since
+  the approved desktop design draws groups that way). On a phone Settings opens
+  on the tree (`/settings`, `app.settingsIndex`) and a page's back button
+  returns to it; with the sidebar collapsed on a wide screen the tree sits
+  beside the page.
 - Sessions are grouped in the sidebar by the codebase they belong to
   (`web/src/lib/grouping.ts`, pure and testable). Two kinds of heading, and the
   difference is who chose the name: a **project** group is derived, so every
@@ -2556,7 +2764,13 @@ as portable as the font behind it, and the fonts here are chosen for text.
   list died with it, so `Meta.Projects` (the count that marks a session as worth
   naming) is live-only, and an *unnamed* multi-project session falls back to its
   directory once closed. Naming it is what makes the grouping permanent.
-- A live session in the sidebar is a **three-line row**, read top to bottom:
+- (Superseded by the tree's single-line row, which leads with the desktop's
+  status square -- blue spinner working, peach bell needs you, grey dot resting
+  -- and keeps the honest states below: `Needs you`, the turn clock from
+  `TurnStartedAt`, agents in the background, Woke, Done, the branch as a mono
+  suffix, and a brand mark only when the provider is not Claude, as on the
+  desktop. What follows is the reasoning those states rest on.)
+  A live session in the sidebar is a **three-line row**, read top to bottom:
   the codebase and what the agent is doing (`Working 17s`, or `Needs you`), then
   the session's title bright and bold, then the branch the work lands on and the
   brand mark of the account paying for it (`web/src/lib/providerMarks.ts`).
@@ -2770,24 +2984,64 @@ workspace and is not part of the Go build or the release workflow yet.
   yourself needs no signing to run.
 - **The Mac title bar is ours:** transparent, its window buttons placed in the
   sidebar header (`TRAFFIC_X/Y`), the header and top bar drag the window. With
-  the sidebar closed the rail is the 62px column again (`rail::RAIL_W`, icon
-  centres at x=31, the open nav's pixels), its squares centred top to bottom,
-  and it has NO ground of its own: it is the page's canvas, so the buttons
-  (18 to 78pt, wider than the rail) simply sit at the window's top left and
-  run on into the top bar with nothing to cut out. Two things make that work:
-  the top bar's content starts 8px after the buttons (`rail::bar_pad`), and
-  the rail's hairline starts under the 54px title row, since through it the
-  hairline cut the green button. Widening the rail to the buttons' width
-  (tried once) made a 96px beige column for three 14px circles. Usage, Reviews
-  and Settings name themselves in their own header; the top bar does not
-  repeat it.
-- **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`):
-  with more than one machine each machine is a section (reachability and how
-  many need you) with its sessions inside, so no row repeats its machine.
-  Machines and folders fold, remembered in the app's own settings; a folder's
-  `+` starts a new session in it, on its own machine. A row carries a brand
-  mark only when its PROVIDER differs from the default: another Claude account
-  is still Claude, and a logo on every row said nothing.
+  the sidebar closed the rail is the approved design's 76px column
+  (`rail::RAIL_W`) on the sidebar's own ground and rule, wide enough to hold
+  the window buttons, with the expand button 13 under them; then New session,
+  Search, Needs you (its count a 15px circle) and Reviews as 40px targets, and
+  at the foot the history button (it opens the tree with View all on), Usage,
+  Settings and the account. The top bar no longer repeats the toggle and its
+  content starts 10 after the rail (`rail::bar_pad`). An earlier 96px rail was
+  rejected as a beige column for three circles; the approved 76 is the
+  design's answer to the same problem. Usage, Reviews and Settings name
+  themselves in their own header; the top bar does not repeat it.
+- **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`,
+  `api/sidebartree.rs`), as the approved "astra" design
+  (`kunai-notes/designs/sidebar-astra`) draws it: 328 wide, nav rows of 35,
+  pins under a rule, then every machine as a level of its own (even one, called
+  "This Mac"), its folders, and their sessions, joined by 1px guides with
+  rounded elbows. A row is marked by what it needs: a peach bell (Needs you),
+  a blue ring with its clock, a blue dot for a result nobody has opened yet
+  (`Shell::unread`, set when a turn finishes off screen, cleared on opening),
+  or nothing for history. Folders sort by the most urgent thing in them; a
+  delegated child sits one step in under its parent, and the two name their
+  accounts ("Claude", "Codex"). A closed machine or folder shows totals of
+  what it hides. A folder with work running or waiting can never be folded
+  (kept from before: a session that needs you never hides), which the design
+  would allow; any other folder is open if touched in the last week, which
+  the design would fold. "View all sessions" under the list opens everything
+  and drops the previews; a fold while it is on ends it and keeps the rest
+  open. Hover replaces a row's trailing metadata with its + and ... actions; a
+  folder's ... offers New session here and all its sessions. Every sidebar
+  popover (the session menu, Needs you, the account and machine switcher)
+  opens beside the sidebar at its width + 6 in the design's popover
+  (`ui/shell/astrapop.rs`); the session menu is Rename, Pin, Snooze until |
+  Share, Session details | Close, Delete, its single-key shortcuts still
+  answering though no longer printed. The switcher lists machines in the
+  usual order with those that cannot be reached disabled.
+- **The fleet is read on a beat, not once** (`ui/shell/fleet.rs`). The
+  sidebar draws exactly the machines in the hub's registry, and that registry
+  used to be read at start and when the account card or Add a machine
+  opened. The hub lets a discovered peer go after four minutes down (and
+  names none at all until its first scan after boot), so a read in that
+  window dropped the machine and nothing read again: a Linux box that lost
+  power came back, the hub listed it online, and the Mac's sidebar never
+  drew it until the app restarted. It is now read every `REGISTRY_EVERY`
+  (30s) and on window focus, the newest read wins, `plan_fleet` restarts
+  the poller of a machine that returned or moved, and a peer's poller backs
+  off to every 15s while it does not answer and never ends on its own.
+- **The New session screen** (`ui/shell/home.rs`, `ui/composer/sheet.rs`) is
+  the approved "astra" design (`kunai-notes/designs/new-session-astra`): the
+  heading beside a mountain print (`assets/art/ridge.svg`, rasterised to
+  `ridge-day@3x.png`/`ridge-night@3x.png` with its grain baked in, since GPUI
+  draws an svg as a one-colour mask), the composer's sheet (`Composer::embedded`)
+  inside an outer edge with the destination line under it (machine / folder /
+  this checkout or a worktree, the account at the far end), and Recent folders
+  beside Machines. The account lives on that line, not in the sheet's toolbar;
+  effort is its own four-bar button. Every picker hangs 16 under its button
+  (`menu_at`), and the lists fade while one is open. Its colours are
+  `theme::astra()`, kept apart from `Theme` so the conversation keeps its own.
+  `--fixture` is the busy sample (`api/busyfixture.rs`), drawn through the real
+  sidebar rules.
 - **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over
@@ -2852,6 +3106,23 @@ workspace and is not part of the Go build or the release workflow yet.
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not
   parse is ignored, never fatal.
+- **Moving an install.sh server into the app** (`src/local/handover.rs`,
+  `ui/serversetup/`) waits on the thing, never on a command having
+  returned. A move failed twice on a friend's Mac and worked on the third
+  try with nothing changed, which is the signature of races a first attempt
+  loses: `launchctl bootout` returning before launchd has taken the service
+  down (it is now polled, not read once), the old process holding the port
+  after it stops answering (WaitStopped also connects to every address it
+  bound and always runs, loaded or not), a server started into a held port
+  exiting and waiting out KeepAlive's 10s throttle (WaitReady kickstarts it
+  every 10s), and a first start in a new app outlasting 30s (now 90). A
+  rollback's bootstrap waits for the app's server to let go of the port and
+  retries. Move in from Settings and Try again on a failure run the check
+  "asked", so they always answer (they used to do nothing silently unless a
+  Terminal install was there to offer) and finish a half-done move on the
+  sheet. Each step's sentence (`Step::doing`) is shown while it runs.
+  Unproven on a real Mac with an old install; the fake in
+  `handover_tests.rs` carries each lag as a clock.
 - **Add a machine** (`ui/addmachine/`, `src/remote/`): installs kunai on
   another computer over SSH (pure-Rust `russh`), host key trusted on first
   use and kept in the app's own known_hosts, the installer carried inside

@@ -18,6 +18,7 @@ use std::time::Instant;
 use turns::{TurnCache, finish_turn};
 
 mod turns;
+pub mod delegate;
 
 /// What a finished turn reported on its `result` frame. The cost is already
 /// this turn's own (the server takes the difference of the running total).
@@ -888,6 +889,26 @@ impl ChatState {
         })
     }
 
+    /// kunai's own render_chart call, once it has come back as drawn: the
+    /// chart. Before its answer arrives, or when the server refused the spec
+    /// (the model reads why and tries again), it is a step like any other.
+    fn chart(&self, name: &str, input: &Value, id: &str) -> Option<std::sync::Arc<crate::ui::chart::Chart>> {
+        if name != crate::ui::chart::spec::TOOL || self.tool_results.get(id).is_none_or(|r| r.is_error) {
+            return None;
+        }
+        crate::ui::chart::Chart::from_input(id, input).map(std::sync::Arc::new)
+    }
+
+    /// kunai's delegate call: a card in the reply, in every state, since it is
+    /// the way into the session doing the work.
+    fn delegate(&self, name: &str, input: &Value, id: &str) -> Option<std::sync::Arc<crate::model::DelegateCard>> {
+        if name != delegate::TOOL {
+            return None;
+        }
+        let result = self.tool_results.get(id).map(|r| (r.content.as_str(), r.is_error));
+        Some(std::sync::Arc::new(delegate::card(id, input, result)))
+    }
+
     fn step(&self, name: &str, input: &Value, id: &str) -> Step {
         let d = describe(name, input);
         let result = self.tool_results.get(id);
@@ -1210,6 +1231,8 @@ fn describe(name: &str, input: &Value) -> Described {
         "WebFetch" => d(StepKind::Other, "Fetched", "Fetching", s(input, "url")),
         "WebSearch" => d(StepKind::Other, "Searched", "Searching", s(input, "query")),
         "TodoWrite" => d(StepKind::Other, "Planned", "Planning", "todo list".into()),
+        crate::ui::chart::spec::TOOL => d(StepKind::Other, "Charted", "Charting", s(input, "title")),
+        delegate::TOOL => d(StepKind::Other, "Delegated to", "Delegating to", s(input, "account")),
         _ => {
             let target = input
                 .as_object()
@@ -1762,5 +1785,35 @@ mod tests {
             ]
         );
     }
-}
 
+    // A chart is drawn in the reply where it was called, once it has come
+    // back drawn. The same frames are what a resumed session seeds from the
+    // transcript (an assistant tool_use, then its tool_result), so this is
+    // also the proof that reopening a session draws its old charts.
+    #[test]
+    fn a_rendered_chart_is_a_block_in_the_reply_and_a_refused_one_a_step() {
+        let mut c = ChatState::new("s1");
+        let spec = r#"{"type":"bar","title":"Runs","x":{"field":"d"},"y":{"field":"n"},"rows":[{"d":"Mon","n":3},{"d":"Tue","n":5}]}"#;
+        for json in [
+            r#"{"seq":0,"t":"hello","state":"idle","model":"claude-opus-4-8","high_seq":0}"#.to_string(),
+            r#"{"seq":1,"t":"user","text":"chart it"}"#.to_string(),
+            r#"{"seq":2,"t":"assistant","blocks":[{"type":"text","text":"Here:"},{"type":"tool_use","id":"bad","name":"mcp__kunai__render_chart","input":{"type":"donut"}}]}"#.to_string(),
+            r#"{"seq":3,"t":"tool_result","tool_use_id":"bad","content":"The chart was not drawn.","is_error":true}"#.to_string(),
+            format!(r#"{{"seq":4,"t":"assistant","blocks":[{{"type":"tool_use","id":"ok","name":"mcp__kunai__render_chart","input":{spec}}}]}}"#),
+        ] {
+            c.apply(ev(&json), 0);
+        }
+        // In flight: a step, not yet a chart.
+        let conv = c.conversation(0, &HashMap::new());
+        let steps: usize = conv.turns[0].blocks.iter().map(|b| if let Block::Steps { steps, .. } = b { steps.len() } else { 0 }).sum();
+        assert_eq!(steps, 2, "{:?}", conv.turns[0].blocks);
+
+        c.apply(ev(r#"{"seq":5,"t":"tool_result","tool_use_id":"ok","content":"rendered: bar chart"}"#), 0);
+        c.apply(ev(r#"{"seq":6,"t":"assistant","blocks":[{"type":"text","text":"Tuesday was busier."}]}"#), 0);
+        let b = &c.conversation(0, &HashMap::new()).turns[0].blocks;
+        assert!(matches!(&b[0], Block::Text(s) if s == "Here:"));
+        assert!(matches!(&b[1], Block::Steps { steps, .. } if steps.len() == 1 && steps[0].verb == "Charted"), "the refused call stays a step: {b:?}");
+        assert!(matches!(&b[2], Block::Chart(ch) if ch.spec.title == "Runs" && ch.data.categories == ["Mon", "Tue"]), "{b:?}");
+        assert!(matches!(&b[3], Block::Text(s) if s == "Tuesday was busier."));
+    }
+}

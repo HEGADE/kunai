@@ -1,0 +1,60 @@
+{
+  "name": "bar, one series, categories in the order given",
+  "spec": {
+    "type": "bar",
+    "title": "Lines of code by language",
+    "x": {
+      "field": "language"
+    },
+    "y": {
+      "field": "lines",
+      "label": "Lines"
+    },
+    "rows": [
+      {
+        "language": "Go",
+        "lines": 48210
+      },
+      {
+        "language": "TypeScript",
+        "lines": 31877
+      },
+      {
+        "language": "Svelte",
+        "lines": 22950
+      },
+      {
+        "language": "Rust",
+        "lines": 19400
+      },
+      {
+        "language": "Shell",
+        "lines": 1210
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "nominal",
+    "series": [],
+    "categories": [
+      "Go",
+      "TypeScript",
+      "Svelte",
+      "Rust",
+      "Shell"
+    ],
+    "yDomain": [
+      0,
+      50000
+    ],
+    "yTicks": [
+      "0",
+      "10K",
+      "20K",
+      "30K",
+      "40K",
+      "50K"
+    ]
+  }
+}

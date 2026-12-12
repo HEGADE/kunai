@@ -86,7 +86,7 @@ impl Onboarding {
                 let (pic, body) = if shortcut.is_empty() {
                     (
                         art::panel(false).child(art::keys_art(crate::config::default_shortcut())),
-                        plain("Turn on the quick panel's key in Settings > This app to see every session, answer one, or start another."),
+                        plain("Turn on the quick panel's key in Settings > App to see every session, answer one, or start another."),
                     )
                 } else {
                     let shown = crate::hotkey::display(&shortcut);

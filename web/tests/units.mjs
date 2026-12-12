@@ -34,6 +34,14 @@ import {
   totalTokens, window_,
 } from '../src/lib/usage.ts'
 import { foldUser, FOLD_LINES, FOLD_CHARS } from '../src/lib/userFold.ts'
+import {
+  tree as sbTree, buildFolders, folderOpen, isContainer, isOther, inMachineOrder, looksLikeLaptop, OTHER, FOLDER_SHOWS,
+} from '../src/lib/sidebarTree.ts'
+import { settingsRows, machineName, APP_PAGES, MACHINE_PAGES } from '../src/lib/settingsTree.ts'
+import { summarize as traceSummary, programOf, latest as traceLatest } from '../src/lib/traceSum.ts'
+import { isLongPaste, makePaste, pasteSize, assemblePaste, splitPastes } from '../src/lib/paste.ts'
+import { parseChoice, resolveTheme, coverRadius } from '../src/lib/themeRule.ts'
+import { themeColorFor } from '../src/lib/themeColor.ts'
 import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
 
 let pass = 0
@@ -511,6 +519,152 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   const one = 'y'.repeat(FOLD_CHARS + 1)
   eq('fold: one enormous line folds by characters', foldUser(one)?.size, `${FOLD_CHARS + 1} characters`)
   eq('fold: and is cut with an ellipsis', foldUser(one)?.preview.endsWith('\u2026'), true)
+}
+
+// --- sidebar tree (the desktop's sidebartree.rs rules) ----------------------
+{
+  const DAY = 86_400_000
+  const NOW = 100 * DAY
+  const item = (id, project, o = {}) => ({
+    id, machineId: o.m ?? 'a', cwd: o.cwd ?? project, project, repo: '', workspace: o.ws,
+    live: !!o.live, working: !!o.working, awaiting: !!o.awaiting, touched: o.touched ?? NOW,
+  })
+  const ids = (rows) => rows.map((r) =>
+    r.node.kind === 'machine' ? `M:${r.node.label}`
+    : r.node.kind === 'folder' ? `F:${r.node.folder.label}`
+    : r.node.kind === 'more' ? `+${r.node.hidden}`
+    : r.node.item.id)
+
+  eq('tree: home is a container', isContainer('/home/me'), true)
+  eq('tree: a mac home is a container', isContainer('/Users/me/'), true)
+  eq('tree: /tmp and below are containers', [isContainer('/tmp'), isContainer('/tmp/x/y')], [true, true])
+  eq('tree: a codebase under home is not', isContainer('/home/me/code'), false)
+  eq('tree: no codebase is Other', isOther({ cwd: '/home/me' }), true)
+  eq('tree: a named workspace is never Other', isOther({ cwd: '/home/me', workspace: 'Ops' }), false)
+  eq('tree: a project in /tmp is Other', isOther({ cwd: '/tmp/x', project: '/tmp/x' }), true)
+
+  // A folder shows its newest three, live ones always, then "N more".
+  const k = ['k1', 'k2', 'k3', 'k4', 'k5'].map((id) => item(id, '/c/kanji'))
+  const live = item('live', '/c/kanji', { live: true, working: true })
+  let t = sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [live, ...k] }], {}, NOW)
+  eq('tree: one machine drops the machine level', ids(t), ['F:kanji', 'live', 'k1', 'k2', '+3'])
+  eq('tree: guides run on to the last child only', [t[1].rails, t[4].rails], [[true], [false]])
+  eq('tree: a folder with children says so', t[0].kids, true)
+  t = sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [live, ...k] }], {}, NOW, { showAll: new Set(['f:a/kanji']) })
+  eq('tree: show all lists every one and offers fewer', ids(t).slice(-2), ['k5', '+0'])
+
+  // Fold defaults: working always open, else open only if touched this week;
+  // a hand override wins except over a session at work.
+  const [stale] = buildFolders('a', [item('s', '/c/old', { touched: NOW - 8 * DAY })])
+  const [fresh] = buildFolders('a', [item('r', '/c/new', { touched: NOW - 2 * DAY })])
+  const [busy] = buildFolders('a', [item('w', '/c/busy', { live: true, awaiting: true, working: true, touched: NOW - 30 * DAY })])
+  eq('tree: a stale folder starts closed', folderOpen(stale, {}, NOW), false)
+  eq('tree: a recent folder starts open', folderOpen(fresh, {}, NOW), true)
+  eq('tree: opened by hand stays open', folderOpen(stale, { [stale.key]: true }, NOW), true)
+  eq('tree: closed by hand stays closed', folderOpen(fresh, { [fresh.key]: false }, NOW), false)
+  eq('tree: a session that needs you never hides', folderOpen(busy, { [busy.key]: false }, NOW), true)
+
+  // Home and /tmp sessions go under Other, and Other sits last.
+  const fs = buildFolders('a', [item('h', '', { cwd: '/home/me' }), item('p', '/c/pattaya')])
+  eq('tree: Other sits last', fs.map((f) => f.label), ['pattaya', OTHER])
+
+  // Machines: this one, then online, then checking, then offline last.
+  const ms = inMachineOrder([
+    { label: 'off', self: false, reach: 'offline' },
+    { label: 'chk', self: false, reach: 'checking' },
+    { label: 'on', self: false, reach: 'online' },
+    { label: 'me', self: true, reach: 'online' },
+  ], (m) => m)
+  eq('tree: machines in reach order', ms.map((m) => m.label), ['me', 'on', 'chk', 'off'])
+  const two = sbTree([
+    { id: 'b', label: 'ubuntu', self: false, reach: 'offline', laptop: false, items: [] },
+    { id: 'a', label: 'mac', self: true, reach: 'online', laptop: true, items: [item('x', '/c/k'), item('y', '/c/j')] },
+  ], {}, NOW)
+  eq('tree: a fleet nests folders under machines', ids(two), ['M:mac', 'F:k', 'x', 'F:j', 'y', 'M:ubuntu'])
+  eq("tree: the machine's guide runs past k's last child", two[2].rails, [true, false])
+  eq('tree: an offline machine has nothing under it', [two[5].node.empty, two[5].kids], [true, false])
+  eq('tree: a folded machine hides its folders', ids(sbTree([
+    { id: 'a', label: 'mac', self: true, reach: 'online', laptop: true, items: [item('x', '/c/k')] },
+    { id: 'b', label: 'b', self: false, reach: 'online', laptop: false, items: [] },
+  ], { 'm:a': false }, NOW)), ['M:mac', 'M:b'])
+  eq('tree: search opens everything', ids(sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: k.map((x) => ({ ...x, touched: 0 })) }], {}, NOW, { expandAll: true })), ['F:kanji', 'k1', 'k2', 'k3', 'k4', 'k5'])
+  eq('tree: a MacBook is a laptop', [looksLikeLaptop('subrahmanyas-MacBook-Pro'), looksLikeLaptop('linux')], [true, false])
+  eq('tree: three show', FOLDER_SHOWS, 3)
+}
+
+// --- settings tree (the desktop's settings/tree.rs) ------------------------
+{
+  const ms = [
+    { id: 'u', label: 'ubuntu', self: false, reach: 'offline', laptop: false },
+    { id: 'l', label: 'linux', self: true, reach: 'online', laptop: false },
+    { id: 'm', label: 'mac', self: false, reach: 'online', laptop: true },
+  ]
+  const ids = (rows) => rows.map((r) => r.node.kind === 'app' ? 'App' : r.node.kind === 'machine' ? `M:${r.node.m.id}${r.node.open ? '+' : ''}` : r.node.section)
+  const t = settingsRows(ms, 'l', {})
+  eq('settings: App first, then this machine open, others folded and in reach order',
+    ids(t), ['App', ...APP_PAGES, 'M:l+', ...MACHINE_PAGES, 'M:m', 'M:u'])
+  eq('settings: the last page ends its guide', t[APP_PAGES.length].rails, [false])
+  eq('settings: another machine current opens it', ids(settingsRows(ms, 'm', {})).filter((x) => x.startsWith('M:')), ['M:l', 'M:m+', 'M:u'])
+  eq('settings: a machine opened by hand stays open', ids(settingsRows(ms, 'l', { u: true })).filter((x) => x.startsWith('M:')), ['M:l+', 'M:m', 'M:u+'])
+  eq('settings: this machine is This computer', machineName({ label: 'linux', self: true }), { name: 'This computer', host: 'linux' })
+  eq('settings: another keeps its name', machineName({ label: 'mac', self: false }), { name: 'mac', host: '' })
+}
+
+// --- an agent's trace, summary first (the desktop's tracesum.rs) ------------
+{
+  const blocks = [
+    { type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/r/internal/session/ring.go' } },
+    { type: 'text', text: 'Now the test.' },
+    { type: 'tool_use', id: 'b', name: 'Edit', input: { file_path: '/r/internal/session/ring.go' } },
+    { type: 'tool_use', id: 'c', name: 'Write', input: { file_path: '/r/internal/session/ring_test.go' } },
+    { type: 'tool_use', id: 'd', name: 'Bash', input: { command: 'cd /r && go test ./internal/session/' } },
+    { type: 'tool_use', id: 'e', name: 'Bash', input: { command: 'GOFLAGS=-count=1 go vet ./...' } },
+    { type: 'tool_use', id: 'f', name: 'Bash', input: { command: 'git diff --stat' } },
+  ]
+  const done = (id) => (id === 'f' ? null : { failed: id === 'e' })
+  const s = traceSummary(blocks, done)
+  eq('trace: steps and commands counted', [s.steps, s.commands], [6, 3])
+  eq('trace: changed once each, a new file marked', s.changed.map((f) => [f.name, f.fresh]), [['ring.go', false], ['ring_test.go', true]])
+  eq('trace: read', s.read.map((f) => f.dir), ['internal/session'])
+  eq('trace: ran grouped by program, most used first', s.ran, [['go', 2], ['git', 1]])
+  eq('trace: now is the step still running', s.now, 6)
+  eq('trace: a failed step says so', s.lines.find((l) => l.index === 5).failed, true)
+  eq('trace: prose kept between steps', s.lines[1], { kind: 'prose', index: 1, text: 'Now the test.' })
+  eq('trace: cd and env do not name the program', [programOf('cd "a b" && npm test'), programOf('FOO=1 ./bin/kunai -x')], ['npm', 'kunai'])
+  eq('trace: latest keeps the last few', traceLatest(s.lines, 3).map((l) => l.index), [4, 5, 6])
+}
+
+// --- long pastes become chips (the desktop's paste.rs) ----------------------
+{
+  const log = Array.from({ length: 312 }, (_, i) => `line ${i}`).join('\n') + '\n'
+  eq('paste: twenty lines stay text', isLongPaste(Array(20).fill('x').join('\n')), false)
+  eq('paste: a log becomes a chip', isLongPaste(log), true)
+  eq('paste: one enormous line too', isLongPaste('y'.repeat(2001)), true)
+  eq('paste: says its size', pasteSize(makePaste(1, log)), '312 lines')
+  eq('paste: or its characters', pasteSize(makePaste(2, 'y'.repeat(2500))), '2500 characters')
+  eq('paste: sent after the words, fenced', assemblePaste(' why? ', [makePaste(1, 'a\nb\n')]), 'why?\n\nPasted text:\n```\na\nb\n```')
+  const sent = assemblePaste('look', [makePaste(1, 'a\nb'), makePaste(2, 'x ``` y')])
+  eq('paste: read back as the words and each paste', [splitPastes(sent).typed, splitPastes(sent).pastes.map((p) => p.text)], ['look', ['a\nb', 'x ``` y']])
+  eq('paste: a message without one comes back whole', splitPastes('Pasted text: no fence').pastes.length, 0)
+  eq('paste: a paste alone', splitPastes(assemblePaste('', [makePaste(1, 'q')])).typed, '')
+  eq('paste: a fence longer than any inside', assemblePaste('', [makePaste(1, 'x ```` y')]).split('\n')[1], '`````')
+}
+
+// --- theme -----------------------------------------------------------------
+{
+  // Light is the default: nothing stored, or anything unrecognised, is light.
+  eq('theme: nothing stored is light', parseChoice(null), 'light')
+  eq('theme: garbage is light', parseChoice('purple'), 'light')
+  eq('theme: dark is kept', parseChoice('dark'), 'dark')
+  eq('theme: system is kept', parseChoice('system'), 'system')
+  eq('theme: system on a dark device', resolveTheme('system', true), 'dark')
+  eq('theme: system on a light device', resolveTheme('system', false), 'light')
+  eq('theme: an explicit light ignores the device', resolveTheme('light', true), 'light')
+  eq('theme: the reveal covers the farthest corner', coverRadius(0, 0, 3, 4), 5)
+  eq('theme: from the middle', coverRadius(50, 50, 100, 100), Math.hypot(50, 50))
+  eq('theme: status bar follows the light canvas', themeColorFor({ nightly: false, fullView: false, theme: 'light' }), '#faf9f6')
+  eq('theme: and the black one', themeColorFor({ nightly: false, fullView: false, theme: 'dark' }), '#000000')
+  eq('theme: nightly header tints only behind the sidebar', themeColorFor({ nightly: true, fullView: true, theme: 'dark' }), '#000000')
 }
 
 console.log(`${pass}/${pass + fails.length} passed`)

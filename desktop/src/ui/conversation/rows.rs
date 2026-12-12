@@ -86,6 +86,14 @@ pub(super) fn block_sig(b: &Block, h: &mut DefaultHasher) {
             3u8.hash(h);
             s.hash(h);
         }
+        Block::Chart(c) => {
+            4u8.hash(h);
+            (&c.id, &c.json).hash(h);
+        }
+        Block::Delegate(c) => {
+            5u8.hash(h);
+            c.hash(h);
+        }
     }
 }
 

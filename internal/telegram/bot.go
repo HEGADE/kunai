@@ -29,6 +29,10 @@ type Bot struct {
 	api      *Client
 	token    string
 	watchers map[int64]context.CancelFunc // chat id -> stop its event pump
+
+	// charts holds render_chart inputs between the call and its answer, keyed
+	// by tool_use id; see chartCall.
+	charts chartCalls
 }
 
 // New builds a bot over a store. Call Run to start it.
@@ -702,6 +706,17 @@ func (b *Bot) dispatchEvent(ctx context.Context, chatID int64, reply *stream, ty
 			typing.Stop()
 		}
 		return
+	case session.EvAssistant:
+		b.charts.note(ev)
+	case session.EvToolResult:
+		if table, ok := b.charts.answer(ev); ok {
+			// Into the reply, where the chart sits in the app, rather than as a
+			// message of its own that would land above the prose still streaming.
+			if table != "" {
+				reply.Append(ctx, "\n\n"+table+"\n\n")
+			}
+			return
+		}
 	case session.EvResult:
 		// The turn is over: stop pretending to type, then land the reply before
 		// reporting how it went.

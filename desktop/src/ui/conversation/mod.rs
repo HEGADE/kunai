@@ -31,6 +31,8 @@ mod cards;
 mod sheet;
 mod pointer;
 mod userfold;
+mod chart;
+mod delegate;
 use rows::*;
 use cards::*;
 
@@ -80,6 +82,8 @@ pub enum ConversationEvent {
     /// A subagent on the agents card was clicked: show what it did (its
     /// trace), by the Agent call that started it.
     OpenAgent(Id),
+    /// A delegate card's Open: show the session doing the delegated work.
+    OpenSession(Id),
     /// A question card has just appeared. The shell answers with
     /// `focus_question` when nothing is being typed in the composer, so the
     /// number keys pick at once without taking a half-written message.
@@ -133,6 +137,12 @@ pub struct ConversationView {
     user_open: HashSet<u64>,
     /// The changed-file row under the pointer, which shows its actions.
     file_hover: Option<(u64, u64)>,
+    /// The chart under the pointer and its hover slot, by tool call id.
+    chart_hover: Option<(String, usize)>,
+    /// Charts whose spec the reader opened, by tool call id.
+    chart_spec_open: HashSet<String>,
+    /// Delegate cards whose task or reply the reader opened, by tool call id.
+    delegate_open: HashMap<String, bool>,
     /// When the current conversation arrived, so running clocks can tick
     /// between updates.
     received: Instant,
@@ -192,6 +202,9 @@ impl ConversationView {
             changes_all: HashSet::new(),
             user_open: HashSet::new(),
             file_hover: None,
+            chart_hover: None,
+            chart_spec_open: HashSet::new(),
+            delegate_open: HashMap::new(),
             received: Instant::now(),
             sel: Rc::new(RefCell::new(Selection::default())),
             focus: OnceCell::new(),

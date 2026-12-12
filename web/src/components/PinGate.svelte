@@ -124,7 +124,7 @@
     padding: 10px 14px;
     border-radius: var(--r-sm);
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-size: 13.5px;
     font-weight: 550;
   }

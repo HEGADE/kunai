@@ -18,6 +18,7 @@ mod agenttrace_parts;
 mod fleet;
 mod notify;
 mod home;
+mod astrapop;
 pub mod input;
 mod net;
 mod overlay;
@@ -183,6 +184,15 @@ pub struct Shell {
     folded: crate::api::sidebartree::Overrides,
     /// Folders showing all their past sessions rather than the newest few.
     expanded: std::collections::HashSet<String>,
+    /// "View all sessions": every group open, no previews (sessions.rs).
+    view_all: bool,
+    /// What a fold that ended "View all" left open; never saved.
+    kept_open: std::collections::HashSet<String>,
+    /// The machines and folders open in the last drawn tree.
+    open_keys: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Sessions whose turn finished while nobody was looking, and when
+    /// (unix ms): unread until opened.
+    unread: HashMap<String, i64>,
     /// Quota per (machine, account), read when an account menu opens. Keyed
     /// by machine because two machines give one name ("Claude") to two
     /// different logins: keyed by name alone, the Mac's signed-out Claude was
@@ -238,6 +248,9 @@ pub struct Shell {
     home: HomeState,
     overlay: Option<Overlay>,
     poll_task: Option<Task<()>>,
+    /// Counts reads of the hub's registry, so an answer that lands after a
+    /// newer one is dropped rather than undoing it (fleet.rs).
+    registry_reads: u64,
     /// Seconds the clock task has counted (see `tick`).
     ticks: u64,
     _subscriptions: Vec<Subscription>,
@@ -277,7 +290,7 @@ impl Shell {
     pub fn new(opts: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let conversation = cx.new(|_| ConversationView::new(Conversation::default()));
         let composer = cx.new(|_| Composer::new());
-        let home_composer = cx.new(|_| Composer::new());
+        let home_composer = cx.new(|_| Composer::embedded());
         let subscriptions = vec![
             cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| this.on_composer(ev, cx)),
             cx.subscribe(&home_composer, |this, _, ev: &ComposerEvent, cx| this.on_home_composer(ev, cx)),
@@ -300,6 +313,11 @@ impl Shell {
             cx.observe_window_activation(window, |this: &mut Shell, window, cx| {
                 if window.is_window_active() {
                     crate::update::on_activate(cx);
+                    // Coming back to the window is when a machine that
+                    // returned while nobody looked is most worth showing.
+                    if this.fixture_rows.is_none() && this.client.is_some() {
+                        this.refresh_machines(cx);
+                    }
                     // Back from System Settings: a permission switched on
                     // there turns its row On now, not on the next beat.
                     if this.settings_open()
@@ -345,6 +363,10 @@ impl Shell {
                 crate::api::sidebartree::Overrides { open: c.expanded.into_iter().collect(), closed: c.collapsed.into_iter().collect() }
             },
             expanded: Default::default(),
+            view_all: false,
+            kept_open: Default::default(),
+            open_keys: Default::default(),
+            unread: HashMap::new(),
             quotas: HashMap::new(),
             account_move: None,
             move_seq: 0,
@@ -383,6 +405,7 @@ impl Shell {
             },
             overlay: None,
             poll_task: None,
+            registry_reads: 0,
             ticks: 0,
             _subscriptions: subscriptions,
             _tasks: Vec::new(),
@@ -446,16 +469,40 @@ impl Shell {
         self.view_client = client.clone();
         self.poll_hub(client, cx);
         self.refresh_machines(cx);
+        // The registry is read again on a beat, not once. It used to be read
+        // at start and when the account card or Add a machine opened, so a
+        // machine the hub did not name at that moment (it was down long
+        // enough for discovery to let it go, or the hub had only just booted
+        // and not scanned yet) stayed out of the sidebar for the life of the
+        // window, while the hub listed it online again a minute later.
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(fleet::REGISTRY_EVERY).await;
+                if this.update(cx, |this, cx| this.refresh_machines(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Reads the hub's registry (it lives on the machine the app was started
-    /// against) and polls whatever it names.
+    /// against) and polls whatever it names. A hub that does not answer
+    /// changes nothing: the fleet as last read stays, each machine's own
+    /// poll saying whether it answers.
     pub(super) fn refresh_machines(&mut self, cx: &mut Context<Self>) {
         let hub = Client::new(&self.home_server);
+        self.registry_reads += 1;
+        let read = self.registry_reads;
         cx.spawn(async move |this, cx| {
             let res = cx.background_spawn(async move { hub.machines() }).await;
             if let Ok(m) = res {
-                let _ = this.update(cx, |this, cx| this.set_machines(m, cx));
+                let _ = this.update(cx, |this, cx| {
+                    // Two reads in flight can land out of order; only the
+                    // newest may say who is in the fleet.
+                    if read == this.registry_reads {
+                        this.set_machines(m, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -466,20 +513,54 @@ impl Shell {
         self.fixture_rows = Some(model::fixture_sessions());
         self.selected = Some("s1".into());
         self.screen = Screen::Session;
-        self.stats.hostname = "linux".into();
-        // The window runs on the Mac (the hub) and is pointed at Linux, with
-        // a third machine that is not answering: the case that is hardest to
-        // read, so the account card is drawn for it.
-        self.machines = vec![
-            net::Machine { id: "mac".into(), label: "subrahmanyas-MacBook-Pro".into(), url: String::new(), is_self: true },
-            net::Machine { id: "linux".into(), label: "linux".into(), url: "https://linux.example.ts.net:8443".into(), is_self: false },
-            net::Machine { id: "ubuntu".into(), label: "ubuntu".into(), url: "https://ubuntu.example.ts.net".into(), is_self: false },
-        ];
-        self.target = "linux".into();
-        self.lists.insert("ubuntu".into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
+        // The approved sidebar's busy sample (api/busyfixture.rs): the window
+        // runs on the Mac, with four more machines, one still being asked and
+        // one not answering, and work waiting and running on three of them.
+        self.stats.hostname = "subrahmanyas-MacBook".into();
+        self.machines = crate::api::busyfixture::MACHINES
+            .iter()
+            .map(|m| net::Machine {
+                id: if m.is_self { "mac".into() } else { m.key.into() },
+                label: m.label.into(),
+                url: m.url.into(),
+                is_self: m.is_self,
+                reach: match m.reach {
+                    crate::api::reach::Reach::Online => "online".into(),
+                    crate::api::reach::Reach::Offline => "offline".into(),
+                    crate::api::reach::Reach::Unknown => "unknown".into(),
+                },
+            })
+            .collect();
+        self.target = String::new();
+        for m in crate::api::busyfixture::MACHINES.iter() {
+            match m.reach {
+                crate::api::reach::Reach::Online => {
+                    let stats = Stats { hostname: m.label.into(), ..Default::default() };
+                    self.lists.insert(m.key.into(), fleet::MachineLists { heard: true, stats: Some(stats), ..Default::default() });
+                }
+                crate::api::reach::Reach::Offline => {
+                    self.lists.insert(m.key.into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
+                }
+                crate::api::reach::Reach::Unknown => {}
+            }
+        }
+        let (live, history) = crate::api::busyfixture::sample(now_ms());
+        // The picture of the app starts from the design's disclosure, not
+        // from whatever this computer's own sidebar has folded.
+        self.folded = Default::default();
+        if let Some(m) = live.iter().find(|m| m.id == crate::api::busyfixture::UNREAD) {
+            self.unread.insert(m.id.clone(), m.turn_ended_at);
+        }
+        self.live = live;
+        self.history = history;
+        self.stats.model_versions.insert("opus".into(), "5.5".into());
+        self.home.project = self.project_choices().into_iter().next();
+        for p in self.project_choices() {
+            self.home.is_repo.insert(p, true);
+        }
         self.usage = Some(Usage {
             session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
-            cli: "work".into(),
+            cli: "Claude".into(),
             ..Default::default()
         });
         let (running, model_label, effort) = (conv.running, conv.model_label.clone(), conv.effort_label.clone());
@@ -559,6 +640,7 @@ impl Shell {
 
     fn open_session(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_string());
+        self.unread.remove(id);
         self.screen = Screen::Session;
         if !self.tabs.iter().any(|t| t == id) {
             self.tabs.push(id.to_string());
@@ -734,6 +816,7 @@ impl Shell {
         let Some(open) = self.open.as_ref() else { return };
         let built = std::time::Instant::now();
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        self.link_delegates(&mut conv);
         crate::perf::since(crate::perf::Counter::BuildMicros, built);
         // Pictures, checkpoints and uploads go to the session's own server.
         let server = self.session_client(&open.id).map(|c| c.base().to_string());
@@ -848,6 +931,20 @@ impl Shell {
 
     /// The brand of an account as `machine` describes it: two machines can
     /// give one name to different things.
+    /// Point each delegate card at the session it started, found in the live
+    /// list by the tool call id the server tagged the child with.
+    fn link_delegates(&self, conv: &mut crate::model::Conversation) {
+        for turn in &mut conv.turns {
+            for b in &mut turn.blocks {
+                let crate::model::Block::Delegate(card) = b else { continue };
+                let Some(m) = self.live.iter().find(|m| m.delegate.as_ref().is_some_and(|d| d.tool_use_id == card.tool_id)) else { continue };
+                let tag = m.delegate.clone().unwrap_or_default();
+                let since = (m.turn_started_at > 0).then_some(m.turn_started_at);
+                crate::api::chat::delegate::with_child(std::sync::Arc::make_mut(card), &m.id, &tag, since);
+            }
+        }
+    }
+
     pub(super) fn brand_on(&self, machine: &str, cli: &str) -> Brand {
         let stats = self.stats_on(machine);
         brand::brand_of(
@@ -1120,6 +1217,7 @@ impl Shell {
                 self.push_conversation(cx);
             }
             ConversationEvent::LoadOlder => self.load_older(cx),
+            ConversationEvent::OpenSession(id) => self.open_session(&id.to_string(), cx),
             ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string(), all: false }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
             // In kunai's words, with the way to Accounts on the toast itself.
@@ -1425,6 +1523,7 @@ impl Shell {
     }
 
     fn select_row(&mut self, row: &SessionSummary, cx: &mut Context<Self>) {
+        self.unread.remove(&*row.id);
         if self.fixture_rows.is_some() {
             self.selected = Some(row.id.to_string());
             self.screen = Screen::Session;
@@ -1537,16 +1636,6 @@ impl Shell {
 
     /// The sidebar, by the web's rules (see api::sidebar).
     fn sidebar_model(&self) -> crate::api::sidebar::Sidebar {
-        use crate::api::sidebar::{Group, Sidebar};
-        if let Some(rows) = &self.fixture_rows {
-            let (working, recent): (Vec<_>, Vec<_>) = rows.iter().cloned().partition(|r| r.state != SessionState::Ended);
-            return Sidebar {
-                working,
-                groups: vec![Group { label: "kunai".into(), named: false, other: false, working: false, touched_ms: 0, rows: recent, live: false, path: "~/coding/kunai".into() }],
-                more: true,
-                ..Default::default()
-            };
-        }
         self.sidebar_for(self.machine_filter.clone())
     }
 
@@ -1585,6 +1674,20 @@ impl Shell {
             })
             .collect();
         let mut sb = crate::api::sidebar::build(&live, &history, &machine, now_ms());
+        // A delegated session sits right after the session that asked for it.
+        let parents: HashMap<&str, &str> = self
+            .live
+            .iter()
+            .map(|m| (m.id.as_str(), m.parent.as_str()))
+            .chain(self.history.iter().map(|h| (h.id.as_str(), h.parent.as_str())))
+            .filter(|(_, p)| !p.is_empty())
+            .collect();
+        if !parents.is_empty() {
+            for g in &mut sb.groups {
+                let rows = std::mem::take(&mut g.rows);
+                g.rows = crate::api::sidebar::nest_delegates(rows, |id| parents.get(id).copied().unwrap_or("").to_string());
+            }
+        }
         if let Some(r) = &self.resuming {
             for row in sb.groups.iter_mut().flat_map(|g| g.rows.iter_mut()).chain(sb.pinned.iter_mut()) {
                 if &*row.id == r.as_str() {
@@ -1687,7 +1790,7 @@ impl Shell {
     /// after the rail, the window buttons and the toggle when it is closed
     /// (topbar.rs).
     pub(super) fn title_x(&self, window: &Window) -> f32 {
-        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) + 32. + 6. } else { 268. + 16. }
+        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) } else { sidebar::SIDEBAR_W + 16. }
     }
 
     /// A point just under the top bar, `x` from the left of the window.
@@ -1725,6 +1828,8 @@ fn debug_dump(conv: &Conversation, status: ConnStatus) {
                 }
                 Block::Diff(d) => out.push_str(&format!("    diff: {} +{} -{}\n", d.path, d.added, d.removed)),
                 Block::Thinking(t) => out.push_str(&format!("    thinking: {:?}\n", t.chars().take(80).collect::<String>())),
+                Block::Chart(c) => out.push_str(&format!("    chart: {:?} {:?}\n", c.spec.kind, c.spec.title)),
+                Block::Delegate(c) => out.push_str(&format!("    delegate: {} {} {:?}\n", c.account, c.status, c.child)),
             }
         }
     }
@@ -1814,7 +1919,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
-        let side_bg = theme::calm().side;
+        let side_bg = theme::astra().side;
         // Open or folded, the sidebar runs the full height (its top holds the
         // window buttons on a Mac) and the page beside it carries the top bar.
         let (sidebar, main) = if self.collapsed {
@@ -1827,7 +1932,7 @@ impl Render for Shell {
                 .bg(t.canvas)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
-            (Some(self.render_rail(cx)), page)
+            (Some(self.render_rail(window, cx)), page)
         } else {
             let page = div()
                 .flex_1()
@@ -1839,7 +1944,7 @@ impl Render for Shell {
                 // The sidebar is a shade warmer than the page and the page starts at a
                 // hairline, so the two read as separate places without a heavy rule.
                 .border_l_1()
-                .border_color(theme::calm().side_line)
+                .border_color(theme::astra().rule)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
             (Some(self.render_open_sidebar(window, cx)), page)

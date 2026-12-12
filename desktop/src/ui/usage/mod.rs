@@ -755,7 +755,7 @@ impl UsageView {
                     .text_size(px(12.5))
                     .line_height(px(19.))
                     .text_color(t.text2)
-                    .child("What these tokens would have cost at API rates. Not what you were billed \u{2014} this work ran on subscriptions."),
+                    .child("What these tokens would have cost at API rates. It is not your bill: this work ran on subscriptions."),
             );
 
         let work = match d_work {

@@ -244,15 +244,15 @@
   /* The change. Blue, because blue means "something you are going to do" here and
      that is the same idea as an accepted finding. */
   .patch {
-    border: 1px solid #23303f;
+    border: 1px solid var(--x-go-edge);
     border-radius: 10px;
     overflow: hidden;
-    background: #0b0d10;
+    background: var(--x-panel);
     margin: 10px 0;
   }
   .ptitle {
     padding: 9px 12px;
-    border-bottom: 1px solid #1c2531;
+    border-bottom: 1px solid var(--x-go-edge);
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--x-go-lit);
@@ -270,7 +270,7 @@
     padding: 0 10px;
   }
   .pl.add {
-    background: rgba(110, 155, 255, 0.09);
+    background: var(--x-go-wash);
   }
   .pl.del {
     background: var(--x-accent-wash);
@@ -285,7 +285,7 @@
     color: var(--x-go);
   }
   .pl.del .psign {
-    color: #b0634a;
+    color: var(--x-accent-dim);
   }
   /* A wrapped line has to read as one line.
      Code four levels deep in a 344px rail wraps three or four times, and with
@@ -301,7 +301,7 @@
     color: var(--x-ink-4);
   }
   .pl.del .ptext {
-    color: #8e8a92;
+    color: var(--x-mute);
   }
   .sugg {
     margin: 0;
@@ -472,7 +472,7 @@
   }
   .accept {
     border: 1px solid var(--x-go-edge);
-    background: rgba(110, 155, 255, 0.12);
+    background: var(--x-go-wash);
     color: var(--x-go-ink);
     font-weight: 500;
   }
@@ -489,7 +489,7 @@
     border-color: var(--x-edge-lit);
   }
   .k {
-    color: #8aa0c6;
+    color: var(--x-go-ink);
   }
   .dismiss .k {
     color: var(--x-dim);

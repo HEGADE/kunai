@@ -375,8 +375,8 @@
             {/if}
             <div class="spacer"></div>
             <p class="hnote">
-              What these tokens would have cost at API rates. Not what you were billed —
-              this work ran on subscriptions.
+              What these tokens would have cost at API rates. It is not your bill: this
+              work ran on subscriptions.
             </p>
           </div>
 
@@ -884,6 +884,7 @@
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border);
+    background: var(--panel);
     border-radius: var(--r-lg);
     padding: 18px 18px 16px;
   }
@@ -951,6 +952,7 @@
     justify-content: center;
     gap: 4px;
     border: 1px solid var(--border);
+    background: var(--panel);
     border-radius: var(--r-lg);
     padding: 14px 16px;
     min-width: 0;
@@ -973,6 +975,7 @@
   /* --- cards --- */
   .card {
     border: 1px solid var(--border);
+    background: var(--panel);
     border-radius: var(--r-lg);
     padding: 15px 16px 16px;
     margin-bottom: 14px;
@@ -1160,10 +1163,10 @@
     transform: translateX(-50%);
     z-index: 5;
     padding: 9px 11px 10px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: 10px;
-    box-shadow: 0 12px 30px -14px rgba(0, 0, 0, 0.9);
+    box-shadow: var(--shadow-pop);
     pointer-events: none;
   }
   .tday {

@@ -107,7 +107,8 @@ enum Fail {
 enum View {
     Offer(Legacy),
     Waiting(Legacy),
-    Running { at: Phase, phases: Vec<Phase>, back: bool },
+    /// `doing` is the step under way, in a sentence (Step::doing).
+    Running { at: Phase, phases: Vec<Phase>, back: bool, doing: &'static str },
     /// What was looked at once it worked: whether the session list answers
     /// from the new server, and whether the phone link answered (None when
     /// there is no phone link to look at).
@@ -150,10 +151,24 @@ async fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) ->
 /// all unless this is the app with its server inside (a development build is
 /// left exactly as it was).
 pub fn check_on_launch(cx: &mut App) {
+    check(false, cx);
+}
+
+/// The launch check, or the same look asked for by a person (`asked`:
+/// Settings > App > Move in, or Try again on a failure). Asked, it always
+/// answers: a finding that needs nothing done is said in a toast rather than
+/// silently, and a move that was left half done is finished on the sheet
+/// where it can be watched, instead of quietly in the background.
+pub(super) fn check(asked: bool, cx: &mut App) {
     if let Ok(kind) = std::env::var("KUNAI_DESKTOP_SERVER_SHEET") {
         return preview(&kind, cx);
     }
-    let Some(paths) = crate::local::paths() else { return };
+    let Some(paths) = crate::local::paths() else {
+        if asked {
+            crate::ui::shell::toast::error(cx, "kunai was not moved", Some("This app cannot tell where your home folder is.".into()));
+        }
+        return;
+    };
     let Some(bin) = paths.server_bin.clone() else { return };
     if !crate::local::settled(&bin) {
         eprintln!("kunai: running from {}; the server is set up once the app is in Applications", bin.display());
@@ -171,18 +186,32 @@ pub fn check_on_launch(cx: &mut App) {
         .await;
         eprintln!("kunai: server on this Mac: {situation:?}");
         match situation {
+            // Asked for a move and found nothing to take over: what is left of
+            // a move that stopped half way, the old service file already set
+            // aside, with the app's server not registered or not answering.
+            // Finished in the open: start it (again) and wait for it.
+            Situation::Fresh | Situation::Ours { answering: false } if asked => {
+                let steps = system::plan_for(&Situation::Fresh, &probe, &paths);
+                let port = crate::local::options::port_of(system::existing_options(&paths).as_ref().and_then(|o| o.flag("addr")));
+                cx.update(|cx| {
+                    let e = show(View::Running { at: Phase::Start, phases: vec![Phase::Start], back: false, doing: "" }, paths, false, cx);
+                    e.update(cx, |this, cx| this.run_steps(steps, Some(After { port, phone: None }), cx));
+                });
+            }
             Situation::Fresh => {
                 let steps = system::plan_for(&Situation::Fresh, &probe, &paths);
                 let p2 = paths.clone();
                 let s2 = steps.clone();
                 let res = on_thread(move || handover::run(&s2, &mut system::Mac { paths: p2 }, |_| {})).await;
+                let p3 = paths.clone();
+                let kept = on_thread(move || system::kept(&p3)).await;
                 cx.update(|cx| match res {
                     Err(failure) => {
                         let at = steps[failure.step].phase();
                         show(View::Failed { kind: Fail::Fresh, at, failure }, paths, false, cx);
                     }
                     Ok(()) => {
-                        background::set(Some(RunsFrom::App { kept: None }), cx);
+                        background::set(Some(RunsFrom::App { kept }), cx);
                         if probe.claude.is_none() {
                             show(View::ClaudeMissing, paths, false, cx);
                         }
@@ -207,11 +236,21 @@ pub fn check_on_launch(cx: &mut App) {
                     cx.notify();
                 });
             }
-            Situation::Ours { .. } => {
+            Situation::Ours { answering } => {
                 let kept = on_thread(move || system::kept(&paths)).await;
-                cx.update(|cx| background::set(Some(RunsFrom::App { kept }), cx));
+                cx.update(|cx| {
+                    background::set(Some(RunsFrom::App { kept }), cx);
+                    if asked {
+                        let detail = (!answering).then(|| "It is starting, and answers in a moment.".to_string());
+                        crate::ui::shell::toast::info(cx, "kunai already runs inside this app", detail);
+                    }
+                });
             }
-            Situation::LeaveAlone(_) => {}
+            Situation::LeaveAlone(why) => {
+                if asked {
+                    cx.update(|cx| crate::ui::shell::toast::error(cx, "kunai was not moved", Some(why)));
+                }
+            }
         }
     })
     .detach();
@@ -241,7 +280,7 @@ fn preview(kind: &str, cx: &mut App) {
         "none" => return,
         "busy" => (View::Offer(old), Some(2)),
         "waiting" => (View::Waiting(old), Some(2)),
-        "running" => (View::Running { at: Phase::Start, phases: all, back: false }, None),
+        "running" => (View::Running { at: Phase::Start, phases: all, back: false, doing: "Waiting for kunai to answer. The first start can take up to a minute." }, None),
         "done" => (View::Done { sessions: true, phone: Some(true) }, None),
         "done-quiet" => (View::Done { sessions: true, phone: Some(false) }, None),
         "done-local" => (View::Done { sessions: false, phone: None }, None),
@@ -260,7 +299,7 @@ fn preview(kind: &str, cx: &mut App) {
         "move" => (View::MoveToApplications { disk_image: true }, None),
         "move-download" => (View::MoveToApplications { disk_image: false }, None),
         "back" => (View::ConfirmBack(kept), Some(0)),
-        "moving-back" => (View::Running { at: Phase::Start, phases: vec![Phase::Stop, Phase::Start], back: true }, None),
+        "moving-back" => (View::Running { at: Phase::Start, phases: vec![Phase::Stop, Phase::Start], back: true, doing: "Asking macOS to start the Terminal install." }, None),
         "moved-back" => (View::MovedBack, None),
         "back-failed" => (
             View::Failed {
@@ -284,7 +323,8 @@ fn count_working(port: u16) -> Option<usize> {
 
 /// What the thread working through the steps reports.
 enum Msg {
-    At(Phase),
+    /// The phase under way, and the step within it in a sentence.
+    At(Phase, &'static str),
     /// Whether the session list answered, and the phone link (View::Done).
     Done(bool, Option<bool>),
     Failed(Phase, Failure),
@@ -355,9 +395,38 @@ impl ServerSetup {
     fn switch(&mut self, cx: &mut Context<Self>) {
         let Some(old) = self.legacy().cloned() else { return };
         self._wait = None;
-        let steps: Vec<Step> = handover::handover_plan(&old, self.loaded, &self.paths);
         let phone = old.carried(&self.paths).flag("public-url").map(|u| format!("{}/api/stats", u.trim_end_matches('/')));
-        self.run_steps(steps, Some(After { port: old.port(), phone }), cx);
+        let after = After { port: old.port(), phone };
+        if std::env::var_os("KUNAI_DESKTOP_SERVER_SHEET").is_some() {
+            let steps = handover::handover_plan(&old, self.loaded, &self.paths);
+            return self.run_steps(steps, Some(after), cx);
+        }
+        // Whether launchd has the old service is asked again now, not taken
+        // from when the sheet opened: an offer can sit open for a while, and
+        // a plan made for a service that has since come or gone either stops
+        // nothing (and ours loses the port to it) or waits on nothing.
+        let provisional = handover::handover_plan(&old, self.loaded, &self.paths);
+        let mut phases: Vec<Phase> = provisional.iter().map(Step::phase).collect();
+        phases.dedup();
+        self.view = View::Running { at: phases[0], phases, back: false, doing: provisional[0].doing() };
+        cx.notify();
+        let target = self.paths.service_target(crate::local::OLD_LABEL);
+        cx.spawn(async move |this, cx| {
+            let loaded = on_thread(move || system::is_loaded(&target)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.loaded = loaded;
+                let steps = handover::handover_plan(&old, loaded, &this.paths);
+                this.run_steps(steps, Some(after), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Try again on a failure: the same look as the launch check, asked for,
+    /// so it finishes whatever the failed attempt left.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        close(cx);
+        check(true, cx);
     }
 
     /// Back to the kept Terminal install.
@@ -401,19 +470,19 @@ impl ServerSetup {
             phases.push(Phase::Check);
         }
         self.details = false;
-        self.view = View::Running { at: phases[0], phases, back };
+        self.view = View::Running { at: phases[0], phases, back, doing: steps.first().map(Step::doing).unwrap_or_default() };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
         let paths = self.paths.clone();
         std::thread::spawn(move || {
             let res = handover::run(&steps, &mut system::Mac { paths }, |i| {
-                let _ = tx.unbounded_send(Msg::At(steps[i].phase()));
+                let _ = tx.unbounded_send(Msg::At(steps[i].phase(), steps[i].doing()));
             });
             let msg = match (res, after) {
                 (Ok(()), None) => Msg::Done(false, None),
                 (Ok(()), Some(a)) => {
                     let sessions = count_working(a.port).is_some();
                     let phone = a.phone.map(|url| {
-                        let _ = tx.unbounded_send(Msg::At(Phase::Check));
+                        let _ = tx.unbounded_send(Msg::At(Phase::Check, "Checking that your phone link answers."));
                         system::answers_as_app(&url, PHONE_SECS)
                     });
                     Msg::Done(sessions, phone)
@@ -428,9 +497,10 @@ impl ServerSetup {
                 let finished = matches!(msg, Msg::Done(..));
                 let _ = this.update(cx, |this, cx| {
                     match msg {
-                        Msg::At(p) => {
-                            if let View::Running { at, .. } = &mut this.view {
+                        Msg::At(p, now) => {
+                            if let View::Running { at, doing, .. } = &mut this.view {
                                 *at = p;
+                                *doing = now;
                             }
                         }
                         Msg::Done(sessions, phone) => this.view = if back { View::MovedBack } else { View::Done { sessions, phone } },

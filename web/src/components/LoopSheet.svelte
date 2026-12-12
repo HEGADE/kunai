@@ -242,7 +242,7 @@
     height: 40px;
     border-radius: var(--r);
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-weight: 600;
     font-size: 13.5px;
   }

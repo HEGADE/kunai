@@ -150,6 +150,9 @@ type Options struct {
 	// as --disallowedTools. Spawn-time, like everything else here, so changing it
 	// means respawning the process.
 	DisallowedTools []string
+	// MCPServers are in-process MCP servers offered to the model, announced in
+	// the initialize request and answered over the control channel (mcp.go).
+	MCPServers []MCPServer
 	// ForkSession resumes Resume as a copy under SessionID, leaving the
 	// original transcript untouched; ResumeAt is the message the copy branches
 	// from (optional). See args.
@@ -313,7 +316,7 @@ func (s *Session) Start(ctx context.Context) error {
 	// frames — callers may enqueue user turns while the process is still
 	// booting, and initialize must reach the CLI first.
 	s.initID = randHex(8)
-	if err := json.NewEncoder(stdin).Encode(ControlRequest{Type: TypeControlRequest, RequestID: s.initID, Request: InitializeRequest{Subtype: SubInitialize}}); err != nil {
+	if err := json.NewEncoder(stdin).Encode(ControlRequest{Type: TypeControlRequest, RequestID: s.initID, Request: InitializeRequest{Subtype: SubInitialize, SDKMCPServers: mcpNames(s.opts.MCPServers)}}); err != nil {
 		s.Close()
 		return fmt.Errorf("write initialize: %w", err)
 	}
@@ -517,7 +520,12 @@ func (s *Session) route(env Envelope, raw json.RawMessage) {
 				Suggestions: body.PermissionSuggestions,
 			}})
 		}
-		// Other CLI-originated control requests (rewind, mcp, dialogs) are not
+		if body.Subtype == SubMCPMessage {
+			// Off the read loop: a tool call may take a moment, and stdout
+			// must keep draining meanwhile.
+			go s.handleMCP(env.RequestID, body)
+		}
+		// Other CLI-originated control requests (rewind, dialogs) are not
 		// handled yet; the CLI tolerates no response for these in our flows.
 
 	case TypeControlResponse:

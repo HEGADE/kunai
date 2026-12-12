@@ -156,9 +156,9 @@
     max-width: 46ch;
     padding: 4px 9px;
     border-radius: var(--r-sm);
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
-    box-shadow: 0 12px 30px -14px rgba(0, 0, 0, 0.8);
+    box-shadow: var(--shadow-pop);
     font-size: 11.5px;
     line-height: 1.35;
     color: var(--text-2);

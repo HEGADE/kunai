@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hegade/kunai/internal/claude"
+	"github.com/hegade/kunai/internal/delegate"
 	"github.com/hegade/kunai/internal/project"
 	"github.com/hegade/kunai/internal/session"
 )
@@ -60,6 +61,10 @@ type HistoryEntry struct {
 	// sessions are throwaway probes (a test's temp dir), and a client cannot
 	// stat a path on another machine, so the server answers it.
 	CwdGone bool `json:"cwd_gone,omitempty"`
+	// Parent and Delegate mark a session another session delegated, mirroring
+	// Meta.Parent and Meta.Delegate. See internal/delegate.
+	Parent   string               `json:"parent,omitempty"`
+	Delegate *session.DelegateTag `json:"delegate,omitempty"`
 }
 
 // claudeRoot is the transcripts folder for a Claude config dir. An empty configDir
@@ -101,6 +106,10 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		over = s.sessionMeta.all()
 	}
 	entries := s.pastSessions(limit)
+	var delegated map[string]delegate.Run
+	if s.delegates != nil {
+		delegated = s.delegates.All()
+	}
 	for i := range entries {
 		// A past session in a worktree still groups under its repository, so long
 		// as the worktree is still there to say so.
@@ -118,6 +127,16 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			// Named from the record rather than from its first prompt, which for a
 			// review is the wrapper kunai drove it with and reads as machinery.
 			entries[i].Title = reviewTitle(rec)
+		}
+		// A delegated session keeps its parent once it is history, so Recent
+		// still shows it under the session that asked for it, named for what it
+		// was asked rather than by the wrapper kunai framed the task in.
+		if run, ok := delegated[entries[i].ID]; ok {
+			entries[i].Parent = run.Parent
+			entries[i].Delegate = delegateTag(run)
+			if run.Title != "" {
+				entries[i].Title = run.Title
+			}
 		}
 		if o, ok := over[entries[i].ID]; ok {
 			if o.Name != "" {
@@ -144,7 +163,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 // are the opposite of boilerplate: they are what was asked, in the shape kunai
 // asks it.
 func ourWrapper(text string) bool {
-	return strings.HasPrefix(text, "<kunai-review>") || strings.HasPrefix(text, "<loop-iteration")
+	return strings.HasPrefix(text, "<kunai-review>") || strings.HasPrefix(text, "<loop-iteration") || delegate.IsFrame(text)
 }
 
 // scanHistory walks each account's <configDir>/projects/*/<sessionId>.jsonl

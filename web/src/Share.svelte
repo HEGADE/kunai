@@ -435,10 +435,10 @@
     padding: 7px 13px;
     border-radius: 100px;
     border: 1px solid var(--border-2);
-    background: var(--panel-2);
+    background: var(--pop-bg);
     color: var(--text-2);
     font-size: 12.5px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--shadow-pop);
   }
   .jump:hover {
     color: var(--text);
@@ -476,13 +476,13 @@
     border-color: var(--border-2);
   }
   .msg.reply {
-    font-family: var(--serif);
+    font-family: var(--reply);
     /* Ligatures are off globally so code renders as the characters it is made
        of; serif prose at 15.5px is the one place they are large enough to see,
        so they come back here. Code inside this block sets .mono and turns them
        off again. */
-    font-variant-ligatures: common-ligatures;
-    font-size: 15.5px;
+    font-variant-ligatures: var(--reply-liga);
+    font-size: var(--reply-size);
     line-height: 1.62;
   }
   .working {
@@ -576,7 +576,7 @@
     display: flex;
     flex-direction: column;
     background: var(--panel-2);
-    border: 1px solid #64666c;
+    border: 1px solid var(--launch-line);
     border-radius: 16px;
     padding: 12px 14px 9px;
   }
@@ -658,7 +658,7 @@
   }
   .go {
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
   }
   .go:disabled {
     opacity: 0.5;

@@ -200,7 +200,7 @@
     padding: 0 12px;
     border-radius: 8px;
     background: var(--text);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-size: 12px;
     font-weight: 600;
   }

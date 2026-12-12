@@ -1,4 +1,4 @@
-// The Settings tree, as data: "This app" and its pages, then every machine
+// The Settings tree, as data: "App" and its pages, then every machine
 // with its own. Pure, so the fold rule and the order are tested without a
 // window; treeview.rs draws what this returns.
 //
@@ -10,6 +10,7 @@
 // whole point of the rule.
 
 use super::Tab;
+use crate::api::reach::Reach;
 use std::collections::HashMap;
 
 /// One machine, as the tree needs it.
@@ -17,7 +18,12 @@ use std::collections::HashMap;
 pub struct TreeMachine {
     pub id: String,
     pub label: String,
-    pub online: bool,
+    /// What is known now: drawn.
+    pub reach: Reach,
+    /// What it sorts by: `reach`, or the remembered state while `reach` is
+    /// unknown, so a machine that was offline last time does not start in
+    /// the middle and then drop. Never drawn.
+    pub order: Reach,
     pub laptop: bool,
     /// The machine the window's server runs on.
     pub is_self: bool,
@@ -25,10 +31,10 @@ pub struct TreeMachine {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
-    /// "This app", always shown and always open.
+    /// "App", always shown and always open.
     App,
     /// A machine's heading: open or folded.
-    Machine { id: String, label: String, online: bool, laptop: bool, is_self: bool, open: bool },
+    Machine { id: String, label: String, reach: Reach, laptop: bool, is_self: bool, open: bool },
     /// A page: one of the app's, or one of a machine's.
     Page { machine: Option<String>, tab: Tab },
 }
@@ -72,6 +78,24 @@ impl Folds {
     }
 }
 
+/// What a machine is called in Settings, and the host name to show quietly
+/// beside it. The machine the app runs on is "This Mac" ("This computer"
+/// elsewhere): under "App", its host name read as a second, different
+/// computer. Every other machine keeps its own name.
+pub fn machine_name(label: &str, is_self: bool) -> (String, Option<String>) {
+    if !is_self {
+        return (label.to_string(), None);
+    }
+    let host = (!label.is_empty() && label != "This machine").then(|| label.to_string());
+    (here_name().to_string(), host)
+}
+
+/// The computer the app runs on, by what it is. Add a machine's tile says
+/// the same (addmachine/art.rs).
+pub fn here_name() -> &'static str {
+    if cfg!(target_os = "macos") { "This Mac" } else { "This computer" }
+}
+
 /// The app's pages, in the tree's order.
 pub const APP_PAGES: [Tab; 4] = [Tab::Appearance, Tab::Voice, Tab::Quick, Tab::Updates];
 /// Every machine's pages, in the tree's order.
@@ -90,11 +114,11 @@ pub fn rows(machines: &[TreeMachine], current: &str, folds: &Folds) -> Vec<Row> 
     // This machine, then the ones that answer, then the ones that do not:
     // the same order as the sidebar's.
     let mut machines: Vec<&TreeMachine> = machines.iter().collect();
-    crate::api::sidebartree::in_machine_order(&mut machines, |m| (m.is_self, !m.online));
+    crate::api::sidebartree::in_machine_order(&mut machines, |m| (m.is_self, m.order));
     for m in machines {
         let open = folds.is_open(&m.id, current);
         out.push(Row {
-            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), online: m.online, laptop: m.laptop, is_self: m.is_self, open },
+            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), reach: m.reach, laptop: m.laptop, is_self: m.is_self, open },
             depth: 0,
             rails: vec![],
             kids: open,
@@ -124,8 +148,8 @@ mod tests {
     use super::*;
 
     fn fleet() -> Vec<TreeMachine> {
-        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: is_self, is_self };
-        vec![m("macbook", true, true), m("linux", true, false), m("ubuntu", false, false)]
+        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: is_self, is_self };
+        vec![m("macbook", Reach::Online, true), m("linux", Reach::Online, false), m("ubuntu", Reach::Offline, false)]
     }
 
     fn open_machines(rows: &[Row]) -> Vec<String> {
@@ -141,7 +165,7 @@ mod tests {
     fn only_the_current_machine_is_open() {
         let rows = rows(&fleet(), "macbook", &Folds::default());
         assert_eq!(open_machines(&rows), ["macbook"]);
-        // This app and its four pages, three machine headings, one machine's six pages.
+        // App and its four pages, three machine headings, one machine's six pages.
         assert_eq!(rows.len(), 1 + 4 + 3 + 6);
         // The folded ones are a single row each.
         let after_linux: Vec<_> = rows.iter().skip_while(|r| !matches!(&r.node, Node::Machine { id, .. } if id == "linux")).collect();
@@ -151,8 +175,8 @@ mod tests {
 
     #[test]
     fn an_offline_machine_sorts_last() {
-        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: false, is_self };
-        let given = [m("ubuntu", false, false), m("linux", true, false), m("macbook", true, true)];
+        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: false, is_self };
+        let given = [m("ubuntu", Reach::Offline, false), m("linux", Reach::Online, false), m("macbook", Reach::Online, true)];
         let order: Vec<String> = rows(&given, "macbook", &Folds::default())
             .into_iter()
             .filter_map(|r| match r.node {
@@ -164,11 +188,38 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_state_orders_but_is_not_drawn() {
+        // After a restart: nothing has answered yet. ubuntu was offline last
+        // time, so it sorts last at once, but it is drawn as unknown, and so
+        // is linux, which was online last time.
+        let m = |id: &str, order: Reach| TreeMachine { id: id.into(), label: id.into(), reach: Reach::Unknown, order, laptop: false, is_self: false };
+        let given = [m("ubuntu", Reach::Offline), m("linux", Reach::Online)];
+        let heads: Vec<(String, Reach)> = rows(&given, "", &Folds::default())
+            .into_iter()
+            .filter_map(|r| match r.node {
+                Node::Machine { id, reach, .. } => Some((id, reach)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads, [("linux".to_string(), Reach::Unknown), ("ubuntu".to_string(), Reach::Unknown)]);
+    }
+
+    #[test]
     fn this_app_is_always_shown_with_its_pages() {
         let rows = rows(&[], "", &Folds::default());
         assert_eq!(rows[0].node, Node::App);
         let tabs: Vec<Tab> = pages(&rows).into_iter().map(|p| p.1).collect();
         assert_eq!(tabs, [Tab::App, Tab::Appearance, Tab::Voice, Tab::Quick, Tab::Updates]);
+    }
+
+    #[test]
+    fn this_computer_is_named_as_this_computer() {
+        let here = here_name();
+        assert_eq!(machine_name("subrahmanyas-MacBook-Pro", true), (here.to_string(), Some("subrahmanyas-MacBook-Pro".to_string())));
+        // No name yet: nothing to show on hover.
+        assert_eq!(machine_name("This machine", true), (here.to_string(), None));
+        // Every other machine keeps its own name.
+        assert_eq!(machine_name("linux", false), ("linux".to_string(), None));
     }
 
     #[test]

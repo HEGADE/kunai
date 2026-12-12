@@ -56,10 +56,13 @@ pub fn confirm_back(cx: &mut App) {
 }
 
 /// Settings > App, when kunai still runs from the Terminal: the launch
-/// check again, which offers the move.
+/// check again, which offers the move. Asked for, so it always answers:
+/// it used to do nothing at all whenever the look found anything but a
+/// Terminal install to offer, which after a failed move read as a button
+/// that did not work.
 pub fn offer_again(cx: &mut App) {
     if std::env::var_os("KUNAI_DESKTOP_SERVER_SHEET").is_some() {
         return super::preview("offer", cx);
     }
-    super::check_on_launch(cx);
+    super::check(true, cx);
 }

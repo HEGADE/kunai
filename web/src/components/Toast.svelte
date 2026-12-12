@@ -32,7 +32,7 @@
 {#if toasts.items.length}
   <div class="deck" role="status" aria-live="polite">
     {#each toasts.items as t (t.id)}
-      <div class="toast {t.kind}">
+      <div class="toast {t.kind}" class:leaves={t.kind !== 'error'}>
         <span class="mark" aria-hidden="true">
           {#if t.kind === 'error'}
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -75,10 +75,6 @@
               <path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" />
             </svg>
           </button>
-        {:else}
-          <!-- It is going, and it shows how long it has. A message that vanishes
-               with no warning reads as a glitch the first time it happens. -->
-          <span class="fuse" aria-hidden="true"></span>
         {/if}
       </div>
     {/each}
@@ -108,17 +104,33 @@
     align-items: flex-start;
     gap: 11px;
     width: 100%;
-    padding: 12px 12px 12px 13px;
-    border-radius: 10px;
-    /* Its own surface rather than the panel token: this floats over five
-       different screens, one of which (the review) has a register of its own,
-       and a toast that changes colour with the page underneath it looks like
-       part of the page rather than an answer from the app. */
-    border: 1px solid #2a2c33;
-    background: #14161a;
-    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+    padding: 11px 12px 11px 12px;
+    border-radius: 12px;
+    /* The desktop app's alert card: white on the canvas with a hairline edge,
+       and two close shadows rather than one wide one (a single soft shadow big
+       enough to lift the card read as a grey slab around it). On black a
+       hairline does the shadow's job. */
+    border: 1px solid var(--border);
+    background: var(--panel);
+    box-shadow: var(--toast-shadow);
     overflow: hidden;
     animation: drop 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  /* One that leaves on its own fades over its last moment rather than
+     vanishing, which is what says it is going. (It used to burn a hairline
+     along its foot; inside a rounded, bordered card that could only sit on the
+     border, a stray grey line across every toast.) Matches DWELL_MS in
+     lib/toast.svelte.ts. */
+  .toast.leaves {
+    animation:
+      drop 0.18s cubic-bezier(0.2, 0.8, 0.3, 1),
+      leave 0.5s ease-in 3.7s forwards;
+  }
+  @keyframes leave {
+    to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
   }
   @keyframes drop {
     from {
@@ -127,12 +139,9 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .toast {
+    .toast,
+    .toast.leaves {
       animation: none;
-    }
-    .fuse {
-      animation: none;
-      width: 100%;
     }
   }
 
@@ -157,7 +166,7 @@
   }
   .info .mark {
     color: var(--text-3);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--wash);
   }
 
   .body {
@@ -206,27 +215,6 @@
   .x:hover {
     color: var(--text);
     background: var(--panel-3);
-  }
-
-  /* The dwell, drawn. Matches DWELL_MS in lib/toast.svelte.ts; if that changes
-     this has to, which is why the number is named in both places. */
-  .fuse {
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    height: 2px;
-    width: 100%;
-    background: color-mix(in srgb, var(--live) 55%, transparent);
-    transform-origin: left;
-    animation: burn 4.2s linear forwards;
-  }
-  .info .fuse {
-    background: rgba(255, 255, 255, 0.18);
-  }
-  @keyframes burn {
-    to {
-      transform: scaleX(0);
-    }
   }
 
   @media (max-width: 560px) {

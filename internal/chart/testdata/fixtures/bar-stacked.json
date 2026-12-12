@@ -1,0 +1,78 @@
+{
+  "name": "bar, stacked, y domain from the stack totals",
+  "spec": {
+    "type": "bar",
+    "title": "Test runs by outcome",
+    "x": {
+      "field": "day"
+    },
+    "y": {
+      "field": "runs"
+    },
+    "series": {
+      "field": "outcome"
+    },
+    "stack": true,
+    "rows": [
+      {
+        "day": "Mon",
+        "outcome": "pass",
+        "runs": 40
+      },
+      {
+        "day": "Mon",
+        "outcome": "fail",
+        "runs": 3
+      },
+      {
+        "day": "Tue",
+        "outcome": "pass",
+        "runs": 52
+      },
+      {
+        "day": "Tue",
+        "outcome": "fail",
+        "runs": 7
+      },
+      {
+        "day": "Wed",
+        "outcome": "pass",
+        "runs": 47
+      },
+      {
+        "day": "Wed",
+        "outcome": "fail",
+        "runs": 1
+      },
+      {
+        "day": "Wed",
+        "outcome": "skip",
+        "runs": 5
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "nominal",
+    "series": [
+      "pass",
+      "fail",
+      "skip"
+    ],
+    "categories": [
+      "Mon",
+      "Tue",
+      "Wed"
+    ],
+    "yDomain": [
+      0,
+      60
+    ],
+    "yTicks": [
+      "0",
+      "20",
+      "40",
+      "60"
+    ]
+  }
+}

@@ -192,6 +192,52 @@ pub enum Block {
     Diff(FileDiff),
     /// The model's visible reasoning, in mono.
     Thinking(String),
+    /// A chart the agent drew with kunai's render_chart tool: drawn in the
+    /// reply where it was called, never folded into a step group, since a
+    /// chart behind a click is a chart nobody sees.
+    Chart(Arc<crate::ui::chart::Chart>),
+    /// A task this session handed to another account or provider with
+    /// kunai's delegate tool: drawn in the reply, never folded into a step
+    /// group, because it can run for minutes and opens the session doing it.
+    Delegate(Arc<DelegateCard>),
+}
+
+/// How a delegation is going, as the card says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DelegatePhase {
+    #[default]
+    Starting,
+    Working,
+    Answered,
+    Failed,
+    /// Refused before anything started (signed out, out of quota, a shared
+    /// session): the reason is the whole story.
+    Refused,
+    /// The call returned before the answer (it did not wait, or the wait ran
+    /// out) and nothing says how the child is doing now.
+    Detached,
+}
+
+/// A delegate tool call, read from the call's input and its result; the
+/// shell fills in the child session from the live list.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub struct DelegateCard {
+    pub tool_id: String,
+    pub account: String,
+    pub model: String,
+    pub task: String,
+    pub edit: bool,
+    pub phase: DelegatePhase,
+    /// "Answered in 13s", "Working", "Not sent".
+    pub status: String,
+    pub cost: Option<String>,
+    pub reply: String,
+    pub reason: String,
+    /// The child session and when its running turn started (unix ms), once
+    /// the shell has found it.
+    pub child: Option<Id>,
+    pub since_ms: Option<i64>,
+    pub branch: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -395,6 +441,11 @@ pub struct QuestionOption {
 /// The reference screen's conversation (the approved Calm mockup), so either
 /// half can be built and screenshot without a server.
 pub fn fixture() -> Conversation {
+    // KUNAI_FIXTURE=charts swaps in a conversation of agent-drawn charts, so
+    // the chart renderer can be screenshot the same way.
+    if std::env::var("KUNAI_FIXTURE").as_deref() == Ok("charts") {
+        return fixture_charts();
+    }
     let step = |kind, verb: &str, target: &str, note: &str, ok| Step {
         kind,
         verb: verb.into(),
@@ -529,4 +580,53 @@ pub fn fixture_sessions() -> Vec<SessionSummary> {
         s("s7", "Usage page across machines", SessionState::Ended, None),
         s("s8", "Telegram drafts stream", SessionState::Ended, None),
     ]
+}
+
+/// A conversation whose replies are charts the agent drew: one of each kind,
+/// with the shapes that are hardest to draw (grouped, stacked, two series on
+/// time, negative values).
+pub fn fixture_charts() -> Conversation {
+    use serde_json::json;
+    let chart = |id: &str, v: serde_json::Value| Block::Chart(Arc::new(crate::ui::chart::Chart::from_input(id, &v).expect("fixture chart")));
+    let turn = |key: u64, ask: &str, blocks: Vec<Block>| Turn {
+        user: Some(UserMessage { text: ask.into(), attachments: vec![] }),
+        blocks,
+        key,
+        ..Default::default()
+    };
+    let lat = json!({"type": "line", "title": "p95 latency", "x": {"field": "date"}, "y": {"field": "p95", "label": "Latency", "unit": "ms"}, "series": {"field": "service"},
+        "rows": [{"date": "2026-11-01", "service": "api", "p95": 212}, {"date": "2026-11-02", "service": "api", "p95": 198}, {"date": "2026-11-03", "service": "api", "p95": 240}, {"date": "2026-11-04", "service": "api", "p95": 251}, {"date": "2026-11-05", "service": "api", "p95": 233}, {"date": "2026-11-06", "service": "api", "p95": 219}, {"date": "2026-11-07", "service": "api", "p95": 205},
+                 {"date": "2026-11-01", "service": "web", "p95": 120}, {"date": "2026-11-02", "service": "web", "p95": 131}, {"date": "2026-11-03", "service": "web", "p95": 128}, {"date": "2026-11-04", "service": "web", "p95": 109}, {"date": "2026-11-05", "service": "web", "p95": 117}, {"date": "2026-11-06", "service": "web", "p95": 124}, {"date": "2026-11-07", "service": "web", "p95": 112}]});
+    let rev = json!({"type": "bar", "title": "Revenue by quarter", "x": {"field": "quarter"}, "y": {"field": "revenue", "label": "Revenue", "unit": "$"}, "series": {"field": "region"},
+        "rows": [{"quarter": "Q1", "region": "EU", "revenue": 120}, {"quarter": "Q1", "region": "US", "revenue": 180}, {"quarter": "Q1", "region": "APAC", "revenue": 64}, {"quarter": "Q2", "region": "EU", "revenue": 140}, {"quarter": "Q2", "region": "US", "revenue": 165}, {"quarter": "Q2", "region": "APAC", "revenue": 81}, {"quarter": "Q3", "region": "EU", "revenue": 152.5}, {"quarter": "Q3", "region": "US", "revenue": 201}, {"quarter": "Q3", "region": "APAC", "revenue": 95}, {"quarter": "Q4", "region": "EU", "revenue": 171}, {"quarter": "Q4", "region": "US", "revenue": 214}, {"quarter": "Q4", "region": "APAC", "revenue": 112}]});
+    let tokens = json!({"type": "area", "title": "Tokens by model", "x": {"field": "month"}, "y": {"field": "tokens", "label": "Tokens"}, "series": {"field": "model"}, "stack": true,
+        "rows": [{"month": "2026-07", "model": "opus", "tokens": 900000}, {"month": "2026-07", "model": "sonnet", "tokens": 600000}, {"month": "2026-08", "model": "opus", "tokens": 1100000}, {"month": "2026-08", "model": "sonnet", "tokens": 700000}, {"month": "2026-09", "model": "opus", "tokens": 1200000}, {"month": "2026-09", "model": "sonnet", "tokens": 800000}, {"month": "2026-10", "model": "opus", "tokens": 1500000}, {"month": "2026-10", "model": "sonnet", "tokens": 950000}, {"month": "2026-11", "model": "opus", "tokens": 2100000}, {"month": "2026-11", "model": "sonnet", "tokens": 700000}]});
+    let build = json!({"type": "scatter", "title": "Build time against bundle size", "x": {"field": "kb", "label": "Bundle", "unit": "KB"}, "y": {"field": "s", "label": "Build", "unit": "s"}, "series": {"field": "target"},
+        "rows": [{"kb": 410, "s": 12.4, "target": "web"}, {"kb": 455, "s": 13.1, "target": "web"}, {"kb": 520, "s": 15.8, "target": "web"}, {"kb": 480, "s": 13.9, "target": "web"}, {"kb": 610, "s": 18.2, "target": "desktop"}, {"kb": 700, "s": 21.5, "target": "desktop"}, {"kb": 655, "s": 19.9, "target": "desktop"}, {"kb": 735, "s": 22.8, "target": "desktop"}]});
+    let week = json!({"type": "pie", "title": "Where the week went", "x": {"field": "activity"}, "y": {"field": "hours", "unit": "h"},
+        "rows": [{"activity": "Coding", "hours": 21}, {"activity": "Review", "hours": 8}, {"activity": "Meetings", "hours": 6}, {"activity": "Other", "hours": 5}]});
+    let delta = json!({"type": "bar", "title": "Change in build time", "x": {"field": "year"}, "y": {"field": "delta", "label": "Change", "unit": "%"},
+        "rows": [{"year": 2022, "delta": 18}, {"year": 2023, "delta": -12.5}, {"year": 2024, "delta": 4}, {"year": 2025, "delta": -6}]});
+    Conversation {
+        id: Some("fixture-charts".into()),
+        title: "How the quarter went".into(),
+        project: Some("kunai".into()),
+        model_label: "Opus 5.5".into(),
+        turns: vec![
+            turn(0, "How did latency and revenue move?", vec![
+                Block::Text("Latency on the api climbed midweek and came back down; web stayed flat.".into()),
+                chart("c1", lat),
+                Block::Text("Revenue grew every quarter in every region, US fastest:".into()),
+                chart("c2", rev),
+            ]),
+            turn(1, "And the rest?", vec![
+                chart("c3", tokens),
+                chart("c4", build),
+                chart("c5", week),
+                chart("c6", delta),
+                Block::Text("Opus carried most of November; build time tracks bundle size closely on both targets.".into()),
+            ]),
+        ],
+        ..Default::default()
+    }
 }

@@ -24,7 +24,7 @@ pub(super) enum By {
 /// The caption the Usage report puts under its headline, word for word: the
 /// number is not a bill, and saying so is part of the number.
 pub(super) const NOT_A_BILL: &str =
-    "What these tokens would have cost at API rates. Not what you were billed \u{2014} this work ran on subscriptions.";
+    "What these tokens would have cost at API rates. It is not your bill: this work ran on subscriptions.";
 
 impl XrayView {
     pub(super) fn summary_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {

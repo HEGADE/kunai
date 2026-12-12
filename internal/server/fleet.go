@@ -166,6 +166,7 @@ func (s *Server) sessionList() []session.Meta {
 	metas := s.mgr.List()
 	s.worktrees.tagRepos(metas)
 	s.tagReviewRepos(metas)
+	s.tagDelegates(metas)
 	if s.sessionMeta != nil {
 		mergeMeta(metas, s.sessionMeta.all())
 	}

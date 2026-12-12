@@ -12,8 +12,6 @@ use gpui::{AnyElement, Div, IntoElement, Rgba, div, prelude::*, px};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Tint {
-    /// The main action: solid clay, white glyph.
-    Clay,
     Blue,
     Peach,
     Purple,
@@ -26,7 +24,6 @@ impl Tint {
     pub(crate) fn colors(self) -> (Rgba, Rgba) {
         let t = theme::calm();
         match self {
-            Tint::Clay => (t.accent, t.on_accent),
             Tint::Blue => t.tint_blue,
             Tint::Peach => t.tint_peach,
             Tint::Purple => t.tint_purple,
@@ -34,11 +31,6 @@ impl Tint {
             Tint::Grey => t.tint_grey,
         }
     }
-}
-
-/// The nav's 26px square with its icon.
-pub(crate) fn square(icon: &str, tint: Tint) -> AnyElement {
-    square_at(icon, tint, 26., 8., 15.).into_any_element()
 }
 
 /// A square of any size (the quick panel leads its rows with 28px ones),
@@ -81,10 +73,4 @@ pub(crate) fn status_at(id: &str, state: SessionState, size: f32, radius: f32, b
             base.bg(fill).child(div().size(px(6.)).rounded_full().bg(dot))
         }
     }
-}
-
-/// The account's square in the footer: its brand mark on a pale clay fill.
-pub(super) fn mark_square(mark: impl IntoElement) -> AnyElement {
-    let (fill, _) = Tint::Peach.colors();
-    div().flex_none().size(px(26.)).rounded(px(8.)).bg(fill).flex().items_center().justify_center().child(mark).into_any_element()
 }

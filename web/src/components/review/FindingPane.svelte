@@ -212,7 +212,7 @@
   }
   .chip[data-v='accept'],
   .chip[data-v='dismiss'] {
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--wash);
     color: var(--x-body);
   }
   .loc {

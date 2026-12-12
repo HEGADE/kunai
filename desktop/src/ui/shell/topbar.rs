@@ -79,7 +79,8 @@ impl Shell {
             .gap(px(6.))
             .min_w_0()
             .text_size(px(15.))
-            .font_weight(FontWeight::MEDIUM)
+            // The New session screen's title is the design's 15 semibold.
+            .font_weight(if self.screen == Screen::Home { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .when(title.is_empty(), |d| d.invisible())
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
             .children(project.map(|p| div().flex_none().font_weight(FontWeight::NORMAL).text_color(t.text3).child(p)))
@@ -172,8 +173,8 @@ impl Shell {
             right = right.children(self.render_actions(cx));
         }
 
-        // Closed, the bar starts after the rail with the toggle first, and on
-        // a Mac after the window buttons, which overhang the rail into it.
+        // Closed, the bar starts just after the rail, which holds the window
+        // buttons and the expand button itself.
         let left_pad = if self.collapsed { super::rail::bar_pad(window) } else { 16. };
         // The empty part of the bar is the window's title bar: it drags.
         self.drag_area(div().id("topbar"), cx)
@@ -184,8 +185,6 @@ impl Shell {
             .gap(px(6.))
             .pl(px(left_pad))
             .pr(px(14. + if crate::ui::wincontrols::SHOWN && !self.settings_open() { crate::ui::wincontrols::RESERVE } else { 0. }))
-            // Closed, the sidebar's toggle sits first in the bar.
-            .when(self.collapsed, |d| d.child(self.toggle_button(cx)))
             .child(left)
             .child(right)
             .into_any_element()

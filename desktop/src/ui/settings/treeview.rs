@@ -1,15 +1,18 @@
 // The Settings tree, where the app's sidebar was: "Back to sessions" at the
-// top, then "This app" and its pages, then every machine. What shows and
+// top, then "App" and its pages, then every machine. What shows and
 // what is open is tree.rs's to decide; this file draws it with the same
 // curved guides as the session sidebar (ui/treeguide.rs).
 //
 // A machine's heading is its icon, its name and a reachability dot, with
-// "this one" or "offline" on the right; pressing it opens or folds it. A
+// "offline" or "checking" on the right; the machine the app runs on is
+// "This Mac" (or "This computer"), its host name a hover away. Pressing a
+// heading opens or folds it. A
 // page is a tinted square and its name; the one on screen is a white card.
 
 use super::look::{self, Look, look};
 use super::rows::{ico, tip};
 use super::tree::{self, Node, TreeMachine};
+use crate::api::reach::Reach;
 use super::{SettingsEvent, SettingsView, Tab};
 use crate::ui::treeguide::{self, Guides};
 use gpui::{
@@ -99,7 +102,8 @@ impl SettingsView {
             .map(|m| TreeMachine {
                 id: m.info.id.clone(),
                 label: m.info.label.clone(),
-                online: m.online,
+                reach: m.reach,
+                order: m.reach.or(m.last),
                 laptop: is_laptop(&m.info.label, m.info.is_self),
                 is_self: m.info.is_self,
             })
@@ -244,7 +248,7 @@ impl SettingsView {
         let el = treeguide::draw(el, &r.rails, r.depth, r.kids, guides);
         let content = match r.node {
             Node::App => self.app_head(cx),
-            Node::Machine { id, label, online, laptop, is_self, open: _ } => self.machine_head(id, label, online, laptop, is_self, cx),
+            Node::Machine { id, label, reach, laptop, is_self, open: _ } => self.machine_head(id, label, reach, laptop, is_self, cx),
             Node::Page { machine, tab } => self.page_row(machine, tab, cx),
         };
         el.child(div().flex_none().w(px(r.depth as f32 * INDENT))).child(div().flex_1().min_w_0().child(content)).into_any_element()
@@ -265,23 +269,31 @@ impl SettingsView {
             .text_color(if on { l.text } else { l.text2 })
             .cursor_pointer()
             .child(div().mr(px(10.)).flex().child(ico("line-monitor", 16., l.text2)))
-            .child("This app")
+            .child(Tab::App.name())
             .on_click(cx.listener(|this, _, _, cx| this.open_page(None, Tab::App, cx)));
         if on { selected(d, &l) } else { d.hover(|s| s.bg(look().nav_hover)) }.into_any_element()
     }
 
-    fn machine_head(&mut self, id: String, label: String, online: bool, laptop: bool, is_self: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn machine_head(&mut self, id: String, label: String, reach: Reach, laptop: bool, is_self: bool, cx: &mut Context<Self>) -> AnyElement {
         let l = look();
+        // Only offline dims the name: one still being asked may well answer.
+        let online = !reach.is_offline();
         let ink = if online { l.text2 } else { l.text3 };
+        // Green only for an answer in this run; a neutral dot while asking;
+        // an empty ring for no answer.
         let dot = div().flex_none().ml(px(7.)).size(px(6.)).rounded_full();
-        let dot = if online { dot.bg(l.ok) } else { dot.border(px(1.2)).border_color(l.text3) };
-        let note = if !online {
-            Some("offline")
-        } else if is_self {
-            Some("this one")
-        } else {
-            None
+        let dot = match reach {
+            Reach::Online => dot.bg(l.ok),
+            Reach::Unknown => dot.bg(l.off),
+            Reach::Offline => dot.border(px(1.2)).border_color(l.text3),
         };
+        let note = match reach {
+            Reach::Offline => Some("offline"),
+            Reach::Unknown => Some("checking"),
+            Reach::Online => None,
+        };
+        // A long host name was cut off too; it is one hover away now.
+        let (label, host) = tree::machine_name(&label, is_self);
         let key = id.clone();
         div()
             .id(SharedString::from(format!("tree-machine-{id}")))
@@ -300,6 +312,7 @@ impl SettingsView {
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
             .child(dot)
             .children(note.map(|n| div().ml_auto().pl(px(8.)).flex_none().text_size(px(11.5)).font_weight(FontWeight::NORMAL).text_color(l.text3).child(n)))
+            .when_some(host, |d, h| d.tooltip(tip(&h)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_machine(&key, cx)))
             .into_any_element()
     }

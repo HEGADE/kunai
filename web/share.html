@@ -4,12 +4,30 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b0b0c" />
+    <meta name="theme-color" content="#faf9f6" />
     <!-- A shared conversation is not for indexing, and the token is in the URL,
          so nothing should carry it onward in a referrer. -->
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <meta name="referrer" content="no-referrer" />
     <title>Shared session</title>
+    <!-- The theme, applied before the first paint so a stored choice never
+         flashes the other one. Light unless somebody chose otherwise; see
+         src/lib/theme.svelte.ts. -->
+    <script>
+      try {
+        var c = localStorage.getItem('kunai-theme')
+        var d = c === 'dark' || (c === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+        if (d) {
+          document.documentElement.dataset.theme = 'dark'
+          // A nightly server rewrites the light canvas colour in this document
+          // (internal/server/spa.go), so a tag that no longer carries it is a
+          // nightly one, and its dark header is the night sky. The literal is
+          // split so the rewrite cannot reach it.
+          var tag = document.querySelector('meta[name="theme-color"]')
+          tag.content = tag.content === '#faf9' + 'f6' ? '#000000' : '#2a234e'
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="share"></div>

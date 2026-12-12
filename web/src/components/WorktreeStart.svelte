@@ -380,7 +380,7 @@
     align-items: center;
     justify-content: center;
     padding: calc(var(--safe-top) + 16px) 16px 16px;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     backdrop-filter: blur(2px);
   }
   .modal {
@@ -393,7 +393,7 @@
     background: var(--panel-2);
     border: 1px solid var(--border-2);
     border-radius: var(--r-lg, 14px);
-    box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.8);
+    box-shadow: var(--shadow-dialog);
   }
   .modal:focus {
     outline: none;

@@ -342,7 +342,7 @@
     position: fixed;
     inset: 0;
     z-index: 50;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -364,7 +364,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    box-shadow: 0 24px 70px -24px rgba(0, 0, 0, 0.75);
+    box-shadow: var(--shadow-dialog);
     animation: pop 0.16s ease-out;
   }
   @keyframes pop {
@@ -552,7 +552,7 @@
   }
   .pbtn.go {
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
   }
 
   .list {
@@ -687,7 +687,7 @@
     padding: 12px;
     border-radius: var(--r);
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-weight: 550;
     font-size: 14px;
     white-space: nowrap;

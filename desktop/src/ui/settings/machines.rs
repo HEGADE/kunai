@@ -11,6 +11,7 @@
 use super::look::{self, look};
 use super::rows::{self, Dot, Item};
 use super::{Machine, SettingsView, Tab, fail};
+use crate::api::reach::Reach;
 use crate::api::settings::{MachineInfo, MachineStats, latest_version, req, update_available};
 use futures::StreamExt;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
@@ -228,7 +229,7 @@ impl SettingsView {
                 }
                 v
             }
-            None if !m.online => "Offline".into(),
+            None if m.reach.is_offline() => "Offline".into(),
             None if m.info.url.is_empty() => "this machine".into(),
             None => m.info.url.clone(),
         }
@@ -290,15 +291,15 @@ impl SettingsView {
         if self.machines.is_empty() {
             group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet(if self.machines_loaded { "No machines yet" } else { "Reading the fleet\u{2026}" })));
         }
-        let list: Vec<(MachineInfo, bool, String)> = self.machines.iter().map(|m| (m.info.clone(), m.online, Self::machine_sub(m))).collect();
-        for (i, (info, online, sub)) in list.into_iter().enumerate() {
+        let list: Vec<(MachineInfo, Reach, String)> = self.machines.iter().map(|m| (m.info.clone(), m.reach, Self::machine_sub(m))).collect();
+        for (i, (info, reach, sub)) in list.into_iter().enumerate() {
             let key = format!("machine-{i}");
-            let mut col = rows::col().child(if !online {
-                rows::status(Dot::Off, "Offline")
-            } else if info.is_self {
-                rows::status(Dot::On, "This one")
-            } else {
-                rows::status(Dot::On, "Online")
+            // Online only once it has answered in this run (api/reach.rs).
+            let mut col = rows::col().child(match reach {
+                Reach::Offline => rows::status(Dot::Off, "Offline"),
+                Reach::Unknown => rows::busy(SharedString::from(format!("machine-checking-{i}")), "Checking"),
+                Reach::Online if info.is_self => rows::status(Dot::On, "This one"),
+                Reach::Online => rows::status(Dot::On, "Online"),
             });
             if let Some(link) = self.update_link(i, &info.id, cx) {
                 col = col.child(link);

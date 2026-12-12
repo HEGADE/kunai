@@ -17,6 +17,9 @@ type MachineInfo struct {
 	Label string `json:"label"` // human label
 	URL   string `json:"url"`   // tailnet origin, no trailing slash
 	Self  bool   `json:"self"`  // the machine serving this response
+	// Reach is filled in per response, never stored: "online", "offline" or
+	// "unknown" (see reachOnline in discover.go). Empty in machines.json.
+	Reach string `json:"reach,omitempty"`
 }
 
 // machineStore persists manually-added peer machines plus an ignore set for
@@ -114,9 +117,11 @@ func selfMachine(publicURL string) (MachineInfo, bool) {
 // handleMachines returns self (if known) plus manually-added peers and, later,
 // discovered peers — deduped by id, excluding the ignore set.
 func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
+	s.freshenTailnet()
 	out := make([]MachineInfo, 0, 4)
 	seen := map[string]bool{}
 	if self, ok := selfMachine(s.cfg.PublicURL); ok {
+		self.Reach = reachOnline // it is answering this request
 		out = append(out, self)
 		seen[self.ID] = true
 	}
@@ -126,6 +131,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[m.ID] = true
+		m.Reach = s.machineReach(m.ID)
 		out = append(out, m)
 	}
 	for _, m := range s.discoverCached() { // empty until discovery lands
@@ -133,6 +139,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[m.ID] = true
+		m.Reach = s.machineReach(m.ID)
 		out = append(out, m)
 	}
 	writeJSON(w, http.StatusOK, out)

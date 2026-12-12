@@ -94,10 +94,10 @@
     width: 300px;
     max-width: calc(100vw - 24px);
     padding: 11px 12px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: 11px;
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-pop);
   }
   .row {
     display: flex;

@@ -15,6 +15,7 @@ use super::net::Machine;
 use super::{Shell, toast};
 use crate::api::Client;
 use crate::api::poller::{self, ListUpdate};
+use crate::api::reach::{self, Reach};
 use crate::api::wire::{HistoryEntry, Meta, Stats, Usage};
 use futures::StreamExt;
 use gpui::{Context, Task};
@@ -29,11 +30,34 @@ pub(super) struct MachineLists {
     pub usage: Option<Usage>,
     /// Why it could not be reached, while it cannot.
     pub offline: Option<String>,
+    /// Its poll has answered at least once in this run. Until a poll either
+    /// answers or fails, the machine is unknown, never online.
+    pub heard: bool,
 }
+
+impl MachineLists {
+    /// What this run's own polling says: `None` until a poll has come back
+    /// either way.
+    pub fn own_answer(&self) -> Option<bool> {
+        if self.offline.is_some() {
+            Some(false)
+        } else if self.heard {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
+/// How often the hub's registry is read again (mod.rs), besides on start,
+/// on coming back to the window and when Add a machine changes it.
+pub(super) const REGISTRY_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A peer's poller.
 pub(super) struct Peer {
     pub key: String,
+    /// The address it is polled at: a machine that moved gets a new poller.
+    url: String,
     pub client: Client,
     kick: std::sync::mpsc::Sender<()>,
     _task: Task<()>,
@@ -42,6 +66,43 @@ pub(super) struct Peer {
 /// The key a machine is filed under: "" for the hub.
 pub(super) fn key_of(m: &Machine) -> String {
     if m.is_self || m.url.is_empty() { String::new() } else { m.id.clone() }
+}
+
+/// What a fresh registry asks of the pollers already running, each known by
+/// (key, url): which to stop and which to start, as (key, url). A peer that
+/// left is stopped, a peer that is new or came back is started, and one whose
+/// address changed is both, since its poller would go on asking the old one.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct FleetPlan {
+    pub stop: Vec<String>,
+    pub start: Vec<(String, String)>,
+}
+
+pub(super) fn plan_fleet(running: &[(String, String)], machines: &[Machine]) -> FleetPlan {
+    let mut want: Vec<(String, String)> = Vec::new();
+    for m in machines {
+        let k = key_of(m);
+        if !k.is_empty() && !want.iter().any(|(x, _)| *x == k) {
+            want.push((k, m.url.clone()));
+        }
+    }
+    let stop = running.iter().filter(|r| !want.contains(r)).map(|(k, _)| k.clone()).collect();
+    let start = want.into_iter().filter(|w| !running.contains(w)).collect();
+    FleetPlan { stop, start }
+}
+
+/// Every machine as the frame names them, the hub first: (key, label). Every
+/// machine in the registry is here, whatever is known about whether it
+/// answers: a machine that is down is drawn as offline, never left out.
+pub(super) fn labels_of(hub_host: Option<String>, machines: &[Machine]) -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), hub_host.unwrap_or_else(|| "This machine".into()))];
+    for m in machines {
+        let k = key_of(m);
+        if !k.is_empty() && !out.iter().any(|(x, _)| *x == k) {
+            out.push((k, if m.label.is_empty() { m.id.clone() } else { m.label.clone() }));
+        }
+    }
+    out
 }
 
 impl Shell {
@@ -67,23 +128,34 @@ impl Shell {
     }
 
     /// The hub's registry arrived: poll every peer in it, stop polling any
-    /// that left it.
+    /// that left it. Read on a beat (REGISTRY_EVERY), so a machine the hub
+    /// dropped while it was down is polled again once the hub names it.
     pub(super) fn set_machines(&mut self, machines: Vec<Machine>, cx: &mut Context<Self>) {
-        let keys: Vec<String> = machines.iter().map(key_of).filter(|k| !k.is_empty()).collect();
-        self.fleet.retain(|p| keys.contains(&p.key));
-        self.lists.retain(|k, _| k.is_empty() || keys.contains(k));
-        for m in machines.iter().filter(|m| !key_of(m).is_empty()) {
-            if self.fleet.iter().any(|p| p.key == m.id) {
-                continue;
-            }
-            let client = Client::new(&m.url);
-            let (rx, kick) = poller::start(client.clone());
-            let task = Self::drain(m.id.clone(), rx, cx);
-            self.fleet.push(Peer { key: m.id.clone(), client, kick, _task: task });
+        let running: Vec<(String, String)> = self.fleet.iter().map(|p| (p.key.clone(), p.url.clone())).collect();
+        let plan = plan_fleet(&running, &machines);
+        let moved = !plan.stop.is_empty() || !plan.start.is_empty();
+        if !plan.stop.is_empty() {
+            self.fleet.retain(|p| !plan.stop.contains(&p.key));
+            // What a stopped poller last said is not current any more.
+            self.lists.retain(|k, _| !plan.stop.contains(k));
         }
+        for (key, url) in plan.start {
+            let client = Client::new(&url);
+            let (rx, kick) = poller::start(client.clone());
+            let task = Self::drain(key.clone(), rx, cx);
+            self.fleet.push(Peer { key, url, client, kick, _task: task });
+        }
+        // Registry order, so a machine that came back keeps its place.
+        let order: Vec<String> = machines.iter().map(key_of).collect();
+        self.fleet.sort_by_key(|p| order.iter().position(|k| *k == p.key).unwrap_or(usize::MAX));
+        let same = self.machines == machines;
         self.machines = machines;
         if !self.target.is_empty() && !self.fleet.iter().any(|p| p.key == self.target) {
             self.target.clear();
+        }
+        if same && !moved {
+            // The usual beat: nothing moved, nothing to repaint.
+            return;
         }
         self.merge_lists();
         cx.notify();
@@ -104,9 +176,10 @@ impl Shell {
             match u {
                 ListUpdate::Sessions(mut s) => {
                     s.iter_mut().for_each(|m| m.machine = key.to_string());
-                    changed |= entry.live != s || entry.offline.is_some();
+                    changed |= entry.live != s || entry.offline.is_some() || !entry.heard;
                     entry.live = s;
                     entry.offline = None;
+                    entry.heard = true;
                 }
                 ListUpdate::History(mut h) => {
                     h.iter_mut().for_each(|e| e.machine = key.to_string());
@@ -257,14 +330,7 @@ impl Shell {
     /// The machines as the frame names them, the hub first: (key, label).
     pub(super) fn machine_labels(&self) -> Vec<(String, String)> {
         let hub_host = self.lists.get("").and_then(|l| l.stats.as_ref()).map(|s| super::short_host(&s.hostname));
-        let mut out = vec![(String::new(), hub_host.unwrap_or_else(|| "This machine".into()))];
-        for m in &self.machines {
-            let k = key_of(m);
-            if !k.is_empty() && !out.iter().any(|(x, _)| *x == k) {
-                out.push((k, if m.label.is_empty() { m.id.clone() } else { m.label.clone() }));
-            }
-        }
-        out
+        labels_of(hub_host, &self.machines)
     }
 
     /// What a machine picker offers: (key, label, hint), the hub first.
@@ -279,7 +345,11 @@ impl Shell {
                     "this machine".to_string()
                 } else {
                     let url = self.machines.iter().find(|m| m.id == k).map(|m| m.url.clone()).unwrap_or_default();
-                    if self.machine_offline(&k) { format!("{url} \u{b7} not answering") } else { url }
+                    match self.machine_reach(&k) {
+                        Reach::Offline => format!("{url} \u{b7} not answering"),
+                        Reach::Unknown => format!("{url} \u{b7} checking"),
+                        Reach::Online => url,
+                    }
                 };
                 (k, l, hint)
             })
@@ -290,9 +360,20 @@ impl Shell {
         self.machine_entries().into_iter().find(|(k, _, _)| k == key).map(|(_, l, _)| l).unwrap_or_default()
     }
 
-    /// Whether a machine could not be reached on its last round.
+    /// Whether a machine answers: its own poll in this run once that has
+    /// come back either way, until then what the hub's registry said, and
+    /// otherwise unknown (api/reach.rs). A machine whose first poll is still
+    /// out is NOT online: an offline tailnet peer swallows the connection,
+    /// so that poll takes the client's whole timeout to fail.
+    pub(super) fn machine_reach(&self, key: &str) -> Reach {
+        let own = self.lists.get(key).and_then(MachineLists::own_answer);
+        let hub = self.machines.iter().find(|m| key_of(m) == key).map(|m| Reach::from_wire(&m.reach)).unwrap_or_default();
+        reach::resolve(own, hub)
+    }
+
+    /// Whether a machine is known not to answer.
     pub(super) fn machine_offline(&self, key: &str) -> bool {
-        self.lists.get(key).is_some_and(|l| l.offline.is_some())
+        self.machine_reach(key).is_offline()
     }
 
     /// Makes `key` the machine new sessions start on and the screens read.
@@ -326,3 +407,74 @@ impl Shell {
 
 /// Peers keyed for lookups.
 pub(super) type Lists = HashMap<String, MachineLists>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(id: &str, url: &str) -> Machine {
+        Machine { id: id.into(), label: id.into(), url: url.into(), ..Default::default() }
+    }
+
+    fn hub() -> Machine {
+        Machine { id: "mac".into(), label: "mac".into(), url: "https://mac.example.ts.net:8443".into(), is_self: true, reach: "online".into() }
+    }
+
+    fn running(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(k, u)| (k.to_string(), u.to_string())).collect()
+    }
+
+    const LINUX: &str = "https://linux-1.example.ts.net:8443";
+
+    #[test]
+    fn a_machine_that_comes_back_gets_its_poller_back() {
+        // The reported case: linux lost power, the hub let it go, and the
+        // read that happened then stopped its poller.
+        let up = vec![hub(), peer("linux-1", LINUX)];
+        let down = vec![hub()];
+        let plan = plan_fleet(&running(&[("linux-1", LINUX)]), &down);
+        assert_eq!(plan, FleetPlan { stop: vec!["linux-1".into()], start: vec![] });
+        // The next read names it again, and it is polled again.
+        let plan = plan_fleet(&[], &up);
+        assert_eq!(plan, FleetPlan { stop: vec![], start: running(&[("linux-1", LINUX)]) });
+    }
+
+    #[test]
+    fn the_usual_beat_changes_nothing() {
+        let fleet = vec![hub(), peer("linux-1", LINUX), peer("ubuntu", "https://ubuntu.example.ts.net:8443")];
+        let plan = plan_fleet(&running(&[("linux-1", LINUX), ("ubuntu", "https://ubuntu.example.ts.net:8443")]), &fleet);
+        assert_eq!(plan, FleetPlan::default(), "an unchanged registry must not restart a poller");
+    }
+
+    #[test]
+    fn a_machine_that_moved_is_polled_at_its_new_address() {
+        let moved = "https://linux-1.example.ts.net:8444";
+        let plan = plan_fleet(&running(&[("linux-1", LINUX)]), &[hub(), peer("linux-1", moved)]);
+        assert_eq!(plan, FleetPlan { stop: vec!["linux-1".into()], start: running(&[("linux-1", moved)]) });
+    }
+
+    #[test]
+    fn the_hub_and_a_machine_with_no_address_are_never_peers() {
+        let plan = plan_fleet(&[], &[hub(), peer("ghost", ""), peer("linux-1", LINUX), peer("linux-1", LINUX)]);
+        assert_eq!(plan.start, running(&[("linux-1", LINUX)]));
+    }
+
+    #[test]
+    fn every_machine_in_the_registry_is_drawn_whatever_its_reach() {
+        let mut down = peer("ubuntu", "https://ubuntu.example.ts.net");
+        down.reach = "offline".into();
+        let mut asking = peer("linux-1", LINUX);
+        asking.reach = "unknown".into();
+        asking.label = "linux".into();
+        let labels = labels_of(Some("mac".into()), &[hub(), down, asking]);
+        assert_eq!(
+            labels,
+            vec![("".into(), "mac".into()), ("ubuntu".into(), "ubuntu".into()), ("linux-1".into(), "linux".into())]
+        );
+    }
+
+    #[test]
+    fn a_hub_not_heard_from_is_still_drawn() {
+        assert_eq!(labels_of(None, &[]), vec![(String::new(), "This machine".to_string())]);
+    }
+}

@@ -2,22 +2,40 @@
   import { app, type StartSpec } from '../lib/app.svelte'
   import { enablePush, pushState } from '../lib/push'
   import type { TaggedHistoryEntry, TaggedMeta } from '../lib/types'
-  import { groupSessions, groupStartTarget, visibleGroups } from '../lib/grouping'
+  import { groupLabel, groupStartTarget } from '../lib/grouping'
+  import {
+    tree as buildTree,
+    looksLikeLaptop,
+    squareFor,
+    RECENT_MAX,
+    OTHER,
+    isOther,
+    type Folder,
+    type MachineIn,
+    type Overrides,
+    type Reach,
+    type Row as TreeRow,
+    type TreeItem,
+  } from '../lib/sidebarTree'
   import { agentsLabel } from '../lib/agents'
   import { shortAgo } from '../lib/reltime'
-  import { hasWork, isAwaiting, isUnreadDone, isWorking, needsAttention, recedes, summarise, workedFor } from '../lib/sidebar'
+  import { isAwaiting, isUnreadDone, isWorking, needsAttention, recedes, summarise, workedFor } from '../lib/sidebar'
   import { isSnoozed, isWoke, snoozeIn } from '../lib/snooze'
   import { visited } from '../lib/visited.svelte'
   import { markFor } from '../lib/providerMarks'
   import { isGitRepo } from '../lib/worktrees'
+  import { nestDelegates } from '../lib/delegate'
   import { updateAvailable } from '../lib/update'
-  import { fetchQuery, keys, peek, SLOW_TTL } from '../lib/query.svelte'
-  import Wordmark from './Wordmark.svelte'
+  import { fetchQuery, keys, peek, SLOW_TTL, USAGE_TTL } from '../lib/query.svelte'
+  import { usage } from '../lib/api'
+  import { tick, type Snippet } from 'svelte'
+  import ThemeToggle from './ThemeToggle.svelte'
   import Home from './Home.svelte'
   import SessionMenu from './SessionMenu.svelte'
-  import Hint from './Hint.svelte'
   import UpdateNudge from './UpdateNudge.svelte'
   import WorktreeStart from './WorktreeStart.svelte'
+  import Hint from './Hint.svelte'
+  import SettingsTree from './SettingsTree.svelte'
 
   // The nightly channel gets a night-sky header, so you can tell a nightly build
   // from a stable one at a glance. This is the one place the "no gradients" rule
@@ -99,10 +117,6 @@
   const hasPinned = $derived(pinnedActive.length > 0 || pinnedRecent.length > 0)
   const activeUnpinned = $derived(activeAwake.filter((m) => !m.pinned))
   const recentUnpinned = $derived(recentAwake.filter((h) => !h.pinned))
-  // Keep the sidebar tidy: show only the most recent few; the rest live behind
-  // "View all sessions" (a full, searchable, paginated view).
-  const RECENT_MAX = 8
-  const recentDisplay = $derived(recentUnpinned.slice(0, RECENT_MAX))
   // Sessions sit under the codebase they belong to: the directory they started
   // in, or a workspace name once that directory stops describing them. Pinned
   // stays flat, because a pin is a priority list and grouping it would bury the
@@ -190,17 +204,35 @@
     return () => clearInterval(t)
   })
 
-  // Which folders are collapsed, remembered across reloads. A folder you closed
-  // because you are not working in it today should stay closed tomorrow.
-  let collapsed = $state<Record<string, boolean>>(readCollapsed())
-  function readCollapsed(): Record<string, boolean> {
+  // What was opened or closed by hand, remembered across reloads: a folder you
+  // closed because you are not working in it today stays closed tomorrow, and
+  // one you opened stays open past its week. Everything else follows the
+  // tree's defaults (lib/sidebarTree.ts).
+  const FOLDS_KEY = 'kunai-sb-folds'
+  let folds = $state<Overrides>(readFolds())
+  function readFolds(): Overrides {
     try {
-      const raw = localStorage.getItem('kunai-sb-collapsed')
-      const keys = raw ? (JSON.parse(raw) as string[]) : []
-      return Object.fromEntries(keys.map((k) => [k, true]))
+      const raw = localStorage.getItem(FOLDS_KEY)
+      const o = raw ? JSON.parse(raw) : {}
+      return o && typeof o === 'object' ? (o as Overrides) : {}
     } catch {
       return {}
     }
+  }
+  function setFold(key: string, open: boolean) {
+    folds = { ...folds, [key]: open }
+    try {
+      localStorage.setItem(FOLDS_KEY, JSON.stringify(folds))
+    } catch {
+      // A browser refusing storage costs the memory of the choice, not the choice.
+    }
+  }
+  // Folders opened past their newest few, for this visit.
+  let showAll = $state<Set<string>>(new Set())
+  function toggleShowAll(key: string) {
+    const next = new Set(showAll)
+    if (!next.delete(key)) next.add(key)
+    showAll = next
   }
   // Clearing a folder: the past sessions in it, and only those.
   //
@@ -211,12 +243,13 @@
   // screen is two ways to delete the wrong one.
   let armedGroup = $state('')
   let armTimer: ReturnType<typeof setTimeout> | undefined
-  const pastOf = (g: { items: GroupedRow[] }) =>
-    g.items.filter((it) => it.kind === 'recent').map((it) => it.h)
-  const liveCountOf = (g: { items: GroupedRow[] }) =>
+  const pastOf = (g: { items: Item[] }) =>
+    g.items.filter((it) => it.kind === 'recent').map((it) => (it as Item & { kind: 'recent' }).h)
+  const liveCountOf = (g: { items: Item[] }) =>
     g.items.filter((it) => it.kind === 'live').length
 
-  async function clearGroup(key: string, label: string) {
+  async function clearGroup(group: Folder<Item>) {
+    const { key, label } = group
     if (armedGroup !== key) {
       armedGroup = key
       clearTimeout(armTimer)
@@ -225,8 +258,6 @@
     }
     clearTimeout(armTimer)
     armedGroup = ''
-    const group = sessionGroups.find((g) => g.key === key)
-    if (!group) return
     const rows = pastOf(group)
     // Sequential rather than a fan-out: this is a handful of small deletes on one
     // machine, and doing them one at a time means a failure halfway leaves a list
@@ -238,18 +269,6 @@
         app.actionError = `Could not clear ${label}: ${(e as Error).message}`
         return
       }
-    }
-  }
-
-  function toggleGroup(key: string) {
-    collapsed = { ...collapsed, [key]: !collapsed[key] }
-    try {
-      localStorage.setItem(
-        'kunai-sb-collapsed',
-        JSON.stringify(Object.keys(collapsed).filter((k) => collapsed[k])),
-      )
-    } catch {
-      // A browser refusing storage costs the memory of the choice, not the choice.
     }
   }
 
@@ -296,22 +315,22 @@
     project?: string
   }
   const rowId = (r: Row) => (r.kind === 'live' ? r.m.id : r.h.id)
-  // How many folders that hold nothing but PAST work the sidebar will show.
-  //
-  // A folder with a live session is never counted against it and never dropped:
-  // the sidebar's job is to show what is happening, and hiding a running agent
-  // to make room for a folder somebody last opened on Tuesday would be the
-  // wrong way round. Pinned work is not affected either, since a pin lifts a
-  // session out of the groups and into its own flat section above them.
-  //
-  // So the limit only bites on quiet folders, and everything it cuts is one tap
-  // away under "View all sessions", which is searchable and paginated. Without
-  // it the list grew with every codebase ever opened until the nav at the
-  // bottom was scrolled off the screen.
-  const QUIET_GROUP_MAX = 3
-  const allGroups = $derived(
-    groupSessions<GroupedRow>([
-      ...activeUnpinned.map((m) => ({
+  const rowKey = (r: Row & { machineId: string }) => ({
+    machineId: r.machineId,
+    id: rowId(r),
+    parent: r.kind === 'live' ? r.m.parent : r.h.parent,
+  })
+  // The tree (lib/sidebarTree.ts, the desktop app's rules): machine > folder >
+  // session. Each folder shows its newest few with the rest one click away
+  // inside it, folders fold by recency, and everything older than RECENT_MAX
+  // is in All sessions. A session whose folder is gone was a probe (a test's
+  // temp dir) and is not shown; a pin is somebody's choice and stays.
+  type Item = GroupedRow & TreeItem
+  const items = $derived<Item[]>([
+    ...activeUnpinned.map((m) => {
+      const st = stateful(m)
+      const working = isWorking(st) || isAwaiting(st) || app.liveAgents(m) > 0
+      return {
         kind: 'live' as const,
         m,
         machineId: m.machineId,
@@ -320,8 +339,16 @@
         projects: m.projects,
         repo: m.repo,
         project: m.project,
-      })),
-      ...recentDisplay.map((h) => ({
+        live: true,
+        working,
+        awaiting: isAwaiting(st),
+        touched: nowSlow,
+      }
+    }),
+    ...recentUnpinned
+      .filter((h) => !h.cwd_gone)
+      .slice(0, RECENT_MAX)
+      .map((h) => ({
         kind: 'recent' as const,
         h,
         machineId: h.machineId,
@@ -329,26 +356,120 @@
         workspace: h.workspace,
         repo: h.repo,
         project: h.project,
+        live: false,
+        working: false,
+        awaiting: false,
+        touched: Date.parse(h.mtime) || 0,
       })),
-    ]),
+  ])
+  function reachOf(m: { self?: boolean; online: boolean; checked?: boolean }): Reach {
+    if (m.self || m.online) return 'online'
+    return m.checked ? 'offline' : 'checking'
+  }
+  const treeMachines = $derived<MachineIn<Item>[]>(
+    (app.machineFilter === 'all' ? app.machines : app.machines.filter((m) => m.id === app.machineFilter)).map((m) => ({
+      id: m.id,
+      label: m.label,
+      self: !!m.self,
+      reach: reachOf(m),
+      laptop: looksLikeLaptop(m.label),
+      items: items.filter((it) => it.machineId === m.id),
+    })),
   )
-  // The rule itself lives in grouping.ts, pure, because "a folder with
-  // something live in it is never hidden" is the half that would regress
-  // silently and the half a test can hold.
-  const visible = $derived(
-    visibleGroups(allGroups, (r) => r.kind === 'live', QUIET_GROUP_MAX),
+  const rows = $derived<TreeRow<Item>[]>(
+    buildTree(treeMachines, folds, nowSlow, {
+      showAll,
+      expandAll: !!query,
+      arrange: (xs) => nestDelegates(xs as unknown as Item[], rowKey) as unknown as typeof xs,
+    }),
   )
-  const sessionGroups = $derived(visible.shown)
-  // What the limit is holding back, so "View all sessions" can say so rather
-  // than leaving somebody to wonder where a folder went.
-  const hiddenGroups = $derived(visible.hidden)
-  // Ask about each heading's folder as the headings appear, so the worktree
-  // button is only ever offered where it can work. Once per folder, guarded by
-  // `probed`, so re-rendering the list costs nothing.
+  // Ask about each folder as it appears, so the worktree button is only ever
+  // offered where it can work. Once per folder, guarded by `probed`, so
+  // re-rendering the list costs nothing.
   $effect(() => {
-    for (const g of sessionGroups) {
-      const target = groupStartTarget(g)
+    for (const r of rows) {
+      if (r.node.kind !== 'folder') continue
+      const target = groupStartTarget(r.node.folder)
       if (target) probeRepo(target.machineId, target.cwd)
+    }
+  })
+
+  // The label of the folder an item sits in, so a row can leave out what its
+  // heading already says.
+  const liveStatesOf = (f: Folder<Item>) =>
+    f.items.filter((it) => it.kind === 'live').map((it) => stateful((it as Item & { kind: 'live' }).m))
+  const folderState = (f: Folder<Item>) => summarise(liveStatesOf(f))
+  const folderLabelOf = (it: Item) => (isOther(it) ? OTHER : groupLabel(it))
+
+  // Needs you: every live session stopped to ask you something, on any
+  // machine, snoozed or not (a snoozed one that asks has raised its hand).
+  const needsYou = $derived(app.sessions.filter((m) => isAwaiting(stateful(m))))
+  let needsOpen = $state(false)
+  function onNeeds() {
+    if (needsYou.length === 1) {
+      app.open(needsYou[0].machineId, needsYou[0].id)
+      return
+    }
+    needsOpen = !needsOpen
+  }
+
+  // Search: the nav item opens the field (and the machine scope beside it);
+  // the field stays while it holds a query or a scope.
+  let searchOpen = $state(false)
+  let searchEl = $state<HTMLInputElement | null>(null)
+  const searchShown = $derived(searchOpen || !!q || app.machineFilter !== 'all')
+  async function onSearch() {
+    if (searchShown && !q && app.machineFilter === 'all') {
+      searchOpen = false
+      return
+    }
+    searchOpen = true
+    await tick()
+    searchEl?.focus()
+  }
+  function onSearchKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      q = ''
+      searchOpen = false
+      searchEl?.blur()
+    }
+  }
+
+  // Reviews: the pull requests live on the dashboard (PullRequests), so this
+  // goes home and brings them into view. With nothing to review there (no
+  // GitHub App yet), it opens the setting that would put something there.
+  async function onReviews() {
+    if (app.view) app.closeView()
+    if (app.chat) app.back()
+    app.showNew = false
+    await tick()
+    await new Promise((r) => requestAnimationFrame(r))
+    const prs = [...document.querySelectorAll<HTMLElement>('.prs')].find((el) => el.offsetParent !== null)
+    if (prs) prs.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    else app.openSettings('reviews')
+  }
+
+  // The account new work runs on, and how much of its 5-hour window is gone.
+  const selfMachine = $derived(app.machines.find((m) => m.self) ?? app.machines[0])
+  const account = $derived(selfMachine?.stats?.clis?.[0] ?? '')
+  const accountName = $derived(account || 'Claude')
+  let accountUsed = $state<number | null>(null)
+  $effect(() => {
+    const url = selfMachine?.url
+    const cli = account
+    if (!url) return
+    let gone = false
+    const load = () =>
+      fetchQuery(keys.usage(url, cli), () => usage(url, cli), { ttl: USAGE_TTL })
+        .then((u) => {
+          if (!gone) accountUsed = u?.session ? u.session.percent : null
+        })
+        .catch(() => {})
+    load()
+    const t = setInterval(load, 60_000)
+    return () => {
+      gone = true
+      clearInterval(t)
     }
   })
   function activeCount(mid: string): number {
@@ -442,19 +563,11 @@
 </script>
 
 {#snippet gear()}
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" /></svg>
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" /></svg>
 {/snippet}
 
 {#snippet railIcon()}
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9.5 4v16" /></svg>
-{/snippet}
-
-{#snippet newChat()}
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8.5 8.5 0 01-8.5 8.5 8.38 8.38 0 01-3.8-.9L3 21l1.9-4.7a8.38 8.38 0 01-.9-3.8A8.5 8.5 0 0112.5 4" /><path d="M18.5 3v5M21 5.5h-5" /></svg>
-{/snippet}
-
-{#snippet bubble()}
-  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" /></svg>
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9.5 4v16" /></svg>
 {/snippet}
 
 {#snippet brand(mark: { color: string; d: string; label: string })}
@@ -467,29 +580,48 @@
     aria-label={mark.label}><path fill="currentColor" d={mark.d} /></svg>
 {/snippet}
 
-{#snippet activeRow(m: TaggedMeta, heading: string)}
-  <!-- A node on the group's stem, the way a commit sits on a branch line. This is
-       the whole state display: colour says what the session is doing, and the
-       active session's node is the one white mark in the list. It replaced a
-       filled pill plus a left bar plus bold text, which was three signals for one
-       state, and the pill was the only rounded shape in a list of text. -->
+<!-- The square that leads a session's row (the desktop's tint::status): a blue
+     spinner while it works, a peach bell while it waits for you, a grey dot
+     when it rests. A past session gets the same dot a shade fainter, so the
+     live ones lead. -->
+{#snippet square(kind: 'running' | 'awaiting' | 'rest' | 'ended')}
+  <span class="sq {kind}" aria-hidden="true">
+    {#if kind === 'running'}
+      <span class="spin"></span>
+    {:else if kind === 'awaiting'}
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14 18 8z" /><path d="M13.7 19a2 2 0 01-3.4 0" /></svg>
+    {:else}
+      <span class="dot"></span>
+    {/if}
+  </span>
+{/snippet}
+
+<!-- A row's guides (the desktop's treeguide::draw): a 1px line down each level
+     that runs on past the row, and a rounded elbow joining a child to its
+     parent's line. -->
+{#snippet guides(r: TreeRow<Item>)}
+  {#each r.rails as goesOn, j (j)}
+    {#if goesOn}<span class="gl" style="left:{j * 26 + 15}px"></span>{/if}
+    {#if j + 1 === r.depth}<span class="elbow" style="left:{j * 26 + 15}px"></span>{/if}
+  {/each}
+  {#if r.kids}<span class="gl kid" style="left:{r.depth * 26 + 15}px"></span>{/if}
+{/snippet}
+
+{#snippet liveRow(m: TaggedMeta, heading: string)}
   {@const mark = markFor(m.cli)}
   {@const st = stateful(m)}
-  <!-- The row grows only as far as it has something to say. A plain session
-       sitting idle in its project root is one line and a mark; a worktree
-       mid-turn is the full three. Rendering every line unconditionally is what
-       put the same folder name on the heading, the top line AND inside the
-       bottom line of a single row. -->
-  {@const proj = projectOf(m, heading)}
   {@const where = whereOf(m)}
+  <!-- The codebase, only when the folder above does not already say it (a
+       session under a workspace somebody named, or in Pinned). -->
+  {@const proj = projectOf(m, heading)}
   {@const working = isWorking(st)}
   {@const awaiting = isAwaiting(st)}
   {@const agents = app.liveAgents(m)}
   {@const isCurrent = app.activeId === m.id && app.activeMachineId === m.machineId}
-  <!-- The attention model, borrowed from t3code's sidebar: a working row RECEDES
-       (there is nothing for you in it until it stops) and the prominence goes to
-       the one that finished while you were away. Woke is a session back from a
-       snooze; it outranks Done because you explicitly asked to be re-shown it. -->
+  <!-- The attention model: a working row RECEDES (there is nothing for you in
+       it until it stops) and the prominence goes to the one that finished while
+       you were away. Woke is a session back from a snooze; it outranks Done
+       because you explicitly asked to be re-shown it. -->
   {@const seenAt = visited.at(m.machineId, m.id)}
   {@const attention = { state: st.state, turn_ended_at: m.turn_ended_at }}
   {@const doneUnread = isUnreadDone(attention, seenAt)}
@@ -498,70 +630,35 @@
   <div
     class="row"
     class:current={isCurrent}
-    class:waiting={isAwaiting(st)}
+    class:waiting={awaiting}
     class:receding
     class:unread={doneUnread || woke}
   >
-    <span class="node" data-state={app.liveState(m)} aria-hidden="true"></span>
-    <button class="hit card" onclick={() => app.open(m.machineId, m.id)}>
-      <!-- Top line: where the work is, and what it is doing. Only appears when
-           one of those is worth saying. -->
-      {#if proj || working || awaiting || agents > 0 || woke || doneUnread}
-        <span class="l1">
-          {#if proj}
-            <svg class="fold" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
-            <span class="proj">{proj}</span>
-          {:else}
-            <span class="grow"></span>
-          {/if}
-          <!-- Named states, in priority: blocked on you, then in motion, then
-               back from a snooze, then finished-unseen. Only states worth
-               trusting are named: a resumed session reports `starting` until
-               its first prompt, so anything built on that would sit there
-               claiming work forever. -->
-          {#if awaiting}
-            <span class="status needs">Needs you</span>
-          {:else if working}
-            <span class="status working">
-              <span class="spin" aria-hidden="true"></span>
-              Working <span class="mono">{workedFor(app.liveTurnStart(m), now)}</span>
-              {#if agents > 0}<span class="agentsn">· {agentsLabel(agents)}</span>{/if}
-            </span>
-          {:else if agents > 0}
-            <!-- The turn is over and agents are still at it: they were sent to
-                 the background. Not Done, and not idle, whatever the session
-                 state says, because work is still happening. -->
-            <span class="status working">
-              <span class="spin" aria-hidden="true"></span>
-              {agentsLabel(agents)} in the background
-            </span>
-          {:else if woke}
-            <span class="status wokep">Woke</span>
-          {:else if doneUnread}
-            <span class="status done">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5" /></svg>
-              Done
-            </span>
-          {/if}
+    <button class="hit" onclick={() => app.open(m.machineId, m.id)}>
+      {@render square(squareFor(true, app.liveState(m)))}
+      <span class="tname">{shortName(m)}</span>
+      {#if proj}<span class="where">{proj}</span>{/if}
+      {#if where}<span class="where mono">{where}</span>{/if}
+      {#if mark.label !== 'Claude'}{@render brand(mark)}{/if}
+      <!-- Named states, in priority: blocked on you, then in motion, then back
+           from a snooze, then finished-unseen. Only states worth trusting are
+           named: a resumed session reports `starting` until its first prompt. -->
+      {#if awaiting}
+        <span class="status needs">Needs you</span>
+      {:else if working}
+        <span class="status working mono">
+          {workedFor(app.liveTurnStart(m), now)}{#if agents > 0}<span class="agentsn"> · {agentsLabel(agents)}</span>{/if}
         </span>
-      {/if}
-
-      <!-- The title: what the agent is actually doing, which is the row's reason
-           to exist, so it is the one thing set bright and bold. It carries the
-           account mark itself when there is no branch line to put it on. -->
-      <span class="l2">
-        <span class="tname">{shortName(m)}</span>
-        {#if !where}{@render brand(mark)}{/if}
-      </span>
-
-      <!-- Where the work lands, when that is somewhere other than the obvious
-           place: a worktree's branch, or a subdirectory of the project. Omitted
-           for a session sitting at the project root, where the heading has
-           already said it. -->
-      {#if where}
-        <span class="l3">
-          <span class="where mono">{where}</span>
-          {@render brand(mark)}
+      {:else if agents > 0}
+        <!-- The turn is over and agents are still at it: they were sent to the
+             background. Not Done, and not idle, because work is still happening. -->
+        <span class="status working">{agentsLabel(agents)} in the background</span>
+      {:else if woke}
+        <span class="status wokep">Woke</span>
+      {:else if doneUnread}
+        <span class="status done">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5" /></svg>
+          Done
         </span>
       {/if}
     </button>
@@ -577,6 +674,172 @@
     />
   </div>
 {/snippet}
+
+{#snippet pastRow(h: TaggedHistoryEntry)}
+  <!-- A past session is its title alone, with its age on hover (always on a
+       touch screen, which has no hover). It dims past a day so brightness
+       carries recency a second way. -->
+  {@const woke = isWoke(h, nowSlow)}
+  {@const isCurrent = app.activeId === h.id && app.activeMachineId === h.machineId}
+  <div class="row past" class:current={isCurrent} class:stale={isStale(h.mtime) && !woke} class:unread={woke}>
+    <button class="hit" onclick={() => resume(h)} disabled={!!resuming}>
+      {@render square('ended')}
+      <span class="tname">{resuming === h.id ? 'Resuming…' : h.title}</span>
+      {#if h.repo && wtName(h) && wtName(h) !== h.title}
+        <span class="where mono" title="On {h.branch} in {h.cwd}">{wtName(h)}</span>
+      {/if}
+      {#if woke}
+        <span class="status wokep">Woke</span>
+      {:else}
+        <span class="status tail mono" title={h.mtime}>{shortAgo(h.mtime)}</span>
+      {/if}
+    </button>
+    <SessionMenu
+      machineId={h.machineId}
+      id={h.id}
+      title={h.title}
+      pinned={h.pinned}
+      workspace={h.workspace ?? ''}
+      snoozedUntil={h.snoozed_until ?? 0}
+      kind="recent"
+    />
+  </div>
+{/snippet}
+
+{#snippet snoozedRow(machineId: string, id: string, title: string, until: number, kind: 'live' | 'recent', activate: () => void)}
+  <!-- Opening a snoozed session IS waking it: app.open clears the snooze, so
+       there is no separate wake affordance on the row beyond the menu's. -->
+  <div class="row snz">
+    <button class="hit" onclick={activate} disabled={!!resuming}>
+      {@render square('ended')}
+      <span class="tname">{resuming === id ? 'Resuming…' : title}</span>
+      <span class="status snin mono">in {snoozeIn(until, nowSlow)}</span>
+    </button>
+    <SessionMenu {machineId} {id} {title} snoozedUntil={until} {kind} />
+  </div>
+{/snippet}
+
+{#snippet machineRow(n: Extract<TreeRow<Item>['node'], { kind: 'machine' }>)}
+  {@const note =
+    n.reach !== 'online' && (n.empty || !n.open)
+      ? { text: n.reach === 'offline' ? 'offline' : 'checking', cls: '' }
+      : !n.open && n.needs > 0
+        ? { text: `${n.needs} need${n.needs === 1 ? 's' : ''} you`, cls: 'needs' }
+        : !n.open && n.working > 0
+          ? { text: `${n.working} working`, cls: 'working' }
+          : null}
+  <button
+    class="trow mrow"
+    class:off={n.reach === 'offline'}
+    onclick={() => setFold(n.key, !n.open)}
+    aria-expanded={n.open}
+    title={n.self ? `${n.label} (this machine)` : n.label}
+  >
+    {#if n.laptop}
+      <svg class="ti" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5" /><path d="M2 19h20" /></svg>
+    {:else}
+      <svg class="ti" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="7" rx="1.5" /><rect x="3.5" y="13" width="17" height="7" rx="1.5" /><path d="M7 7.5h.01M7 16.5h.01" /></svg>
+    {/if}
+    <span class="mlabel">{n.label}</span>
+    <!-- Three reach states, never two: a peer nobody has asked yet is not offline. -->
+    <span class="reach {n.reach}" aria-label={n.reach}></span>
+    {#if note}<span class="tnote {note.cls}">{note.text}</span>{/if}
+  </button>
+{/snippet}
+
+{#snippet folderRow(f: Folder<Item>, open: boolean)}
+  {@const target = groupStartTarget(f)}
+  <div class="trow frow" class:open class:named={f.named}>
+    <!-- The folder's icon is its toggle, open or closed, as in the desktop app:
+         no caret. -->
+    <button
+      class="ftoggle"
+      onclick={() => setFold(f.key, !open)}
+      aria-expanded={open}
+      title={f.named ? 'Workspace' : f.other ? 'Sessions with no codebase of their own' : (target?.cwd ?? 'Project directory')}
+    >
+      {#if open}
+        <svg class="ti" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18V6.5A1.5 1.5 0 014.5 5H9l2 2h7.5A1.5 1.5 0 0120 8.5V10" /><path d="M3 18l2.6-7.2A1.5 1.5 0 017 9.8h14l-2.7 7.4A1.5 1.5 0 0116.9 18z" /></svg>
+      {:else}
+        <svg class="ti" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
+      {/if}
+      <span class="glabel">{f.label}</span>
+      <!-- What the folder's live sessions are doing ("2 working · 1 needs you"),
+           in place of the count when there is something to say. -->
+      {#if folderState(f)}
+        <span class="tnote fstate" class:needs={needsAttention(liveStatesOf(f))}>{folderState(f)}</span>
+      {:else}
+        <span class="tnote count mono">{f.items.length}</span>
+      {/if}
+    </button>
+    <!-- What the folder offers: a new session in it, a new worktree session
+         when it is a repository, and clearing its past sessions. They take the
+         count's place on hover, and rest visible on a touch screen. -->
+    <span class="facts">
+      {#if target}
+        {#if isRepo[target.cwd]}
+          <Hint
+            title="Another agent, no collisions"
+            body="Say what the work is and which branch to cut from, and it happens in a separate checkout of that branch. Another agent can work there while this checkout stays exactly as you left it. It is git's own worktree feature, so the repository itself is untouched."
+          >
+            <button
+              class="fa"
+              disabled={starting[f.key]}
+              onclick={() => openWorktree(f.key, target)}
+              aria-label="New worktree session in {f.label}"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v12M6 21a2 2 0 100-4 2 2 0 000 4zM6 7a2 2 0 100-4 2 2 0 000 4zM18 11a2 2 0 100-4 2 2 0 000 4zM18 9v2a4 4 0 01-4 4H6" /></svg>
+            </button>
+          </Hint>
+        {/if}
+        <button
+          class="fa"
+          disabled={starting[f.key]}
+          onclick={() => startInGroup(f.key, target.machineId, target.cwd)}
+          title="New session in {target.cwd}"
+          aria-label="New session in {f.label}"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+        </button>
+      {/if}
+      <!-- Clearing a whole folder: only its past sessions, armed like the
+           session Close action (one tap says how many, a second inside three
+           seconds deletes them), and never offered while one is live. -->
+      {#if pastOf(f).length > 0 && liveCountOf(f) === 0}
+        <button
+          class="fa trash"
+          class:armed={armedGroup === f.key}
+          onclick={() => clearGroup(f)}
+          title={armedGroup === f.key
+            ? `Tap again to delete ${pastOf(f).length} past ${pastOf(f).length === 1 ? 'session' : 'sessions'} in ${f.label}`
+            : `Delete the past sessions in ${f.label}`}
+          aria-label="Delete the past sessions in {f.label}"
+        >
+          {#if armedGroup === f.key}
+            <span class="garm mono">{pastOf(f).length}</span>
+          {:else}
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" /></svg>
+          {/if}
+        </button>
+      {/if}
+    </span>
+  </div>
+{/snippet}
+
+{#snippet navItem(label: string, tint: string, active: boolean, onclick: () => void, icon: Snippet, count?: number)}
+  <button class="nav" class:on={active} {onclick} aria-current={active ? 'page' : undefined} aria-label={label}>
+    <span class="tsq {tint}" aria-hidden="true">{@render icon()}</span>
+    <span class="nlbl">{label}</span>
+    {#if count}<span class="badge">{count}</span>{/if}
+  </button>
+{/snippet}
+
+{#snippet icPlus()}<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>{/snippet}
+{#snippet icSearch()}<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M20 20l-4.2-4.2" /></svg>{/snippet}
+{#snippet icBell()}<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14 18 8z" /><path d="M13.7 19a2 2 0 01-3.4 0" /></svg>{/snippet}
+{#snippet icEye()}<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>{/snippet}
+{#snippet icChart()}<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16" /><path d="M7 20v-5" /><path d="M12 20V9" /><path d="M17 20v-8" /></svg>{/snippet}
+{#snippet icGear()}{@render gear()}{/snippet}
 
 {#if wtPanel}
   <WorktreeStart
@@ -598,157 +861,13 @@
   />
 {/if}
 
-{#snippet groupHead(group: { key: string; label: string; named: boolean; items: (GroupedRow)[] })}
-  {@const target = groupStartTarget(group)}
-  {@const live = group.items.filter((it) => it.kind === 'live').map((it) => stateful(it.m))}
-  {@const state = summarise(live)}
-  {@const attention = needsAttention(live)}
-  {@const shut = collapsed[group.key] && !attention}
-  <!-- The heading carries a name and nothing decorative. It used to trail a
-       hairline rule from the label to the chevron: six of those in a 288px column,
-       each starting at a different x because label lengths differ, all brighter
-       than the titles they were subordinate to. A line to nowhere. Containment is
-       expressed by the stem down the group's rows instead, which is one line per
-       group rather than six across it, runs with the reading rather than against
-       it, and has a length that means something.
-       The chevron sits in the gutter, so the label still starts exactly where the
-       titles below it do. -->
-  <div class="grp" class:named={group.named} class:shut>
-    <button
-      class="gtoggle"
-      onclick={() => toggleGroup(group.key)}
-      title={group.named ? 'Workspace' : 'Project directory'}
-      aria-expanded={!shut}
-    >
-      <svg class="gchev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
-      {#if group.named}<span class="wsmark" aria-hidden="true"></span>{/if}
-      <!-- Mono, because a project or workspace name is data rather than prose. A
-           named workspace gets a leading mark so you can tell at a glance which
-           headings you chose and which were derived from a directory. -->
-      <span class="glabel mono">{group.label}</span>
-      {#if state}
-        <span class="gstate" class:alert={attention}>{state}</span>
-      {/if}
-      <span class="gfill" aria-hidden="true"></span>
-      <!-- The count sits in the same right-hand column as the rows' times, so the
-           numbers in this list line up with each other rather than trailing the
-           label at whatever x it happens to end. Skipped when the folder has a
-           state to report: "2 working" is what you needed the count for. -->
-      {#if shut && !state}<span class="gcount mono">{group.items.length}</span>{/if}
-    </button>
-    <!-- The two start actions wait for the pointer, so the right edge of the list
-         is not four buttons deep. A touch screen has no pointer to wait for, so
-         there they stay (see .gacts). -->
-    {#if target}
-      <span class="gacts">
-        {#if isRepo[target.cwd]}
-          <Hint
-            title="Another agent, no collisions"
-            body="Say what the work is and which branch to cut from, and it happens in a separate checkout of that branch. Another agent can work there while this checkout stays exactly as you left it. It is git's own worktree feature, so the repository itself is untouched."
-          >
-            <button
-              class="gadd"
-              disabled={starting[group.key]}
-              onclick={() => openWorktree(group.key, target)}
-              aria-label="New worktree session in {group.label}"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3v12M6 21a2 2 0 100-4 2 2 0 000 4zM6 7a2 2 0 100-4 2 2 0 000 4zM18 11a2 2 0 100-4 2 2 0 000 4zM18 9v2a4 4 0 01-4 4H6" /></svg>
-            </button>
-          </Hint>
-        {/if}
-        <button
-          class="gadd"
-          disabled={starting[group.key]}
-          onclick={() => startInGroup(group.key, target.machineId, target.cwd)}
-          title="New session in {target.cwd}"
-          aria-label="New session in {group.label}"
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
-        </button>
-      </span>
-    {/if}
-    <!-- Clearing a whole folder, for the folders that are only ever clutter: a
-         throwaway directory that collected a dozen one-off sessions is cleared
-         one row at a time today, which is a dozen menus.
-         Only past sessions go. A live one is a running agent and ending it is a
-         different decision with a different button, so a folder holding one
-         offers nothing here rather than quietly taking it with the rest.
-         Armed like the session Close action, and for the same reason with more
-         weight behind it: this deletes several conversations at once and there is
-         no undo. One tap says what it is about to do and how many; a second
-         inside three seconds does it. -->
-    {#if pastOf(group).length > 0 && liveCountOf(group) === 0}
-      <span class="gacts gdel" class:armed={armedGroup === group.key}>
-        <button
-          class="gadd gtrash"
-          onclick={() => clearGroup(group.key, group.label)}
-          title={armedGroup === group.key
-            ? `Tap again to delete ${pastOf(group).length} past ${pastOf(group).length === 1 ? 'session' : 'sessions'} in ${group.label}`
-            : `Delete the past sessions in ${group.label}`}
-          aria-label="Delete the past sessions in {group.label}"
-        >
-          {#if armedGroup === group.key}
-            <span class="garm mono">{pastOf(group).length}</span>
-          {:else}
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" /></svg>
-          {/if}
-        </button>
-      </span>
-    {/if}
-  </div>
-{/snippet}
-
-{#snippet recentRow(h: TaggedHistoryEntry)}
-  <!-- Recency is the orientation the list had none of: with no time at all, a
-       session from two minutes ago and one from three weeks ago read identically.
-       It costs no extra row, and the title dims past a day so brightness carries
-       the same information a second way. -->
-  <!-- A past session gets no node: the stem simply passes it. Marks are for
-       sessions with something to say, so a folder of finished work reads as a
-       quiet line rather than a column of dots. -->
-  {@const woke = isWoke(h, nowSlow)}
-  <div class="row" class:stale={isStale(h.mtime) && !woke} class:unread={woke}>
-    <span class="node" data-state="past" aria-hidden="true"></span>
-    <button class="hit" onclick={() => resume(h)} disabled={!!resuming}>
-      <span class="name">{resuming === h.id ? 'Resuming…' : h.title}</span>
-      {#if h.repo && wtName(h) && wtName(h) !== h.title}
-        <span class="wtchip mono" title="On {h.branch} in {h.cwd}">{wtName(h)}</span>
-      {/if}
-      {#if woke}
-        <span class="status wokep">Woke</span>
-      {:else}
-        <span class="tail mono" title={h.mtime}>{shortAgo(h.mtime)}</span>
-      {/if}
-    </button>
-    <SessionMenu
-      machineId={h.machineId}
-      id={h.id}
-      title={h.title}
-      pinned={h.pinned}
-      workspace={h.workspace ?? ''}
-      snoozedUntil={h.snoozed_until ?? 0}
-      kind="recent"
-    />
-  </div>
-{/snippet}
-
-{#snippet snoozedRow(machineId: string, id: string, title: string, until: number, kind: 'live' | 'recent', activate: () => void)}
-  <!-- Opening a snoozed session IS waking it: app.open clears the snooze, so
-       there is no separate wake affordance on the row beyond the menu's. -->
-  <div class="row snz">
-    <span class="node" data-state="past" aria-hidden="true"></span>
-    <button class="hit" onclick={activate} disabled={!!resuming}>
-      <span class="name">{resuming === id ? 'Resuming…' : title}</span>
-      <span class="tail mono snin">in {snoozeIn(until, nowSlow)}</span>
-    </button>
-    <SessionMenu {machineId} {id} {title} snoozedUntil={until} {kind} />
-  </div>
-{/snippet}
-
 <div class="sb">
   <header class:nightly>
-    <Wordmark size={17} />
+    <span class="wm">kunai</span>
     <div class="actions">
+      <!-- On a phone the sidebar is the whole screen, so the moon and sun live
+           here; on a wider screen they sit in the main pane's top bar. -->
+      <span class="phoneonly"><ThemeToggle size={40} /></span>
       <button
         class="icon deskonly"
         onclick={() => app.toggleSidebar()}
@@ -757,46 +876,79 @@
       >
         {@render railIcon()}
       </button>
-      <button class="add" onclick={() => app.newSession()} aria-label="New chat" title="New chat">
-        {@render newChat()}
-      </button>
     </div>
   </header>
 
-  <!-- Search and machine scope share one hairline bar: both narrow the session
-       list, so they read as one control rather than two stacked pills. The
-       scope shows the current machine as mono data with its status dot, and
-       only appears when there's more than one machine to choose between. -->
-  <div class="filterbar">
-    <div class="fbar">
-      <svg class="mag" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
-      <input type="search" placeholder="Search sessions" bind:value={q} autocomplete="off" />
-      {#if multi}
-        <button class="scope" onclick={() => (filterOpen = !filterOpen)} aria-label="Filter by machine">
-          <span class="fdot" class:live={currentFilter?.online}></span>
-          <span class="mlabel mono">{currentFilter ? currentFilter.label : 'All'}</span>
-          <svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
-        </button>
+  {#if app.showSettings}
+    <!-- Settings swaps the sidebar for its own tree (S7): App, this machine,
+         then every other machine, folded. -->
+    <div class="list"><SettingsTree /></div>
+  {:else}
+  <!-- The approved nav: each item's icon in a tinted square of its own. -->
+  <nav class="navs" aria-label="Sessions">
+    {@render navItem('New session', 'clay', app.showNew, () => app.newSession(), icPlus)}
+    {@render navItem('Search', 'blue', searchShown, onSearch, icSearch)}
+    <div class="needswrap">
+      {@render navItem('Needs you', 'peach', needsOpen, onNeeds, icBell, needsYou.length)}
+      {#if needsOpen}
+        <button class="fscrim" onclick={() => (needsOpen = false)} aria-label="Close"></button>
+        <div class="fpop needs" role="menu">
+          {#if needsYou.length === 0}
+            <p class="pnone">Nothing is waiting on you.</p>
+          {/if}
+          {#each needsYou as m (m.machineId + ':' + m.id)}
+            <button
+              class="fopt"
+              role="menuitem"
+              onclick={() => {
+                needsOpen = false
+                app.open(m.machineId, m.id)
+              }}
+            >
+              {@render square('awaiting')}
+              <span class="mlabel">{shortName(m)}</span>
+              {#if multi}<span class="fcount mono">{machineLabel(m.machineId)}</span>{/if}
+            </button>
+          {/each}
+        </div>
       {/if}
     </div>
-    {#if multi && filterOpen}
-      <button class="fscrim" onclick={() => (filterOpen = false)} aria-label="Close"></button>
-      <div class="fpop">
-        <button class="fopt" class:on={app.machineFilter === 'all'} onclick={() => pickFilter('all')}>
-          <span class="fdot"></span>
-          <span class="mlabel mono">All machines</span>
-          <span class="fcount">{app.sessions.length}</span>
-        </button>
-        {#each app.machines as m (m.id)}
-          <button class="fopt" class:on={app.machineFilter === m.id} onclick={() => pickFilter(m.id)} title={m.url}>
-            <span class="fdot" class:live={m.online}></span>
-            <span class="mlabel mono">{m.label}</span>
-            {#if activeCount(m.id)}<span class="fcount">{activeCount(m.id)}</span>{/if}
+    {@render navItem('Reviews', 'purple', false, onReviews, icEye)}
+  </nav>
+
+  {#if searchShown}
+    <!-- Search and machine scope share one hairline bar: both narrow the list. -->
+    <div class="filterbar">
+      <div class="fbar">
+        <svg class="mag" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
+        <input type="search" placeholder="Search sessions" bind:value={q} bind:this={searchEl} onkeydown={onSearchKey} autocomplete="off" />
+        {#if multi}
+          <button class="scope" onclick={() => (filterOpen = !filterOpen)} aria-label="Filter by machine">
+            <span class="fdot" class:live={currentFilter?.online}></span>
+            <span class="mlabel mono">{currentFilter ? currentFilter.label : 'All'}</span>
+            <svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
           </button>
-        {/each}
+        {/if}
       </div>
-    {/if}
-  </div>
+      {#if multi && filterOpen}
+        <button class="fscrim" onclick={() => (filterOpen = false)} aria-label="Close"></button>
+        <div class="fpop">
+          <button class="fopt" class:on={app.machineFilter === 'all'} onclick={() => pickFilter('all')}>
+            <span class="fdot"></span>
+            <span class="mlabel mono">All machines</span>
+            <span class="fcount">{app.sessions.length}</span>
+          </button>
+          {#each app.machines as m (m.id)}
+            <button class="fopt" class:on={app.machineFilter === m.id} onclick={() => pickFilter(m.id)} title={m.url}>
+              <span class="fdot" class:live={m.online}></span>
+              <span class="mlabel mono">{m.label}</span>
+              {#if activeCount(m.id)}<span class="fcount">{activeCount(m.id)}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <div class="list">
     <div class="homewrap"><Home compact /></div>
@@ -806,42 +958,54 @@
     {/if}
 
     {#if hasPinned}
+      <!-- Pinned is a priority list across everything, so it stays one list
+           above the tree. -->
       <div class="sec">Pinned</div>
       {#each pinnedActive as m (m.machineId + ':' + m.id)}
-        {@render activeRow(m, '')}
+        <div class="trow-wrap">{@render liveRow(m, '')}</div>
       {/each}
       {#each pinnedRecent as h (h.machineId + ':' + h.id)}
-        {@render recentRow(h)}
+        <div class="trow-wrap">{@render pastRow(h)}</div>
       {/each}
+      <div class="secgap"></div>
     {/if}
 
-    <!-- No "Sessions" heading. It labelled everything, which is no information,
-         and it was the third level of heading over two levels of structure. -->
-    {#each sessionGroups as g (g.key)}
-      {@const attention = needsAttention(g.items.filter((it) => it.kind === 'live').map((it) => stateful(it.m)))}
-      {#if sessionGroups.length > 1}
-        {@render groupHead(g)}
-      {/if}
-      {#if sessionGroups.length === 1 || !collapsed[g.key] || attention}
-        <!-- The group's rows are wrapped so a single stem can run down them: the
-             branch line, with each session a node on it. That is where this list's
-             structure lives now, and it is the one place any line is spent. -->
-        <div class="kids" class:stemmed={sessionGroups.length > 1}>
-          {#each g.items as it (it.kind + ':' + it.machineId + ':' + rowId(it))}
-            {#if it.kind === 'live'}
-              {@render activeRow(it.m, g.label)}
+    <div class="tree" role="tree" aria-label="Sessions by machine and folder">
+      {#each rows as r, i (r.node.kind === 'session' ? `s:${r.node.item.kind}:${r.node.item.machineId}:${r.node.item.kind === 'live' ? r.node.item.m.id : r.node.item.h.id}` : `${r.node.kind}:${r.node.key}:${i}`)}
+        <div
+          class="tr"
+          class:gap={i > 0 && r.depth === 0}
+          class:delegated={r.node.kind === 'session' && !!rowKey(r.node.item).parent}
+          role="treeitem"
+          aria-level={r.depth + 1}
+          aria-selected={false}
+        >
+          {@render guides(r)}
+          <div class="tc" style="padding-left:{r.depth * 26}px">
+            {#if r.node.kind === 'machine'}
+              {@render machineRow(r.node)}
+            {:else if r.node.kind === 'folder'}
+              {@render folderRow(r.node.folder, r.node.open)}
+            {:else if r.node.kind === 'session'}
+              {#if r.node.item.kind === 'live'}
+                {@render liveRow(r.node.item.m, folderLabelOf(r.node.item))}
+              {:else}
+                {@render pastRow(r.node.item.h)}
+              {/if}
             {:else}
-              {@render recentRow(it.h)}
+              {@const key = r.node.key}
+              <button class="trow more" onclick={() => toggleShowAll(key)}>
+                {r.node.all ? 'Show fewer' : `${r.node.hidden} more`}
+              </button>
             {/if}
-          {/each}
+          </div>
         </div>
-      {/if}
-    {/each}
+      {/each}
+    </div>
 
     <!-- The snoozed shelf: sessions parked until a time, or until they need you,
          whichever comes first. Collapsed by default because its whole job is to
-         be out of the way; the count answers "is anything parked" without
-         opening it. A row here is slim -- the return ticket is its whole story. -->
+         be out of the way; the count answers "is anything parked". -->
     {#if snoozedCount > 0}
       <button class="snhead" onclick={() => (snoozeOpen = !snoozeOpen)} aria-expanded={snoozeOpen}>
         <svg class="snchev" class:openc={snoozeOpen} width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
@@ -850,30 +1014,22 @@
       </button>
       {#if snoozeOpen}
         {#each snoozedActive as m (m.machineId + ':' + m.id)}
-          {@render snoozedRow(m.machineId, m.id, shortName(m), m.snoozed_until ?? 0, 'live', () => app.open(m.machineId, m.id))}
+          <div class="trow-wrap">{@render snoozedRow(m.machineId, m.id, shortName(m), m.snoozed_until ?? 0, 'live', () => app.open(m.machineId, m.id))}</div>
         {/each}
         {#each snoozedRecent as h (h.machineId + ':' + h.id)}
-          {@render snoozedRow(h.machineId, h.id, h.title, h.snoozed_until ?? 0, 'recent', () => resume(h))}
+          <div class="trow-wrap">{@render snoozedRow(h.machineId, h.id, h.title, h.snoozed_until ?? 0, 'recent', () => resume(h))}</div>
         {/each}
       {/if}
     {/if}
 
     {#if app.history.length > 0}
-      <!-- No icon: the gutter is 14px wide and holds row state marks, so an icon
-           here would have to sit outside the text column and make a fourth left
-           edge out of a link. The words are the affordance. -->
-      <!-- Names what is being held back when the folder limit is biting, so a
-           folder that was on this list yesterday does not simply go missing. -->
-      <button class="viewall" onclick={() => app.openAllSessions()}>
-        {hiddenGroups > 0 ? `View all sessions · ${hiddenGroups} more folder${hiddenGroups > 1 ? 's' : ''} →` : 'View all sessions →'}
-      </button>
+      <!-- Everything past the newest RECENT_MAX, searchable and paginated. -->
+      <button class="viewall" onclick={() => app.openAllSessions()}>All sessions →</button>
     {/if}
 
-    <!-- app.listed is what makes this honest rather than merely quiet: sessions
-         and history arrive over the network, so without it a machine full of
-         work opened on "No sessions yet" and an invitation to go and start
-         something. Nothing is shown until a round has finished; an empty
-         sidebar for a moment says nothing, which is the truth at that point. -->
+    <!-- app.listed is what makes this honest rather than merely quiet: nothing
+         is shown until a round has finished, so a machine full of work never
+         opens on "No sessions yet". -->
     {#if app.listed && activeList.length === 0 && recentList.length === 0 && !app.listError}
       <div class="empty">
         <p class="e1">{query ? 'No matches' : 'No sessions yet'}</p>
@@ -884,29 +1040,18 @@
     {/if}
   </div>
 
-  <!-- Only surface the notification control while it still needs action. Once
-       granted it's the desired steady state, so the persistent bar just eats
-       session-list space and is dropped. -->
   <div class="foot">
     <!-- An available update sits here, above the destinations, because the
-         sidebar is the only chrome that is always on screen. On the home screen
-         it was something you had to go and look at, which for the only way to
-         update a machine from the app is the wrong shape. It is absent entirely
-         when everything is current, so it nudges rather than nags.
-
-         ONE row, however many machines are behind: they all track the same
-         channel, so they are all going to the same version and there is a single
-         decision to make. -->
+         sidebar is the only chrome that is always on screen. ONE row, however
+         many machines are behind: they all track the same channel. -->
     {#if outdatedMachines.length}
       <UpdateNudge machines={outdatedMachines} />
     {/if}
     {#if !outdatedMachines.length && app.versionCheckFailed}
-      <!-- A check that could not run has to say so. Showing nothing is exactly
-           what "you are up to date" looks like, and a machine sitting a release
-           behind a silent screen is how this went unnoticed before. -->
+      <!-- A check that could not run has to say so: showing nothing is exactly
+           what "you are up to date" looks like. -->
       <p class="ufail mono" title={app.versionCheckFailed}>{app.versionCheckFailed}</p>
     {/if}
-
     {#if notif !== 'unsupported' && notif !== 'granted'}
       {#if notifHint}<p class="hint">{notifHint}</p>{/if}
       <button class="notif" onclick={toggleNotif}>
@@ -914,168 +1059,81 @@
         Enable notifications
       </button>
     {/if}
-    <!-- Four destinations, all of them configuration you visit rarely. As a
-         stacked list they cost 188px, which is nearly a third of a phone screen
-         permanently spent on things you are not looking at. On a phone they
-         become one row instead; see .nav below. -->
-    <!-- Four destinations you visit rarely, as one icon row rather than four
-         labelled rows: as rows they cost about 180px of the session list
-         permanently.
-
-         The labels used to be hidden wherever a hover bubble could stand in for
-         them, which meant every pointer user had to hover each icon and read a
-         tooltip to find out what it opened. A tooltip is a reference, not a
-         label: it answers a question you already had to know to ask. So the word
-         is always on now. The row costs 4px more than it did and nothing has to
-         be discovered.
-
-         The icons then stopped trying to explain and started trying to identify,
-         which is a job they can actually do. Three of the four were replaced. A
-         speech bubble for Channels collided with New session a few inches above
-         it (see the newChat snippet, a bubble with a plus), so within one sidebar
-         the same glyph meant both "a conversation" and "how to reach one". Two
-         people for Accounts read as collaborators, when these are Claude logins
-         and nobody else is involved. And a 2x2 grid for Providers meant nothing
-         at all: it is the "apps" icon in every other product on earth. -->
-    <nav class="nav" aria-label="Configuration">
-      <Hint
-        title="Channels"
-        body="Reach a session from somewhere that is not this app. Telegram is set up here: pair a chat, and you can drive an agent from your phone without kunai open."
-      >
-        <!-- These three are doors into Settings rather than places of their own,
-             so each marks itself current when its section is the one open. A nav
-             item that opens a page and then claims nothing is open is how you end
-             up building the same page twice. -->
-        <button
-          class="navitem"
-          class:on={app.showSettings && app.settingsSection === 'channels'}
-          aria-current={app.showSettings && app.settingsSection === 'channels' ? 'page' : undefined}
-          onclick={() => app.openChannels()}
-          aria-label="Channels"
-        >
-          <!-- Signal, not a speech bubble: a channel is a way IN to a session
-               from outside, and the bubble already belongs to the sessions
-               themselves. Deliberately generic rather than Telegram's plane,
-               because the server assumes more channels are coming. -->
-          <span class="nic">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 5.2a9.6 9.6 0 000 13.6" /><path d="M18.8 5.2a9.6 9.6 0 010 13.6" /><path d="M8.5 8.5a5 5 0 000 7" /><path d="M15.5 8.5a5 5 0 010 7" /><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" /></svg>
-          </span>
-          <span class="nlbl">Channels</span>
-        </button>
-      </Hint>
-      <Hint
-        title="Accounts"
-        body="The Claude logins this machine can run a session on. Add another and you can work on two subscriptions at once, or hand a session to whichever one still has quota."
-      >
-        <button
-          class="navitem"
-          class:on={app.showSettings && app.settingsSection === 'accounts'}
-          aria-current={app.showSettings && app.settingsSection === 'accounts' ? 'page' : undefined}
-          onclick={() => app.openAccounts()}
-          aria-label="Accounts"
-        >
-          <!-- Claude's own mark, in Claude's own colour. These are Claude logins
-               and nothing else, so the most direct thing the icon can say is the
-               name of the thing. It is the only warm pixel in the sidebar, which
-               is fitting: it is what the whole app is pointed at. -->
-          <span class="nic claude">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 12V3.4" /><path d="M12 12v8.6" /><path d="M12 12H3.4" /><path d="M12 12h8.6" /><path d="M12 12L5.95 5.95" /><path d="M12 12l6.05 6.05" /><path d="M12 12l6.05-6.05" /><path d="M12 12l-6.05 6.05" /></svg>
-          </span>
-          <span class="nlbl">Accounts</span>
-        </button>
-      </Hint>
-      <Hint
-        title="Providers"
-        body="Run the agent on a model that is not Claude. A Codex or Grok subscription is authorised here, and every tool, edit and permission keeps working; only the model answering changes."
-      >
-        <button
-          class="navitem"
-          class:on={app.showSettings && app.settingsSection === 'providers'}
-          aria-current={app.showSettings && app.settingsSection === 'providers' ? 'page' : undefined}
-          onclick={() => app.openProviders()}
-          aria-label="Providers"
-        >
-          <!-- A chip: which brain answers. The whole idea of a provider is that
-               everything else about the session is unchanged and only the thing
-               doing the thinking is swapped, so the icon is the part being
-               swapped. -->
-          <span class="nic">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6.4" y="6.4" width="11.2" height="11.2" rx="2.2" /><path d="M9.9 2.9v3.5M14.1 2.9v3.5M9.9 17.6v3.5M14.1 17.6v3.5M2.9 9.9h3.5M2.9 14.1h3.5M17.6 9.9h3.5M17.6 14.1h3.5" /></svg>
-          </span>
-          <span class="nlbl">Providers</span>
-        </button>
-      </Hint>
-      <Hint
-        title="Usage"
-        body="What the work cost. Every transcript on this machine, priced at API rates and split by model and by day, so you can see which brain ate the month rather than only how full the window is."
-      >
-        <!-- The one nav item that can be "where you are" rather than something
-             you open over the app, now that Usage is a route. Marked as such, or
-             the sidebar claims nothing is open while the page fills the screen. -->
-        <button
-          class="navitem"
-          class:on={app.showUsage}
-          aria-current={app.showUsage ? 'page' : undefined}
-          onclick={() => app.openUsage()}
-          aria-label="Usage"
-        >
-          <!-- Bars over time. The dashboard's quota meters already say how full
-               the window is; this says where it went, and a chart is the one
-               glyph that reads as "over time" without a label. Deliberately not
-               a currency mark: the money here is a counterfactual, not a bill,
-               and a dollar sign would assert otherwise before the page loads. -->
-          <span class="nic">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16" /><path d="M6.5 20v-5.5" /><path d="M11 20V8.5" /><path d="M15.5 20v-8.5" /><path d="M20 20V5" /></svg>
-          </span>
-          <span class="nlbl">Usage</span>
-        </button>
-      </Hint>
-      <Hint
-        title="Settings"
-        body="Machines on your tailnet, the thermal guard that stops unattended work before a closed laptop cooks, notifications, and updates."
-      >
-        <!-- Current only for the sections the three shortcuts above do not
-             claim, or two nav items would light up for one page. -->
-        {@const ownSection =
-          app.showSettings && !['accounts', 'providers', 'channels'].includes(app.settingsSection)}
-        <button
-          class="navitem"
-          class:on={ownSection}
-          aria-current={ownSection ? 'page' : undefined}
-          onclick={() => app.openSettings()}
-          aria-label="Settings"
-        >
-          <span class="nic">{@render gear()}</span>
-          <span class="nlbl">Settings</span>
-        </button>
-      </Hint>
-    </nav>
+    <div class="rule"></div>
+    <!-- Places you go now and then, out of the way of the session list. Accounts,
+         Providers and Channels are rows of Settings (and the account below opens
+         Accounts). -->
+    <div class="footnav">
+    {@render navItem('Usage', 'green', app.showUsage, () => app.openUsage(), icChart)}
+    {@render navItem('Settings', 'grey', app.showSettings && app.settingsSection !== 'accounts', () => app.openSettings(), icGear)}
+    <!-- Which account new work runs on and how much of its 5-hour window is
+         gone; it opens the accounts. -->
+    <button
+      class="nav account"
+      class:on={app.showSettings && app.settingsSection === 'accounts'}
+      aria-current={app.showSettings && app.settingsSection === 'accounts' ? 'page' : undefined}
+      onclick={() => app.openAccounts()}
+      title="Accounts"
+      aria-label="Accounts"
+    >
+      <span class="tsq peach" aria-hidden="true">{@render brand(markFor(account))}</span>
+      <span class="nlbl acct">
+        {accountName}
+        {#if multi && selfMachine}<span class="amach">{selfMachine.label}</span>{/if}
+      </span>
+      {#if accountUsed !== null}
+        <span class="aq mono">{Math.round(accountUsed)}% of 5h</span>
+      {:else}
+        <svg class="aq" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l4-4 4 4M8 15l4 4 4-4" /></svg>
+      {/if}
+    </button>
+    </div>
   </div>
+  {/if}
 </div>
 
 <style>
+  /* The sidebar, in the desktop app's shape: a serif wordmark, the tinted-square
+     nav, the machine > folder > session tree with curved guides, and Usage,
+     Settings and the account under a hairline at the foot. */
   .sb {
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: var(--bg);
+    background: var(--bg-raised);
+    /* Rows are a touch taller on a touch screen, where 40px is the floor for
+       something a finger has to hit. */
+    --rowh: 30px;
+    --navh: 36px;
   }
-  @media (min-width: 861px) {
+  @media (pointer: coarse), (max-width: 860px) {
     .sb {
-      background: var(--bg-raised);
+      --rowh: 44px;
+      --navh: 44px;
     }
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: calc(var(--safe-top) + 18px) 20px 14px;
+    padding: calc(var(--safe-top) + 12px) 12px 4px 18px;
+    min-height: calc(var(--safe-top) + 52px);
+  }
+  .wm {
+    font-family: var(--serif);
+    font-weight: 500;
+    font-size: 23px;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    line-height: 1;
   }
   /* Nightly channel only: a night-sky header so a nightly build is obvious at a
-     glance. Stars and the purple gradient are stacked background layers (first is
-     topmost), so they sit behind the wordmark and buttons with no z-index work.
-     This is the single deliberate exception to the no-gradients rule. */
+     glance (a pale lavender wash on the cream page). The single deliberate
+     exception to the no-gradients rule. */
   header.nightly {
+    background-image: linear-gradient(180deg, #ebe6f7 0%, transparent 100%);
+  }
+  :global(:root[data-theme='dark']) header.nightly {
     background-image:
       radial-gradient(1.2px 1.2px at 18% 34%, rgba(255, 255, 255, 0.85), transparent 60%),
       radial-gradient(1px 1px at 40% 20%, rgba(255, 255, 255, 0.6), transparent 60%),
@@ -1091,48 +1149,143 @@
   .actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
-  .add,
   .icon {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    color: var(--text-2);
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: center;
+    color: var(--text-2);
   }
-  .icon {
-    background: none;
-    border-color: transparent;
+  .icon:hover {
+    background: var(--hov);
+    color: var(--text);
+  }
+  .deskonly,
+  .phoneonly {
+    display: none;
+  }
+  @media (min-width: 861px) {
+    .deskonly {
+      display: flex;
+    }
+  }
+  @media (max-width: 860px) {
+    .phoneonly {
+      display: flex;
+    }
+  }
+
+  /* --- the nav: tinted squares ------------------------------------------- */
+  .navs {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px 10px 6px;
+  }
+  .nav {
+    width: 100%;
+    height: var(--navh);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px;
+    border-radius: 10px;
+    font-size: 14px;
+    color: var(--text);
+    text-align: left;
+  }
+  .nav:hover {
+    background: var(--hov);
+  }
+  .nav.on {
+    background: var(--nav-on);
+    font-weight: 550;
+  }
+  .nlbl {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tsq {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+  }
+  .tsq.clay {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .tsq.blue {
+    background: var(--tint-blue-bg);
+    color: var(--tint-blue);
+  }
+  .tsq.peach {
+    background: var(--tint-peach-bg);
+    color: var(--tint-peach);
+  }
+  .tsq.purple {
+    background: var(--tint-purple-bg);
+    color: var(--tint-purple);
+  }
+  .tsq.green {
+    background: var(--tint-green-bg);
+    color: var(--tint-green);
+  }
+  .tsq.grey {
+    background: var(--tint-grey-bg);
+    color: var(--tint-grey);
+  }
+  /* The red count on Needs you: the one loud thing in the nav. */
+  .badge {
+    flex: none;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9px;
+    background: var(--badge);
+    color: var(--on-accent);
+    font-size: 11.5px;
+    font-weight: 600;
+    display: grid;
+    place-items: center;
+  }
+  .needswrap {
+    position: relative;
+  }
+  .fpop.needs {
+    left: 0;
+    right: 0;
+  }
+  .pnone {
+    margin: 0;
+    padding: 9px 10px;
+    font-size: 13px;
     color: var(--text-3);
   }
-  .add:hover,
-  .icon:hover {
-    color: var(--text);
-    border-color: var(--border-2);
-  }
-  .icon:hover {
-    background: var(--panel);
-  }
-  /* Search and machine scope in one hairline bar — boxy like the app's cards,
-     not a candy pill, and one row instead of two so the list gets the space. */
+
+  /* --- search ------------------------------------------------------------- */
   .filterbar {
     position: relative;
-    padding: 4px 14px 6px;
+    padding: 2px 10px 6px;
   }
   .fbar {
     display: flex;
     align-items: center;
     gap: 9px;
-    height: 38px;
-    padding: 0 5px 0 12px;
+    height: 36px;
+    padding: 0 5px 0 11px;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: var(--r);
+    border-radius: 10px;
     color: var(--text-4);
   }
   .fbar:focus-within {
@@ -1142,9 +1295,6 @@
     flex: none;
     color: var(--text-4);
   }
-  .fbar:focus-within .mag {
-    color: var(--text-3);
-  }
   .fbar input {
     flex: 1;
     min-width: 0;
@@ -1152,16 +1302,15 @@
     border: none;
     outline: none;
     padding: 0;
-    font-size: 13.5px;
+    font-size: 14px;
     color: var(--text);
   }
   .fbar input::placeholder {
-    color: var(--text-4);
+    color: var(--placeholder);
   }
   .fbar input::-webkit-search-cancel-button {
     -webkit-appearance: none;
   }
-  /* The scope chip: the current machine as mono data behind a hairline rule. */
   .scope {
     flex: none;
     display: flex;
@@ -1169,7 +1318,6 @@
     gap: 6px;
     height: 24px;
     padding: 0 7px 0 10px;
-    margin-left: 1px;
     border-left: 1px solid var(--border);
     color: var(--text-3);
     font-size: 12px;
@@ -1178,10 +1326,13 @@
     color: var(--text);
   }
   .mlabel {
-    max-width: 82px;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .scope .mlabel {
+    max-width: 82px;
   }
   .chev {
     flex: none;
@@ -1205,14 +1356,14 @@
   .fpop {
     position: absolute;
     z-index: 31;
-    top: calc(100% - 4px);
-    left: 14px;
-    right: 14px;
+    top: calc(100% + 2px);
+    left: 10px;
+    right: 10px;
     padding: 5px;
-    background: var(--panel-2);
-    border: 1px solid var(--border-2);
-    border-radius: var(--r);
-    box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.7);
+    background: var(--pop-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-pop);
     max-height: 60vh;
     overflow-y: auto;
   }
@@ -1221,36 +1372,35 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 9px 10px;
-    border-radius: var(--r-sm);
+    min-height: 36px;
+    padding: 6px 9px;
+    border-radius: 8px;
     color: var(--text-2);
     font-size: 13px;
+    text-align: left;
   }
   .fopt:hover,
   .fopt.on {
-    background: var(--panel-3);
+    background: var(--hov);
     color: var(--text);
   }
   .fopt .mlabel {
     flex: 1;
-    max-width: none;
   }
   .fcount {
     flex: none;
-    padding: 1px 7px;
-    border-radius: 100px;
-    background: var(--bg);
     color: var(--text-3);
     font-size: 11px;
   }
+
+  /* --- the list ----------------------------------------------------------- */
   .list {
     flex: 1;
     /* Without min-height:0 a flex scroll-child can refuse to shrink and overflow
-       under the footer (seen on iOS): the session rows then bleed through the
-       Settings row. This lets the list scroll within its track instead. */
+       under the footer (seen on iOS). */
     min-height: 0;
     overflow-y: auto;
-    padding: 4px 14px 14px;
+    padding: 4px 10px 14px;
   }
   /* The dashboard lives in the main pane on desktop; on phones the sidebar IS
      the home screen, so it renders here. */
@@ -1260,573 +1410,479 @@
   @media (max-width: 860px) {
     .homewrap {
       display: block;
-      padding: 8px 2px 16px;
+      padding: 4px 4px 18px;
     }
   }
-  /* Raised from --text-4 (3.07:1 on the sidebar, under AA for text) to --text-3
-     (5.11:1). It was legible only if you already knew what it said. */
-  .sec {
-    font-size: 11.5px;
-    font-weight: 550;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+  .note {
+    margin: 6px 8px;
+    font-size: 12px;
     color: var(--text-3);
-    padding: 12px 6px 8px;
   }
-  /* The branch a worktree session is on: data, so mono, and quiet, since the
-     name beside it is what you are reading. */
-  .wtchip {
-    flex: none;
-    margin-left: 6px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--panel-2);
-    color: var(--text-4);
-    font-size: 10px;
-    max-width: 92px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .sec {
+    padding: 10px 8px 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-3);
+  }
+  .secgap {
+    height: 10px;
+  }
+  .tree {
+    padding-top: 4px;
   }
 
-  /* A project or workspace heading sits under a section heading, so it is
-     quieter than one: sentence case, not uppercase, and indented to the row
-     text so the sessions below read as belonging to it. */
-  /* One text column at 28px: list padding of 14 plus a 14px gutter. The gutter is
-     where every mark in this list lives -- a heading's chevron, and the stem with
-     its nodes -- so nothing structural ever pushes the text around. */
-  .grp {
+  /* A tree row: its guides, then its content at its indent. */
+  .tr {
     position: relative;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    /* The space above a heading is a margin, not top padding. As padding it was
-       asymmetric (14 top, 3 bottom), and anything positioned with top:50% then
-       centres on the padding box while the text centres on the content box -- which
-       sat the count 5.5px above the label it belongs to. Symmetric padding makes
-       50% mean the same thing for both. */
-    margin-top: 11px;
-    padding: 3px 4px 3px 0;
+    min-height: var(--rowh);
   }
-  .gtoggle {
+  .tr.gap {
+    margin-top: 3px;
+  }
+  .tc {
+    position: relative;
+    min-width: 0;
+  }
+  .tr.delegated .tc {
+    margin-left: 14px;
+  }
+  .gl {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--guide);
+    pointer-events: none;
+  }
+  .gl.kid {
+    top: calc(var(--rowh) / 2 + 7px);
+    height: calc(var(--rowh) / 2 - 7px);
+    bottom: auto;
+  }
+  /* The elbow: down from the top, a rounded corner, across. */
+  .elbow {
+    position: absolute;
+    top: 0;
+    width: 9px;
+    height: calc(var(--rowh) / 2 + 1px);
+    border-left: 1px solid var(--guide);
+    border-bottom: 1px solid var(--guide);
+    border-bottom-left-radius: 6px;
+    pointer-events: none;
+  }
+
+  .trow {
+    position: relative;
+    width: 100%;
+    height: var(--rowh);
     display: flex;
     align-items: center;
-    gap: 7px;
+    padding: 0 8px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: var(--text-2);
+    text-align: left;
+  }
+  .ti {
+    flex: none;
+  }
+  /* A machine: its icon, its name, a reachability dot, and what it says when
+     folded or unreachable. */
+  .mrow:hover,
+  .frow:hover {
+    background: var(--hov);
+  }
+  .mrow .ti {
+    color: var(--text-2);
+  }
+  .mrow .mlabel {
+    margin-left: 10px;
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  .mrow.off .mlabel {
+    font-weight: 500;
+    color: var(--text-3);
+  }
+  .reach {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-left: 7px;
+    border-radius: 50%;
+  }
+  .reach.online {
+    background: var(--live);
+  }
+  .reach.checking {
+    background: var(--dot-rest);
+  }
+  .reach.offline {
+    border: 1px solid var(--text-4);
+  }
+  .tnote {
+    flex: none;
+    margin-left: auto;
+    padding-left: 8px;
+    font-size: 11.5px;
+    color: var(--text-3);
+  }
+  .tnote.needs {
+    color: var(--busy);
+  }
+  .tnote.working {
+    color: var(--run);
+  }
+  .tnote.fstate {
+    color: var(--run);
+  }
+  .tnote.fstate.needs {
+    color: var(--busy);
+  }
+
+  /* A folder: its open or closed icon is the toggle; its count sits on the
+     right, and the actions take the count's place on hover. */
+  .frow {
+    padding: 0;
+  }
+  .ftoggle {
     flex: 1;
     min-width: 0;
-    padding: 4px 0 4px 14px;
-    border: 0;
-    background: transparent;
-    font: inherit;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
     text-align: left;
-    cursor: pointer;
   }
-  /* In the gutter, not in the flow: leading with it in the flow pushed the label
-     fourteen pixels right of the titles underneath, so the heading was outdented
-     from its own children.
-     Named gchev, not chev. The machine filter inside the search bar already used
-     .chev, so making that class absolute sent ITS chevron out of its button to the
-     nearest positioned ancestor -- a stray dropdown arrow floating at the sidebar's
-     left edge beside the search field. Styles here are component-scoped, not
-     globally unique, and two elements in one component can share a name. */
-  .gchev {
-    position: absolute;
-    left: 2px;
-    top: 50%;
-    margin-top: -5px;
-    color: var(--text-4);
-    transform: rotate(0deg);
-    transition: transform var(--t) var(--ease);
-  }
-  .grp.shut .gchev {
-    transform: rotate(-90deg);
-  }
-  .grp:hover .gchev {
+  .frow .ti {
     color: var(--text-3);
   }
   .glabel {
-    flex: none;
-    max-width: 62%;
-    font-size: 12.5px;
-    color: var(--text-2);
+    flex: 1;
+    min-width: 0;
+    margin-left: 10px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-weight: 500;
+    color: var(--text-2);
   }
-  .grp:hover .glabel {
+  .frow.open .glabel {
     color: var(--text);
   }
-  .grp.named .glabel {
-    font-family: var(--sans);
-    font-size: 13px;
+  .frow.named .glabel {
+    font-style: italic;
   }
-  .wsmark {
-    flex: none;
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: var(--text-3);
-  }
-  /* Empty, and that is the point: it pushes the count to the same right-hand
-     column the rows' times occupy. A hairline used to live here and it was the
-     loudest thing in the sidebar. */
-  .gfill {
-    flex: 1;
-    min-width: 8px;
-  }
-  /* What the folder reports. Only running and awaiting_permission are ever
-     counted; see lib/sidebar.ts for why `starting` is not. */
-  .gstate {
-    flex: none;
-    max-width: 50%;
-    font-size: 11.5px;
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .gstate.alert {
-    color: var(--busy);
-  }
-  /* Positioned from the list's right edge, not left at the end of a flex row.
-     In the flow it landed wherever .gtoggle happened to end, and .gtoggle's width
-     depends on .gacts -- which still occupies its ~54px while sitting at opacity 0
-     waiting for a hover. So a git repository's count sat 54px left of a plain
-     folder's, and the column was ragged for a reason nothing on screen explained.
-     Absolute puts every count in the same column as the rows' times. */
-  .gcount {
-    position: absolute;
-    right: 10px;
-    top: 50%;
-    /* translateY, not a negative margin: a margin has to guess the line box, and
-       guessing 16px for an 11.5px line sat the number a few pixels above the
-       label it belongs to. */
-    transform: translateY(-50%);
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-4);
-    text-align: right;
-  }
-  /* It yields to the actions rather than being overlapped by them, the same trade
-     a row's time makes with its menu. */
-  @media (hover: hover) and (pointer: fine) {
-    .grp:hover .gcount {
-      opacity: 0;
-      transition: opacity var(--t-fast);
-    }
-  }
-  /* Hidden until the pointer arrives, but only where there is a pointer: a touch
-     screen never hovers, so on one the actions simply stay. */
-  .gacts {
-    display: inline-flex;
+  .facts {
+    display: none;
     align-items: center;
-    gap: 1px;
-    flex: none;
+    gap: 2px;
+    padding-right: 4px;
   }
   @media (hover: hover) and (pointer: fine) {
-    .gacts {
-      opacity: 0;
-      transition: opacity 0.12s;
+    .frow:hover .facts,
+    .frow:focus-within .facts {
+      display: flex;
     }
-    .grp:hover .gacts,
-    .gacts:focus-within {
-      opacity: 1;
+    .frow:hover .count,
+    .frow:focus-within .count,
+    .frow:has(.armed) .count {
+      display: none;
     }
-    /* An armed folder stays visible after the pointer leaves it, or the
-       confirmation would vanish mid-decision and the second tap would land on
-       nothing. */
-    .gacts.gdel.armed {
-      opacity: 1;
+    /* An armed trash stays on screen until it fires or disarms. */
+    .frow:has(.armed) .facts {
+      display: flex;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .facts {
+      display: flex;
+    }
+    .count {
+      display: none;
+    }
+  }
+  .fa {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: var(--text-2);
+  }
+  .fa:hover,
+  .fa:focus-visible {
+    background: var(--sel);
+    color: var(--text);
+  }
+  .fa.trash {
+    color: var(--text-4);
+  }
+  .fa.trash:hover {
+    color: var(--alert);
+  }
+  .fa.trash.armed {
+    color: var(--on-accent);
+    background: var(--alert);
+    width: auto;
+    min-width: 22px;
+    padding: 0 6px;
+  }
+  .garm {
+    font-size: 11px;
+    font-weight: 650;
+  }
+  @media (pointer: coarse) {
+    .fa {
+      width: 34px;
+      height: 34px;
     }
   }
 
-  /* The stem: one hairline down a group's rows, with each session a node on it.
-     A branch line, which is this product's own vernacular -- the worktree control
-     is a branch glyph and the changed-files card reads as `git diff --stat` -- used
-     structurally rather than as decoration. It replaced a hairline trailing every
-     heading: this is one line per group instead of six across the list, it runs
-     with the reading rather than against it, and its length says how much work is
-     in the folder.
-     It stops short at top and bottom so it reads as a segment belonging to this
-     group rather than a rule dividing the whole column. */
-  .kids {
-    position: relative;
+  /* "N more" under a folder's newest few, or "Show fewer". */
+  .more {
+    font-size: 12.5px;
+    color: var(--text-3);
   }
-  /* Only where there are two rows to connect. A one-session folder drew a stem a
-     few pixels long, which is a line pretending to join one thing; its node says
-     everything the stem would have. */
-  .kids.stemmed:has(.row + .row)::before {
-    content: '';
-    position: absolute;
-    /* .kids already begins at the list's 14px padding, so the 14px gutter is 0-14
-       in ITS coordinates: the stem belongs at 4, not 18. Setting 18 here put the
-       line at absolute 32, past where the text starts at 28, and drew every node
-       on top of a title's first letter. */
-    left: 4px;
-    top: 2px;
-    bottom: 6px;
-    width: 1px;
-    background: var(--border);
-    /* Drawn from the top on expand: the one orchestrated moment in this list, and
-       it belongs to the disclosure that caused it. */
-    transform-origin: top;
-    animation: stem var(--t-slow) var(--ease);
-  }
-  @keyframes stem {
-    from {
-      transform: scaleY(0);
-    }
+  .more:hover {
+    background: var(--hov);
+    color: var(--text-2);
   }
 
+  /* A session. Live: its tinted square and "Needs you" or a timer. Past: the
+     title alone, its age on hover. */
   .row {
     position: relative;
-    border-radius: var(--r);
+    display: flex;
+    align-items: center;
+    height: var(--rowh);
+    border-radius: 7px;
+    border: 1px solid transparent;
   }
   .row:hover {
-    background: var(--panel);
+    background: var(--hov);
   }
-  /* The active session gets a filled card. An earlier version expressed selection
-     only through the node and the title's brightness, on the reasoning that a
-     pill was the one rounded shape in a column of text. That held while the rows
-     were single lines; with three lines each, the list needs a shape to say where
-     one row ends and the next begins, and the fill does both jobs at once. */
-  .row.current .card {
-    background: var(--panel-2);
+  /* A session stopped on you holds a faint amber ground, so it is found
+     without reading. */
+  .row.waiting:not(.current) {
+    background: var(--ask-bg);
   }
-  .row.current .l2,
-  .row.current .tname {
-    color: var(--text);
-  }
-  /* An awaiting row is the one thing in this list actually blocked on you, so it
-     is the only row allowed a fill. */
-  .row.waiting {
-    background: color-mix(in srgb, var(--busy) 9%, transparent);
+  .row.current {
+    background: var(--sel);
+    border-color: var(--sel-line);
+    box-shadow: var(--row-shadow);
   }
   .hit {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 0;
+    padding: 0 4px 0 6px;
+    font-size: 13px;
+    color: var(--text);
     text-align: left;
-    padding: 8px 10px 8px 14px;
-  }
-  /* The three-line session row: where the work is and what it is doing, then what
-     it is doing it to, then where it lands and who pays. Read top to bottom, so
-     it is laid out that way rather than as one line with things hung off it. */
-  .hit.card {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 3px;
-    /* The right gutter is for the row menu, which is a 26px circle absolutely
-       positioned against the row at right:6px and vertically centred. A
-       single-line row shared that slot with its status and hid the status on
-       hover; a three-line row has no single slot to share, so whichever line the
-       circle happens to cross would sit underneath it -- which is how the
-       account mark ended up behind the three dots. Reserved permanently rather
-       than on hover, so revealing the menu never shifts the text. */
-    padding: 9px 36px 9px 14px;
-    border-radius: 11px;
-  }
-  .l1,
-  .l3 {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .fold {
-    flex: none;
-    color: var(--text-4);
-  }
-  .proj {
-    flex: 1;
-    min-width: 0;
-    font-size: 12.5px;
-    color: var(--text-3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  /* The row's reason to exist, so it is the one thing set bright and heavy. */
-  .l2 {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    font-size: 14px;
-    font-weight: 550;
-    line-height: 1.3;
-    color: var(--text-2);
-  }
-  .tname {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    /* A fade rather than an ellipsis, which is the list's existing habit: a
-       clipped title still shows you it continues without spending characters. */
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-  }
-  .row:hover .l2 {
-    color: var(--text);
-  }
-  .grow {
-    flex: 1;
-  }
-  .where {
-    flex: 1;
-    min-width: 0;
-    font-size: 11.5px;
-    color: var(--text-4);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  /* The account or provider paying for this session, as its own mark. On a
-     Claude-only machine every row carries the same one and it reads as texture;
-     the moment a Codex or Grok session appears it is the fastest way to tell
-     them apart. */
-  .mark {
-    flex: none;
-    opacity: 0.9;
-  }
-  .status {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    font-weight: 550;
-    font-variant-numeric: tabular-nums;
-  }
-  /* The count rides on the Working line, a step quieter than the clock. */
-  .agentsn {
-    color: var(--text-4);
-  }
-  .status.working {
-    color: var(--live);
-    /* Duty-cycled breathe (a t3code trick worth copying exactly): steps() with
-       long holds means the compositor paints a handful of discrete frames per
-       cycle instead of every vsync, so a sidebar of working agents costs
-       almost nothing to keep alive. */
-    animation: breathe 3.4s steps(8) infinite;
-  }
-  @keyframes breathe {
-    0%,
-    38% {
-      opacity: 1;
-    }
-    52%,
-    72% {
-      opacity: 0.65;
-    }
-    86%,
-    100% {
-      opacity: 1;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .status.working {
-      animation: none;
-    }
-  }
-  .status.needs {
-    color: var(--busy);
-  }
-  /* Finished while you were away. White, not a new colour: brightness is this
-     design's attention mechanism, and the check plus a full-brightness title is
-     what "worth opening" looks like in a monochrome list. */
-  .status.done {
-    color: var(--text);
-  }
-  /* Back from a snooze, unvisited: amber, because you asked to be re-shown it
-     and it is now waiting on your look. */
-  .status.wokep {
-    color: var(--busy);
-  }
-  /* A working row recedes: nothing in it needs you until it stops, so it steps
-     back and lets the finished rows carry the brightness. Hover restores it,
-     and the colored status label keeps its full strength throughout. */
-  .row.receding .hit {
-    opacity: 0.68;
-    transition: opacity 0.15s;
-  }
-  .row.receding:hover .hit,
-  .row.receding.current .hit {
-    opacity: 1;
-  }
-  /* Unread rows are the loud ones: the title takes full brightness. */
-  .row.unread .tname,
-  .row.unread .name {
-    color: var(--text);
   }
   .hit:disabled {
-    opacity: 0.55;
+    cursor: default;
   }
-  /* A node on the stem, the way a commit sits on a branch line. Centred on the
-     stem's 1px at x=18, so the line appears to pass through it.
-     A past session gets no node and the line simply passes: marks are for
-     sessions with something to say, so a folder of finished work reads as a quiet
-     line rather than a column of dots. */
-  .node {
-    position: absolute;
-    /* Centred on the stem: the row shares .kids' origin, so 1px + half of 7 puts
-       the centre at 4.5, which is the stem's own centre. */
-    left: 1px;
-    top: 50%;
-    width: 7px;
-    height: 7px;
-    margin-top: -3.5px;
-    border-radius: 50%;
-    background: transparent;
-  }
-  /* The ring cuts the stem so a node reads as sitting ON the line rather than
-     crossing it -- but only where there is a node to see. It was on every .node
-     including a past session's, whose fill is transparent, so invisible rings
-     chopped the stem into ticks: a dashed line with no dots on it, which is
-     exactly how it looked. A past session lets the line run straight through. */
-  .node:not([data-state='past']) {
-    box-shadow: 0 0 0 2.5px var(--bg-raised);
-  }
-  @media (max-width: 860px) {
-    .node:not([data-state='past']) {
-      box-shadow: 0 0 0 2.5px var(--bg);
-    }
-  }
-  .node[data-state='idle'],
-  /* `starting` is the same quiet mark as idle rather than a busy one: a resumed
-     session reads `starting` until its first prompt, so animating it would show
-     work that is not happening. */
-  .node[data-state='starting'] {
-    background: var(--text-4);
-  }
-  .node[data-state='running'] {
-    background: var(--live);
-    /* steps(), like the working label: discrete frames, not a vsync-rate tween. */
-    animation: soften 2s steps(6) infinite;
-  }
-  .node[data-state='awaiting_permission'] {
-    background: var(--busy);
-  }
-  /* The one white mark in the list. */
-  .row.current .node {
-    background: var(--text);
-  }
-  @keyframes soften {
-    50% {
-      opacity: 0.45;
-    }
-  }
-  .name {
-    flex: 1;
-    min-width: 0;
-    font-size: 15px;
-    color: var(--text-2);
-    white-space: nowrap;
-    overflow: hidden;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
-  }
-  .row:hover .name {
-    color: var(--text);
-  }
-  /* Brightness carries recency. Everything used to sit at --text/16.5:1, the
-     maximum, so the eye was pulled equally to a session from three weeks ago and
-     to one running right now; past a day a row steps back. */
-  .row.stale .name {
-    color: var(--text-3);
-  }
-  .row.stale:hover .name {
-    color: var(--text-2);
-  }
-  /* The right-hand column: a time for a past session, a word for a live one.
-     Right-aligned with a floor width so the times line up as a column instead of
-     ragged against each title, and padded off the name, whose fade otherwise ran
-     straight into it and read as a collision rather than an ellipsis. */
-  /* Tabular figures, so "3h" and "22h" occupy the same width and the column is a
-     column rather than ragged text that happens to be right-aligned.
-     It yields its slot to the row's menu rather than sitting beside it behind a
-     permanent 34px reserve, which cost every title that width forever. The
-     trigger is 26px at 6px from the edge, so the two overlap by design and only
-     one of them is ever visible. */
-  .tail {
+  .sq {
     flex: none;
-    min-width: 30px;
-    padding-left: 6px;
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-4);
-    text-align: right;
-    transition: opacity 0.12s;
+    width: 22px;
+    height: 22px;
+    margin-right: 10px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    background: var(--tint-grey-bg);
   }
-  @media (hover: hover) and (pointer: fine) {
-    .row:hover .tail,
-    .row:has(:global(.wrap.open)) .tail {
-      opacity: 0;
-    }
+  .sq.running {
+    background: var(--tint-blue-bg);
+    color: var(--tint-blue);
   }
-  /* A touch screen shows the trigger permanently, because there is no hover to
-     reveal it with, so there the two cannot share a slot and the row reserves the
-     space instead. */
-  @media (pointer: coarse) {
-    .hit {
-      padding-right: 34px;
-    }
+  .sq.awaiting {
+    background: var(--tint-peach-bg);
+    color: var(--tint-peach);
   }
-  /* A dashed ring, matching the reference: it reads as motion even at 8px, where
-     a solid arc just looks like a comma. Drawn from a border with one side
-     transparent, so it costs no markup and no asset. */
+  .sq .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--dot-rest);
+  }
+  .sq.ended .dot {
+    background: var(--dot-ended);
+  }
+  /* A past row in the tree is quieter still: no square, just the title. */
+  .tree .row.past .sq {
+    display: none;
+  }
+  .tree .row.past .hit {
+    padding-left: 8px;
+  }
   .spin {
-    flex: none;
-    width: 10px;
-    height: 10px;
-    border: 1.5px dashed currentColor;
+    width: 11px;
+    height: 11px;
     border-radius: 50%;
-    opacity: 0.95;
-    animation: spin 2.4s linear infinite;
+    border: 1.6px solid var(--spin-track);
+    border-top-color: currentColor;
+    animation: spin 0.8s linear infinite;
   }
   @keyframes spin {
     to {
       transform: rotate(360deg);
     }
   }
-  /* Motion in the corner of the eye is exactly what somebody asks to be rid of,
-     and the ring is decoration: the duration beside it carries the meaning, so
-     stopping it loses nothing. */
   @media (prefers-reduced-motion: reduce) {
     .spin {
       animation: none;
     }
   }
-  /* The per-row menu (SessionMenu) lives where the close button used to; reveal
-     its trigger on row hover, matching the old close affordance. */
-  .row:hover :global(.trigger) {
+  .tname {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row.past .tname,
+  .row.snz .tname {
+    color: var(--text-2);
+  }
+  .row.past:hover .tname,
+  .row.snz:hover .tname {
+    color: var(--text);
+  }
+  .row.stale .tname {
+    color: var(--text-3);
+  }
+  .row.unread .tname {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .row.receding .tname {
+    color: var(--text-2);
+  }
+  .row.current .tname {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .where {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: 7px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .mark {
+    flex: none;
+    margin-left: 6px;
+  }
+  .tsq .mark {
+    margin: 0;
+    width: 14px;
+    height: 14px;
+  }
+  .status {
+    flex: none;
+    margin-left: auto;
+    padding-left: 8px;
+    font-size: 12px;
+    color: var(--text-3);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .status.working {
+    color: var(--run);
+  }
+  .agentsn {
+    font-family: var(--sans);
+  }
+  .status.needs,
+  .status.wokep {
+    color: var(--busy);
+    font-weight: 550;
+  }
+  .status.done {
+    color: var(--live);
+  }
+  .tail {
+    font-size: 11px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tree .row.past .tail {
+      visibility: hidden;
+    }
+    .tree .row.past:hover .tail {
+      visibility: visible;
+    }
+  }
+  /* The per-row menu (SessionMenu). With a pointer it waits for hover and
+     takes the status's place (a row's right side yields its slot to the menu,
+     as it always has); on a touch screen it rests visible, in the row's own
+     flow, at a size a finger can hit. */
+  .row:hover :global(.trigger),
+  .row:focus-within :global(.trigger) {
     opacity: 1;
   }
-  /* A row whose menu is open stays highlighted, and is lifted into its own
-     stacking layer so its dropdown paints above the rows below it (they are
-     positioned too, so without this they'd cover the menu). */
+  .row :global(.trigger) {
+    width: 24px;
+    height: 24px;
+    background: none;
+  }
+  .row :global(.wrap.wrap) {
+    right: 4px;
+    margin-top: -12px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .row:hover .status,
+    .row:has(:global(.wrap.open)) .status {
+      visibility: hidden;
+    }
+    .row:hover .hit {
+      padding-right: 30px;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .row :global(.wrap.wrap) {
+      position: relative;
+      right: auto;
+      top: auto;
+      margin: 0 2px 0 0;
+      flex: none;
+    }
+    .row :global(.trigger) {
+      width: 36px;
+      height: 36px;
+    }
+  }
+  /* A row whose menu is open stays highlighted and lifts into its own layer so
+     its dropdown paints above the rows below it. */
   .row:has(:global(.wrap.open)) {
-    background: var(--panel);
+    background: var(--hov);
     z-index: 20;
   }
-  /* The snoozed shelf's heading: a section heading with a disclosure, quieter
-     than the group headings above it because its contents are deliberately out
-     of the way. */
+  .tr:has(:global(.wrap.open)) {
+    z-index: 20;
+  }
+
+  /* The snoozed shelf's heading. */
   .snhead {
-    position: relative; /* anchors the chevron in the gutter, like .gchev */
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 8px 10px 6px 14px;
-    margin-top: 10px;
-    font-size: 11.5px;
-    font-weight: 550;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 8px;
+    margin-top: 14px;
+    font-size: 12.5px;
     color: var(--text-3);
     text-align: left;
   }
@@ -1834,8 +1890,6 @@
     color: var(--text-2);
   }
   .snchev {
-    position: absolute;
-    left: 2px;
     transform: rotate(-90deg);
     transition: transform var(--t) var(--ease);
   }
@@ -1843,19 +1897,8 @@
     transform: rotate(0deg);
   }
   .sncount {
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
     color: var(--text-4);
-    text-transform: none;
-    letter-spacing: 0;
-  }
-  /* A shelved row is quiet by construction: its countdown is the one thing it
-     says, and like every tail it yields its slot to the menu on hover. */
-  .row.snz .name {
-    color: var(--text-3);
-  }
-  .row.snz:hover .name {
-    color: var(--text-2);
   }
   .snin {
     color: var(--text-4);
@@ -1864,21 +1907,21 @@
   .viewall {
     width: 100%;
     display: block;
-    padding: 10px 10px 10px 14px;
-    margin-top: 6px;
-    border-radius: var(--r);
+    min-height: 32px;
+    padding: 6px 8px;
+    margin-top: 8px;
+    border-radius: 7px;
     color: var(--text-3);
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 12.5px;
     text-align: left;
   }
   .viewall:hover {
-    background: var(--panel);
+    background: var(--hov);
     color: var(--text);
   }
   .empty {
     text-align: center;
-    margin-top: 24vh;
+    margin-top: 18vh;
     padding: 0 30px;
   }
   .e1 {
@@ -1893,182 +1936,127 @@
     margin: 0;
     line-height: 1.55;
   }
-  /* One row of icons rather than four labelled rows, but sized like something you
-     are meant to hit: 44px is the touch target these were missing at 38. */
-  .nav {
-    display: flex;
-    gap: 2px;
-  }
-  .navitem {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    flex: 1;
-    min-width: 0;
-    height: 50px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text-3);
-    font-size: 10px;
-    cursor: pointer;
-  }
-  .navitem:hover {
-    color: var(--text);
-    background: var(--panel);
-  }
-  .navitem.on {
-    color: var(--text);
-    background: var(--panel-2);
-  }
-  .nic {
-    display: flex;
-  }
-  /* Claude's mark keeps its own colour at every state. Dimming it to the gray
-     ramp at rest would throw away the recognition that is the entire reason it
-     is here; it only warms slightly on hover, like everything else in the row. */
-  .nic.claude {
-    color: var(--claude);
-  }
-  .navitem:hover .nic.claude {
-    filter: brightness(1.12);
-  }
-  /* Always on. The icon identifies; the word is what tells you what it opens,
-     and a hover tooltip cannot do that job for someone who has not already
-     guessed. The Hint stays for the sentence of detail underneath. */
-  .nlbl {
-    display: block;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  @media (pointer: coarse) {
-    .navitem {
-      height: 54px;
-      font-size: 10.5px;
-    }
-  }
 
-  /* Opaque and never-shrinking, sitting above the list: even if the scroll area
-     ever runs long on a stubborn browser, the footer covers it cleanly instead
-     of letting a session row show through Settings. */
+  /* --- the foot ----------------------------------------------------------- */
   .foot {
     flex: none;
     position: relative;
     z-index: 2;
-    background: var(--bg);
-    padding: 8px 16px calc(var(--safe-bottom) + 12px);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0 10px calc(var(--safe-bottom) + 10px);
   }
-  @media (min-width: 861px) {
-    .foot {
-      background: var(--bg-raised);
-    }
+  .rule {
+    height: 1px;
+    margin: 10px 8px 8px;
+    background: var(--rule);
   }
   .hint {
-    margin: 0 2px 8px;
+    margin: 8px 8px 0;
     font-size: 12px;
     color: var(--text-3);
     line-height: 1.5;
   }
-  /* Quiet: a version check that could not run is not an error, it is an answer
-     that has not arrived. It only appears when nothing is known to be outdated,
-     so it never competes with a real update. */
+  /* Quiet: a version check that could not run is an answer that has not
+     arrived, not an error. */
   .ufail {
-    margin: 0 2px 8px;
+    margin: 8px 8px 0;
     font-size: 10.5px;
     color: var(--text-4);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* The nudge sits above the nav with room to breathe, and stacks when more than
-     one machine is behind. */
   .foot > :global(.nudge) {
-    margin-bottom: 8px;
+    margin-top: 8px;
   }
   .notif {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 8px;
-    color: var(--text-4);
+    min-height: 32px;
+    margin-top: 6px;
+    padding: 0 8px;
+    color: var(--text-3);
     font-size: 12px;
-    border-radius: var(--r-sm);
+    border-radius: 7px;
   }
   .notif:hover {
-    color: var(--text-2);
+    color: var(--text);
+    background: var(--hov);
   }
   .ndot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--text-4);
+    background: var(--busy);
   }
-
-  /* The start action on a group heading. Hiding it until hover was a mistake: an
-     action you cannot see is an action nobody uses, and on touch there is no hover
-     to reveal it with. So it rests visible and quiet -- a real 26px hit target with
-     its own surface, one text tier up from the heading it sits beside -- and lights
-     up fully on hover. Quiet is achieved with contrast, not with invisibility. */
-  .gadd {
-    flex: none;
+  .footnav {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border-radius: var(--r-sm);
-    background: var(--panel);
-    color: var(--text-2);
-    transition: color 0.12s, background 0.12s;
+    flex-direction: column;
+    gap: 1px;
   }
-  /* The trash sits apart from the start actions: those two make something and
-     this one destroys something, and a row of three identical squares invites
-     the hand to treat them as three of the same kind of thing. Dimmer at rest
-     for the same reason -- it is the action you want to be sure you meant. */
-  .gdel {
-    margin-left: 2px;
-  }
-  .gtrash {
-    color: var(--text-4);
-    background: none;
-  }
-  .gtrash:hover {
-    color: var(--alert);
-    background: var(--panel);
-  }
-  /* Armed: it stops being an icon and becomes the number it is about to delete,
-     which is the one fact worth confirming. Red, because the second tap is the
-     destructive one and it should not look like the first. */
-  .gdel.armed .gtrash {
-    color: #16100f;
-    background: var(--alert);
-  }
-  .garm {
-    font-size: 11px;
-    font-weight: 650;
-  }
-  /* A finger is not a cursor. These are the smallest targets in the sidebar and
-     there are two of them side by side, so a touch screen gets room to hit the
-     one it meant. The worktree label is gone with them: on touch the actions no
-     longer hide behind a hover, so the icon is reachable without a word to
-     explain a control you can just press. */
-  @media (pointer: coarse) {
-    .gadd {
-      width: 32px;
-      height: 32px;
+  /* On a phone the sidebar is the whole screen and scrolls as one page: the
+     nav, the dashboard and the tree together, so the tree is never squeezed
+     into a slot between them. The places at the foot stay in reach of a thumb
+     as one row along the bottom edge. */
+  @media (max-width: 860px) {
+    .sb {
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+    .list {
+      flex: none;
+      min-height: auto;
+      overflow: visible;
+      padding-bottom: 24px;
+    }
+    .foot {
+      position: sticky;
+      bottom: 0;
+      margin-top: auto;
+      background: var(--bg-raised);
+      border-top: 1px solid var(--rule);
+      padding: 4px 8px calc(var(--safe-bottom) + 6px);
+    }
+    .rule {
+      display: none;
+    }
+    .footnav {
+      flex-direction: row;
+      gap: 4px;
+    }
+    .footnav .nav {
+      flex: 1;
+      min-width: 0;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 6px;
+    }
+    .footnav .nlbl {
+      flex: 0 1 auto;
+    }
+    .footnav .aq,
+    .footnav .amach {
+      display: none;
     }
   }
-  .gadd:hover,
-  .gadd:focus-visible {
-    color: var(--text);
-    background: var(--panel-3);
+  .acct {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
   }
-  .gadd:disabled {
-    color: var(--text-4);
-    background: transparent;
+  .amach {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12.5px;
+    color: var(--text-3);
+  }
+  .aq {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-3);
   }
 </style>

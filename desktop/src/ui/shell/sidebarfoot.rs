@@ -1,39 +1,50 @@
-// The foot of the open sidebar, under its hairline: Usage and Settings as nav
-// rows, then the account new work runs on. They are places you go now and
-// then, so they sit out of the way of the session list rather than above it.
+// The foot of the open sidebar, under its rule (the approved "astra" design):
+// Usage and Settings side by side, then the account new work runs on, full
+// width, with the machine beside it. They are places you go now and then, so
+// they sit out of the way of the session list rather than above it.
 
-use super::sidebar::{hover, ico, nav_item};
-use super::tint::{self, Tint, square};
+use super::sidebar::{bar, ico, nav_tile};
 use super::{Screen, Shell};
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, prelude::*, px};
-
-/// The hairline between the session list and the foot.
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px};
 
 impl Shell {
-    /// The hairline and everything pinned under it.
+    /// The rule and everything pinned under it: 5 above, 10 across, 8
+    /// below; two equal columns 35 high, 2, then the account at 37.
     pub(super) fn sidebar_foot(&self, cx: &mut Context<Self>) -> AnyElement {
+        let a = theme::astra();
         let screen = self.screen;
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .child(div().h(px(1.)).mt(px(10.)).mb(px(8.)).bg(theme::calm().rule))
+            .gap(px(2.))
+            .pt(px(5.))
+            .px(px(10.))
+            .pb(px(8.))
+            .border_t_1()
+            .border_color(a.rule)
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(1.))
                     .child(
-                        nav_item("nav-usage", square("chart-bar", Tint::Green), "Usage", None, None, screen == Screen::Usage)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
+                        div().flex_1().min_w_0().child(
+                            bar("nav-usage", nav_tile("a-usage-b", a.mint, 16.5), "Usage", None, None, screen == Screen::Usage)
+                                .text_size(px(13.5))
+                                .gap(px(10.))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_screen(Screen::Usage, cx))),
+                        ),
                     )
                     .child(
-                        nav_item("nav-settings", square("gear-six", Tint::Grey), "Settings", None, None, self.settings_open())
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
-                    )
-                    .child(self.account_row(cx)),
+                        div().flex_1().min_w_0().child(
+                            bar("nav-settings", nav_tile("a-settings-b", a.grey, 16.5), "Settings", None, None, self.settings_open())
+                                .text_size(px(13.5))
+                                .gap(px(10.))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
+                        ),
+                    ),
             )
+            .child(self.account_row(cx))
             .into_any_element()
     }
 
@@ -46,7 +57,7 @@ impl Shell {
         let t = theme::calm();
         let account = self.current_account();
         let machine = self.menu_machine();
-        let mark = crate::ui::brand::mark(self.brand_on(&machine, &account), 14.);
+        let mark = crate::ui::brand::mark(self.brand_on(&machine, &account), 18.);
         let session = self.session_quota(&account);
         let fleet = self.machine_entries().len() > 1;
         // "Shobit  linux": the machine the account belongs to (the open
@@ -57,38 +68,43 @@ impl Shell {
         let label = if fleet || self.offline.is_some() { self.machine_label(&machine) } else { String::new() };
         let label = if label.is_empty() { self.machine_name() } else { label };
         let offline = self.machine_offline(&machine) || (machine == self.target && self.offline.is_some());
+        // The design names the machine always: the account's host.
         let place: Option<(String, gpui::Rgba)> = if offline {
             Some((format!("{label} offline"), t.ask))
-        } else if fleet {
-            Some((label, t.text3))
         } else {
-            None
+            Some((label, theme::astra().muted))
         };
+        let _ = fleet;
+        let a = theme::astra();
+        let rose = a.rose;
         div()
             .id("account")
             .flex_none()
-            .h(px(36.))
-            .px(px(8.))
-            .rounded(px(10.))
+            .h(px(37.))
+            .pl(px(7.))
+            .pr(px(10.))
+            .rounded(px(7.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .text_size(px(14.))
+            .text_size(px(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(a.ink)
             .cursor_pointer()
-            .hover(|s| s.bg(hover()))
-            .child(tint::mark_square(mark))
+            .hover(move |s| s.bg(a.hover))
+            .child(div().flex_none().size(px(24.)).rounded(px(7.)).bg(rose.0).flex().items_center().justify_center().child(mark))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_baseline()
-                    .gap(px(5.))
+                    .gap(px(8.))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(div().flex_none().child(account))
                     .children(place.map(|(p, c)| {
-                        div().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.5)).text_color(c).child(p)
+                        div().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.5)).font_weight(FontWeight::NORMAL).text_color(c).child(p)
                     })),
             )
             .children(session.map(|p| {
@@ -96,12 +112,10 @@ impl Shell {
                     .flex_none()
                     .font_family(theme::MONO)
                     .text_size(px(11.))
-                    .text_color(t.text3)
+                    .text_color(a.muted)
                     .child(format!("{}% of 5h", p.round() as i64))
             }))
-            // Without a quota to show, the caret is what says the row opens
-            // something.
-            .when(session.is_none(), |d| d.child(ico("caret-up-down", 13., t.text3)))
+            .child(ico("a-switch", 15., a.muted))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_account(window, cx)))
             .into_any_element()
     }

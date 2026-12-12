@@ -452,6 +452,11 @@
   <!-- Status is a sentence, not a panel: it answers "can I work" in one line. A
        session stuck on a permission gate takes the line over, because an agent
        waiting on a click you never saw is the worst state this product has. -->
+  {#if !compact}
+    <!-- The desktop app's new-session screen opens on this question, in the
+         reply's serif. -->
+    <h1 class="ask">What should kunai work on?</h1>
+  {/if}
   <p class="pulse" class:needs={!!waiting} class:working={!waiting && liveSessions.length > 0}>
     <span class="pdot2" aria-hidden="true"></span>
     {#if waiting}
@@ -584,7 +589,7 @@
       bind:value={brief}
       onkeydown={onBriefKey}
       rows="2"
-      placeholder="What should Claude work on?"
+      placeholder={compact ? 'What should Claude work on?' : 'Describe a task…'}
       aria-label="Describe the task to start"
     ></textarea>
     <div class="lbar">
@@ -712,6 +717,11 @@
   /* The ambient wash. Two pools, offset and drifting on different periods so the
      motion never reads as a loop you can count. Amplitude is tiny on purpose: this
      is atmosphere, not decoration, and the theme stays near-monochrome. */
+  /* Dark only: on the cream canvas the light it lifts the hero with does not
+     show, and the white card does that job instead. */
+  :global(:root:not([data-theme='dark'])) .ambient {
+    display: none;
+  }
   .ambient {
     position: fixed;
     inset: 0;
@@ -1013,6 +1023,22 @@
     text-align: left;
     min-width: 0;
   }
+  .ask {
+    margin: 0 0 -6px;
+    font-family: var(--serif);
+    font-weight: 400;
+    font-size: 34px;
+    letter-spacing: -0.01em;
+    line-height: 1.15;
+    color: var(--text);
+    text-align: center;
+  }
+  :global(:root[data-theme='dark']) .ask {
+    font-family: var(--sans);
+    font-weight: 500;
+    font-size: 28px;
+    letter-spacing: -0.02em;
+  }
   .alarm {
     margin: 0 0 8px;
     font-size: 13px;
@@ -1282,7 +1308,7 @@
     margin-bottom: 1px;
   }
   .qrow .qfill {
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--wash);
   }
   /* A spent account is not an error, it is simply unavailable: no bar, dimmed, and
      the only thing it still owes you is when it comes back. */
@@ -1346,8 +1372,11 @@
     position: relative; /* the account popover anchors to the card, not the pill */
     display: flex;
     flex-direction: column;
-    background: var(--panel-2);
-    border: 1px solid #64666c; /* ~3:1 against the canvas: WCAG 1.4.11 floor for a UI boundary, and this is the hero */
+    background: var(--panel);
+    /* The desktop app's composer: a white card on the cream canvas with a soft
+       lift; on black, a hairline that still clears the 3:1 UI-boundary floor. */
+    border: 1px solid var(--launch-line);
+    box-shadow: var(--launch-shadow);
     border-radius: 18px;
     padding: 15px 16px 10px;
     transition: border-color 0.14s;
@@ -1483,7 +1512,7 @@
     padding: 0 16px;
     border-radius: 8px;
     background: var(--text);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-size: 12.5px;
     font-weight: 600;
   }
@@ -1520,10 +1549,10 @@
     max-height: min(60vh, 380px);
     overflow: hidden;
     padding: 5px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: var(--r);
-    box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.7);
+    box-shadow: var(--shadow-pop);
   }
   .dirpop button {
     width: 100%;
@@ -1678,7 +1707,7 @@
     width: 60px;
     height: 4px;
     border-radius: 2px;
-    background: #34363b;
+    background: var(--track);
     overflow: hidden;
   }
   .capdetail .dbar i {
@@ -1708,7 +1737,7 @@
     width: 46px;
     height: 4px;
     border-radius: 2px;
-    background: #34363b;
+    background: var(--track);
     overflow: hidden;
   }
   .cbar i {

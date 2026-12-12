@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, setContext } from 'svelte'
   import { app } from './lib/app.svelte'
+  import { DELEGATES, type DelegateResolver } from './lib/delegate'
   import { reviewDraft } from './lib/api'
   import Sidebar from './components/Sidebar.svelte'
   import Chat from './components/Chat.svelte'
@@ -11,9 +12,11 @@
   import Usage from './components/Usage.svelte'
   import AllSessions from './components/AllSessions.svelte'
   import { applyThemeColor, themeColorFor } from './lib/themeColor'
+  import { themeStore } from './lib/theme.svelte'
   import PinGate from './components/PinGate.svelte'
   import Lightbox from './components/Lightbox.svelte'
   import Toast from './components/Toast.svelte'
+  import ThemeToggle from './components/ThemeToggle.svelte'
   import { lanPin } from './lib/lanpin.svelte'
 
   // Keep the browser's own chrome (the status bar behind the notch, the address
@@ -22,8 +25,38 @@
   // bar above it read as a rendering fault rather than a design.
   $effect(() => {
     applyThemeColor(
-      themeColorFor({ nightly: app.isNightly, fullView: !!app.chat || !!app.view }),
+      themeColorFor({ nightly: app.isNightly, fullView: !!app.chat || !!app.view, theme: themeStore.theme }),
     )
+  })
+
+  // A delegate call's card finds the session it started among the sessions
+  // the app already lists (live first, then Recent), matched on the tool_use
+  // id the server tagged it with. See lib/delegate.ts.
+  setContext<DelegateResolver>(DELEGATES, {
+    find(toolUseId) {
+      const live = app.sessions.find((m) => m.delegate?.tool_use_id === toolUseId)
+      if (live?.delegate) {
+        const start = app.liveTurnStart(live)
+        const since = start || (live.state === 'starting' ? Date.parse(live.created_at) : 0)
+        return { machineId: live.machineId, id: live.id, tag: live.delegate, live: true, since }
+      }
+      const past = app.history.find((h) => h.delegate?.tool_use_id === toolUseId)
+      if (past?.delegate) return { machineId: past.machineId, id: past.id, tag: past.delegate, live: false, since: 0 }
+      return undefined
+    },
+    open(c) {
+      if (c.live) return app.open(c.machineId, c.id)
+      // A finished child that has closed reopens from its transcript, on the
+      // account it ran on, like any Recent row.
+      const h = app.history.find((x) => x.machineId === c.machineId && x.id === c.id)
+      if (!h) return
+      void app
+        .resumeChecked(c.machineId, { cwd: h.cwd, resume: h.id, title: h.title, cli: h.cli }, (meta) => {
+          app.open(c.machineId, meta.id)
+          app.refresh()
+        })
+        .catch((e) => (app.actionError = (e as Error).message))
+    },
   })
 
   onMount(() => {
@@ -140,6 +173,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9.5 4v16" /></svg>
         </button>
       {/if}
+      <div class="dashtheme"><ThemeToggle size={32} /></div>
       <div class="dash"><Home /></div>
     {/if}
   </main>
@@ -207,6 +241,19 @@
     .rail-toggle:hover {
       color: var(--text);
       border-color: var(--border-2);
+    }
+  }
+  /* The moon and sun, top right of the dashboard as in the desktop app. The
+     phone's home is the sidebar, which carries its own. */
+  .dashtheme {
+    position: absolute;
+    top: 13px;
+    right: 16px;
+    z-index: 20;
+  }
+  @media (max-width: 860px) {
+    .dashtheme {
+      display: none;
     }
   }
   .dash {

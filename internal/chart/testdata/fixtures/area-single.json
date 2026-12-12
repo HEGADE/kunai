@@ -1,0 +1,63 @@
+{
+  "name": "area, one series, zero based",
+  "spec": {
+    "type": "area",
+    "title": "Memory over a run",
+    "x": {
+      "field": "t",
+      "label": "Seconds"
+    },
+    "y": {
+      "field": "mb",
+      "unit": "MB"
+    },
+    "rows": [
+      {
+        "t": 0,
+        "mb": 31
+      },
+      {
+        "t": 10,
+        "mb": 44
+      },
+      {
+        "t": 20,
+        "mb": 51
+      },
+      {
+        "t": 30,
+        "mb": 38
+      },
+      {
+        "t": 40,
+        "mb": 33
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "quantitative",
+    "series": [],
+    "yDomain": [
+      0,
+      60
+    ],
+    "yTicks": [
+      "0",
+      "20",
+      "40",
+      "60"
+    ],
+    "xDomain": [
+      0,
+      40
+    ],
+    "xTicks": [
+      "0",
+      "10",
+      "20",
+      "30",
+      "40"
+    ]
+  }
+}

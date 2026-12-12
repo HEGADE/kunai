@@ -97,7 +97,7 @@ const made = await fetch(`${url}api/sessions`, {
 }).then((r) => r.json())
 if (!made.id) fail('could not create a live session to test the chat socket')
 await page.reload()
-await page.locator(".row:has(.node:not([data-state='past']))").first().click()
+await page.locator(".tree .row:not(.past)").first().click()
 const composer = page.locator(
   'textarea[placeholder="Message Claude…"], textarea[placeholder="Reconnecting…"]',
 )

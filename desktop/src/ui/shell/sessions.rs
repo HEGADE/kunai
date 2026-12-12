@@ -1,60 +1,142 @@
-// The sidebar's sessions, as a tree: machine > folder > session, with 1px
-// guide lines and rounded elbows joining each child to its parent. With one
-// machine the machine level is skipped and folders are the roots.
+// The sidebar's sessions as the approved "astra" tree
+// (kunai-notes/designs/sidebar-astra): pins under a rule, then every machine
+// with its folders and their sessions, joined by 1px guides with rounded
+// elbows. What is a folder, what shows and what is open is
+// api::sidebartree's to decide (pure, tested); this file only draws its rows.
 //
-// What is a folder, what shows and what is open is api::sidebartree's to
-// decide (pure, tested); this file only draws its rows. A folder's icon is
-// its toggle (open or closed folder, no caret), and its count sits on the
-// right. Live rows keep their tinted square and "Needs you" or a timer; past
-// rows are a title alone, with their age on hover.
+// Sizes are the design's, measured from the left of the list (10 in from the
+// sidebar): a level is 24 deeper, guides run at 18 + 24 per level, a machine
+// row is 32 high, a folder 28, a session 29, "N more" 28. A row's trailing
+// metadata gives way on hover to its own actions (+ and ...), 24px targets.
 
-use super::sidebar::{hover, selected, group_label, ico, row_status};
+use super::astrapop::{glyph, reach_dot};
 use super::{SessionSummary, Shell};
+use crate::api::reach::Reach;
 use crate::api::sidebar::Sidebar;
-use crate::api::sidebartree::{self, MachineIn, Node, Row};
+use crate::api::sidebartree::{self, Facts, MachineIn, Node, Opts, Rollup, Row, SessionNode};
 use crate::model::SessionState;
-use crate::theme;
-use crate::ui::treeguide::{self, Guides};
+use crate::theme::{self, Astra};
+use crate::ui::conversation::spinner::Spinner;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Stateful, div,
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Stateful, div, point,
     prelude::*, px,
 };
+use std::collections::HashMap;
 
-/// Each level's indent, and where its guide runs inside it (under the
-/// parent's 16px icon, whose centre is 8 + 8 in).
-const INDENT: f32 = 26.;
-const GUIDE_X: f32 = 15.;
-const ROW_H: f32 = 28.;
+/// Each level's indent, and where its guide runs (under the parent's icon).
+const STEP: f32 = 24.;
+const GUIDE_X: f32 = 18.;
 
-/// The right end of a machine or folder row: what it says at rest (a count,
-/// "offline", "2 working") and, on hover, the + in the same place. The + is
-/// laid out in the row, not floated over it: the slot is always at least as
-/// wide as the + (with its gap), so the name and the reachability dot stop
-/// short of it in every state instead of running underneath it.
-fn actions_slot(group: &'static str, rest: Option<Div>, plus: Option<Stateful<Div>>) -> Div {
-    let has_plus = plus.is_some();
-    div()
-        .ml_auto()
-        .pl(px(8.))
-        .flex_none()
-        .relative()
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_end()
-        .when(has_plus, |d| d.min_w(px(8. + PLUS_W)))
-        .children(rest.map(|r| if has_plus { r.group_hover(group, |s| s.invisible()) } else { r }))
-        .children(plus.map(|p| {
-            // Out by 4px into the row's 8px padding, where it always sat.
-            div().absolute().right(px(-4.)).top(px((ROW_H - PLUS_W) / 2.)).invisible().group_hover(group, |s| s.visible()).child(p)
-        }))
+fn row_h(node: &Node) -> f32 {
+    match node {
+        Node::Machine { .. } => 32.,
+        Node::Folder { .. } | Node::More { .. } => 28.,
+        Node::Session(s) if s.branch.is_some() => 45.,
+        Node::Session(_) => 29.,
+    }
 }
 
-const PLUS_W: f32 = 20.;
+/// A row's guides: the lines of the levels above that run on past it, and
+/// the elbow that joins it to its parent (from 3 above it for a first child),
+/// 10 across at 14 down with a 6px corner.
+fn guides(mut el: Div, r: &Row, h: f32, color: gpui::Rgba) -> Div {
+    for (j, &goes_on) in r.rails.iter().enumerate() {
+        let x = GUIDE_X + STEP * j as f32;
+        if goes_on {
+            el = el.child(div().absolute().left(px(x)).top_0().w(px(1.)).h(px(h)).bg(color));
+        }
+        if j + 1 == r.depth {
+            let top = if r.first { -3. } else { 0. };
+            el = el.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(top))
+                    .w(px(10.))
+                    .h(px(14. - top + 1.))
+                    .border_l_1()
+                    .border_b_1()
+                    .border_color(color)
+                    .rounded_bl(px(6.)),
+            );
+        }
+    }
+    el
+}
+
+/// The blue working ring: the running colour at 24% for the track, solid
+/// for the arc, turning once a second.
+pub(super) fn ring(id: &str, size: f32) -> AnyElement {
+    let a = theme::astra();
+    let track = gpui::Rgba { a: 0.24, ..a.blue };
+    Spinner::new(SharedString::from(format!("ring-{id}")), track, a.blue).sized(size).into_any_element()
+}
+
+/// A session's mark: a peach bell while it waits, a blue ring while it
+/// works, a solid blue dot for an unread result, nothing for history.
+fn mark(id: &str, state: SessionState, unread: bool, side: f32, radius: f32, g: f32) -> Option<AnyElement> {
+    let a = theme::astra();
+    let tile = |fill: gpui::Rgba| div().flex_none().size(px(side)).rounded(px(radius)).bg(fill).flex().items_center().justify_center();
+    match state {
+        SessionState::AwaitingPermission => Some(tile(a.peach.0).child(glyph("a-bell-s", g, a.peach.1)).into_any_element()),
+        SessionState::Running => Some(tile(a.azure.0).child(ring(id, 12.)).into_any_element()),
+        _ if unread => Some(div().flex_none().w(px(side)).flex().justify_center().child(div().size(px(7.)).rounded_full().bg(a.blue)).into_any_element()),
+        _ => None,
+    }
+}
+
+/// What a closed machine or folder hides: the bell, the ring and the dot,
+/// each with how many, only where there are any.
+fn rollup(r: Rollup, gap: f32) -> Option<Div> {
+    if !r.any() {
+        return None;
+    }
+    let a = theme::astra();
+    let mut out = div().flex().flex_none().items_center().gap(px(gap));
+    for (state, n, unread) in [(SessionState::AwaitingPermission, r.ask, false), (SessionState::Running, r.run, false), (SessionState::Ended, r.unread, true)] {
+        if n == 0 {
+            continue;
+        }
+        let m = if unread {
+            div().w(px(10.)).flex().justify_center().child(div().size(px(7.)).rounded_full().bg(a.blue)).into_any_element()
+        } else {
+            mark("rollup", state, false, 18., 5., 13.).unwrap_or_else(|| div().into_any_element())
+        };
+        out = out.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(m)
+                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(a.soft).child(n.to_string())),
+        );
+    }
+    Some(out)
+}
+
+/// One of a row's 24px actions, shown on hover in place of its metadata.
+fn tool(id: SharedString, name: &str, a: Astra) -> Stateful<Div> {
+    super::no_drag(div().id(id))
+        .size(px(24.))
+        .flex_none()
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(a.hover))
+        .child(glyph(name, 17., a.soft))
+}
 
 impl Shell {
     /// Opens or closes a machine or folder, and remembers that it was by hand.
+    /// Folding while "View all" is on ends it, and leaves the rest open.
     fn toggle_open(&mut self, key: String, open_now: bool, cx: &mut Context<Self>) {
+        if self.view_all && open_now {
+            self.view_all = false;
+            self.kept_open = self.open_keys.borrow().clone();
+        }
+        self.kept_open.remove(&key);
         self.folded.set(&key, !open_now);
         if !open_now {
             self.row_motion.borrow_mut().opened(&key, std::time::Instant::now());
@@ -70,6 +152,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// "View all sessions" and "Show fewer": every group open with nothing
+    /// held back, or the disclosure as it was.
+    pub(super) fn toggle_view_all(&mut self, cx: &mut Context<Self>) {
+        self.view_all = !self.view_all;
+        self.kept_open.clear();
+        cx.notify();
+    }
+
     /// A new session in this folder, on this machine: the new-session screen,
     /// aimed there, ready to type into.
     pub(super) fn new_session_in(&mut self, machine: String, path: Option<String>, window: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -82,58 +172,81 @@ impl Shell {
         cx.notify();
     }
 
-    /// The machines the tree is built from: the fixture's, one (filtered or
-    /// alone), or every machine in the fleet.
-    fn tree_machines(&self, sb: &Sidebar) -> Vec<MachineIn> {
-        if self.fixture_rows.is_some() {
-            return sidebartree::fixture(super::now_ms());
+    /// What the tree knows about each session beyond its row: who delegated
+    /// it, its branch, and whether it finished unseen.
+    fn session_facts(&self) -> HashMap<String, Facts> {
+        let mut out: HashMap<String, Facts> = HashMap::new();
+        let now = super::now_ms();
+        for m in &self.live {
+            let unread = self.unread.get(&m.id).map(|at| crate::api::sidebar::short_ago(now - at)).map(|s| if s.is_empty() { "now".into() } else { s });
+            out.insert(m.id.clone(), Facts { parent: m.parent.clone(), branch: m.branch.clone(), unread });
         }
-        let machines = self.machine_labels();
+        for h in &self.history {
+            out.entry(h.id.clone()).or_insert_with(|| Facts { parent: h.parent.clone(), branch: h.branch.clone(), unread: None });
+        }
+        out
+    }
+
+    /// The machines the tree is built from: one (filtered) or every machine
+    /// in the fleet. Even one machine is a level of its own.
+    fn tree_machines(&self) -> Vec<MachineIn> {
+        let facts = self.session_facts();
         let one = |key: String, label: String, sidebar: Sidebar| MachineIn {
-            offline: self.machine_offline(&key),
-            laptop: sidebartree::looks_like_laptop(&label),
+            // Unknown is never drawn green, this machine included (api/reach.rs).
+            reach: self.machine_reach(&key),
+            laptop: sidebartree::looks_like_laptop(&label) || (key.is_empty() && cfg!(target_os = "macos")),
             key,
             label,
             sidebar,
+            facts: facts.clone(),
         };
         if let Some(f) = &self.machine_filter {
             let label = self.machine_label(f);
             return vec![one(f.clone(), label, self.sidebar_for(Some(f.clone())))];
         }
+        let machines = self.machine_labels();
         if machines.len() <= 1 {
             let (k, l) = machines.into_iter().next().unwrap_or_default();
             return vec![one(k, l, self.sidebar_for(None))];
         }
-        let _ = sb;
         machines.into_iter().map(|(k, l)| one(k.clone(), l, self.sidebar_for(Some(k)))).collect()
     }
 
     /// The sessions part of the open sidebar, appended to `list`.
     pub(super) fn render_sessions(&mut self, mut list: Stateful<Div>, sb: &Sidebar, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = self.selected.clone();
-        // Pinned is a priority list across everything, so it stays one list
-        // above the tree.
-        if !sb.pinned.is_empty() {
-            list = list.child(group_label("Pinned".into(), false));
+        let a = theme::astra();
+        // Pinned is a priority list across everything, under the nav's rule.
+        let mut pins = div().flex().flex_col().flex_none().mt(px(9.)).border_t_1().border_color(a.rule);
+        if sb.pinned.is_empty() {
+            pins = pins.pb(px(9.));
+        } else {
+            pins = pins.pt(px(6.)).pb(px(7.));
             for row in sb.pinned.clone() {
-                let on = selected.as_deref() == Some(&*row.id);
-                list = list.child(self.session_row(row, on, cx));
+                pins = pins.child(self.pin_row(row, cx));
             }
-            list = list.child(div().flex_none().h(px(10.)));
         }
-        let machines = self.tree_machines(sb);
-        let rows = sidebartree::tree(&machines, &self.folded, &self.expanded, super::now_ms());
+        list = list.child(pins);
+        let machines = self.tree_machines();
+        let kept = self.kept_open.clone();
+        let opts = Opts {
+            overrides: Some(&self.folded),
+            show_all: Some(&self.expanded),
+            view_all: self.view_all,
+            kept_open: Some(&kept),
+            now_ms: super::now_ms(),
+        };
+        let rows = sidebartree::tree_with(&machines, &opts);
+        // What is open now, so ending "View all" with a fold keeps the rest.
+        *self.open_keys.borrow_mut() = rows
+            .iter()
+            .filter_map(|r| match &r.node {
+                Node::Machine { key, open: true, .. } | Node::Folder { key, open: true, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
         if rows.is_empty() {
-            // With nothing at all, the sidebar's own empty state below says
-            // "No sessions yet" and where to start; saying it here as well
-            // printed it twice, one above the other, on every first run.
-            if self.live.is_empty() && self.history.is_empty() && self.fixture_rows.is_none() && self.offline.is_none() {
-                return list;
-            }
-            let t = theme::calm();
-            return list.child(div().px(px(10.)).py(px(6.)).text_size(px(12.5)).text_color(t.text3).child("No sessions yet"));
+            return list;
         }
-        list = list.child(div().flex_none().h(px(8.)));
         // A row whose folder or machine was just opened comes in from it.
         let (mut machine_key, mut folder_key) = (String::new(), String::new());
         let now = std::time::Instant::now();
@@ -155,98 +268,105 @@ impl Shell {
 
     /// One row of the tree: its guides, then its content at its indent.
     fn tree_row(&mut self, r: Row, gap: bool, opened: Option<std::time::Instant>, cx: &mut Context<Self>) -> AnyElement {
-        let indent = r.depth as f32 * INDENT;
-        let el = div().relative().flex_none().h(px(ROW_H)).flex().when(gap, |d| d.mt(px(3.)));
-        let guides = Guides { indent: INDENT, x: GUIDE_X, row_h: ROW_H, kid_from: 21., color: theme::calm().guide };
-        let el = treeguide::draw(el, &r.rails, r.depth, r.kids, guides);
+        let a = theme::astra();
+        let h = row_h(&r.node);
+        let el = div().relative().flex_none().h(px(h)).flex().when(gap, |d| d.mt(px(6.)));
+        let el = guides(el, &r, h, a.guide);
         let machine = r.machine.clone();
         let content = match r.node {
-            Node::Machine { key, label, offline, laptop, open, needs, working, empty } => {
-                self.machine_row(machine, key, label, offline, laptop, open, needs, working, empty, cx)
+            Node::Machine { key, label, reach, laptop, open, rollup, is_self } => self.machine_row(machine, key, label, reach, laptop, open, rollup, is_self, cx),
+            Node::Folder { key, label, path, count, open, other, rollup, branch } => {
+                let online = !self.machine_reach(&machine).is_offline() && self.machine_reach(&machine) != Reach::Unknown || machine.is_empty();
+                self.folder_row(machine, key, label, (!other && !path.is_empty() && online).then_some(path), count, open, rollup, branch, cx)
             }
-            Node::Folder { key, label, path, count, open, other } => {
-                self.folder_row(machine, key, label, (!other && !path.is_empty()).then_some(path), count, open, cx)
-            }
-            Node::Session(row) => self.tree_session(row, opened, cx),
+            Node::Session(s) => self.tree_session(s, r.depth >= 3, opened, cx),
             Node::More { key, hidden, all } => self.more_row(key, hidden, all, cx),
         };
-        el.child(div().flex_none().w(px(indent))).child(div().flex_1().min_w_0().child(content)).into_any_element()
+        el.child(div().flex_none().w(px(r.depth as f32 * STEP))).child(div().flex_1().min_w_0().child(content)).into_any_element()
     }
 
-    /// A machine: its icon, its name, a reachability dot. Offline says so on
-    /// the right; folded, it says how many sessions need you or are working.
+    /// A machine: its device with a reach dot, its name, and on the right
+    /// what a closed one hides, "Checking" or "Offline", and its chevron.
+    /// Offline is one muted line that does nothing.
     #[allow(clippy::too_many_arguments)]
     fn machine_row(
         &self,
         machine: String,
         key: String,
         label: String,
-        offline: bool,
+        reach: Reach,
         laptop: bool,
         open: bool,
-        needs: usize,
-        working: usize,
-        empty: bool,
+        hidden: Rollup,
+        is_self: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = theme::calm();
-        let right = if offline && (empty || !open) {
-            Some(("offline".to_string(), t.text3))
-        } else if !open && needs > 0 {
-            Some((format!("{needs} need{} you", if needs == 1 { "s" } else { "" }), t.ask))
-        } else if !open && working > 0 {
-            Some((format!("{working} working"), t.run))
-        } else {
-            None
+        let a = theme::astra();
+        let offline = reach.is_offline();
+        let fixture = self.fixture_rows.is_some();
+        let name = if is_self { super::home::this_machine_word(fixture).to_string() } else { label.clone() };
+        let gid = SharedString::from(format!("mh-{key}"));
+        let device = div()
+            .relative()
+            .flex_none()
+            .size(px(18.))
+            .child(glyph(if laptop { "a-laptop" } else { "a-server" }, 18., if offline { a.muted } else { a.soft }))
+            .child(div().absolute().right(px(-3.5)).bottom(px(-1.5)).child(reach_dot(reach, 7., Some(a.side))));
+        let status = match reach {
+            Reach::Online => None,
+            Reach::Unknown => Some("Checking"),
+            Reach::Offline => Some("Offline"),
         };
-        let dot = div().size(px(6.)).flex_none().rounded_full().ml(px(7.));
-        let dot = if offline { dot.border(px(1.2)).border_color(theme::calm().faint) } else { dot.bg(theme::calm().ok) };
-        let m = machine.clone();
-        let plus = super::no_drag(div().id(SharedString::from(format!("mh-new-{key}"))))
-            .size(px(20.))
-            .rounded(px(6.))
+        let trailing = div()
             .flex()
+            .flex_none()
             .items_center()
-            .justify_center()
-            .hover(|s| s.bg(selected()))
-            .child(ico("plus", 12., t.text2))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .gap(px(11.))
+            .when(!open, |d| d.children(rollup(hidden, 11.)))
+            .children(status.map(|s| div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(s)))
+            .when(!offline, |d| d.child(glyph(if open { "a-down-c" } else { "a-right-c" }, 14., a.muted)));
+        let m = machine.clone();
+        let plus = (reach == Reach::Online).then(|| {
+            tool(SharedString::from(format!("mh-new-{key}")), "a-plus", a).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.new_session_in(m.clone(), None, window, cx);
-            }));
+            }))
+        });
+        let has_tools = plus.is_some();
         div()
-            .id(SharedString::from(format!("mh-{key}")))
-            .group("mh")
+            .id(gid.clone())
+            .group(gid.clone())
             .relative()
-            .h(px(ROW_H))
-            .px(px(8.))
+            .h(px(32.))
+            .pl(px(10.))
+            .pr(px(10.))
             .rounded(px(7.))
             .flex()
             .items_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(hover()))
-            .child(ico(if laptop { "tree-laptop" } else { "tree-server" }, 16., t.text2))
-            .child(
-                div()
-                    .ml(px(10.))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.))
-                    .font_weight(if offline { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
-                    .text_color(if offline { t.text3 } else { t.text2 })
-                    .child(label),
-            )
-            .child(dot)
-            .child(actions_slot("mh", right.map(|(s, c)| div().text_size(px(11.5)).text_color(c).child(s)), Some(plus)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_open(key.clone(), open, cx)))
+            .gap(px(11.))
+            .text_size(px(14.5))
+            .font_weight(if offline { FontWeight::NORMAL } else { FontWeight::SEMIBOLD })
+            .text_color(if offline { a.muted } else { a.ink })
+            .when(!offline, move |d| d.cursor_pointer().hover(move |s| s.bg(a.hover)))
+            .child(device)
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+            .child(if has_tools { trailing.group_hover(gid.clone(), |s| s.invisible()) } else { trailing })
+            .children(plus.map(|p| div().absolute().right(px(4.)).top(px(4.)).invisible().group_hover(gid.clone(), |s| s.visible()).child(p)))
+            .tooltip(move |_, cx| {
+                let word = match reach {
+                    Reach::Online => "Online",
+                    Reach::Unknown => "Checking",
+                    Reach::Offline => "Offline",
+                };
+                crate::ui::tip::tip(format!("{label} \u{b7} {word}"), None, cx)
+            })
+            .when(!offline, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_open(key.clone(), open, cx))))
             .into_any_element()
     }
 
-    /// A folder: an open or closed folder icon that is its toggle, its name,
-    /// and how many sessions it holds. On hover the + (a new session in it,
-    /// on its machine) takes the count's place.
+    /// A folder: an open or closed folder, its name, then a branch its work
+    /// shares (or, closed, what it hides) and its count. On hover a + (a new
+    /// session in it, on its machine) and its menu take the count's place.
     #[allow(clippy::too_many_arguments)]
     fn folder_row(
         &self,
@@ -256,129 +376,265 @@ impl Shell {
         path: Option<String>,
         count: usize,
         open: bool,
+        hidden: Rollup,
+        branch: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = theme::calm();
-        let new_id = SharedString::from(format!("fh-new-{key}"));
-        let plus = path.map(|path| {
-            super::no_drag(div().id(new_id))
-                .size(px(20.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(selected()))
-                .child(ico("plus", 12., t.text2))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.new_session_in(machine.clone(), Some(path.clone()), window, cx);
-                }))
+        let a = theme::astra();
+        let gid = SharedString::from(format!("fh-{key}"));
+        let summary = if open { None } else { rollup(hidden, 8.) };
+        let branch_tag = match (&summary, branch) {
+            (None, Some(b)) => Some(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .max_w(relative_49())
+                    .items_center()
+                    .gap(px(4.))
+                    .font_family(theme::MONO)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(a.muted)
+                    .child(glyph("a-git", 13., a.muted))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(b)),
+            ),
+            _ => None,
+        };
+        let trailing = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(3.))
+            .children(summary.map(|s| s.mr(px(5.))))
+            .child(div().min_w(px(14.)).flex().justify_center().font_family(theme::MONO).text_size(px(11.5)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(count.to_string()));
+        let m = machine.clone();
+        let plus = path.clone().map(|path| {
+            tool(SharedString::from(format!("fh-new-{key}")), "a-plus", a).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.new_session_in(m.clone(), Some(path.clone()), window, cx);
+            }))
         });
+        let k2 = key.clone();
+        let more = tool(SharedString::from(format!("fh-more-{key}")), "a-more", a).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            let at = menu_point(ev.position().y);
+            this.open_folder_menu(machine.clone(), k2.clone(), path.clone(), at, cx);
+        }));
         div()
-            .id(SharedString::from(format!("fh-{key}")))
-            .group("fh")
+            .id(gid.clone())
+            .group(gid.clone())
             .relative()
-            .h(px(ROW_H))
-            .px(px(8.))
+            .h(px(28.))
+            .pl(px(10.))
+            .pr(px(10.))
             .rounded(px(7.))
             .flex()
             .items_center()
+            .gap(px(9.))
+            .text_size(px(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if open { a.ink } else { a.soft })
             .cursor_pointer()
-            .hover(|s| s.bg(hover()))
-            .child(ico(if open { "tree-folder-open" } else { "tree-folder" }, 16., t.text3))
-            .child(
-                div()
-                    .ml(px(10.))
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if open { t.text } else { t.text2 })
-                    .child(label),
-            )
-            .child(actions_slot("fh", Some(div().text_size(px(11.5)).text_color(t.text3).child(count.to_string())), plus))
+            .hover(move |s| s.bg(a.hover))
+            .child(glyph(if open { "a-browse" } else { "a-folder" }, 17., a.muted))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+            .children(branch_tag)
+            .child(trailing.group_hover(gid.clone(), |s| s.invisible()))
+            .child(div().absolute().right(px(4.)).top(px(2.)).flex().gap(px(1.)).invisible().group_hover(gid.clone(), |s| s.visible()).children(plus).child(more))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_open(key.clone(), open, cx)))
             .into_any_element()
     }
 
-    /// A session in the tree. Live: its tinted square, and "Needs you" or a
-    /// timer. Past: the title alone, its age only on hover.
-    fn tree_session(&mut self, row: SessionSummary, opened: Option<std::time::Instant>, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
+    /// A session in the tree: its mark (bell, ring, unread dot, or nothing
+    /// for history), its title, the account on either side of a handoff, and
+    /// "Needs you", a timer or an age. A child sits one step further in.
+    fn tree_session(&mut self, s: SessionNode, _child: bool, opened: Option<std::time::Instant>, cx: &mut Context<Self>) -> AnyElement {
+        let a = theme::astra();
+        let row = s.row.clone();
         let on = self.selected.as_deref() == Some(&*row.id);
         let now = std::time::Instant::now();
         let change = self.row_motion.borrow_mut().observe(&row.id, row.state, now);
-        if change.finished == Some(now) {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(crate::ui::motion::NOTICE).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+        // A turn that finished while somebody looked elsewhere is unread
+        // until it is opened.
+        if change.finished == Some(now) && !on {
+            self.unread.insert(row.id.to_string(), super::now_ms());
         }
-        let ended = row.state == SessionState::Ended;
+        let unread = s.unread.is_some();
+        let live = matches!(row.state, SessionState::Running | SessionState::AwaitingPermission);
         let rid = row.id.to_string();
-        let rid_anim = row.id.to_string();
         let gid = SharedString::from(format!("sr-{}", row.id));
-        let status = row_status(&row, &t);
+        let m = mark(&rid, row.state, unread, 21., 6., 14.);
+        // The row whose menu is open keeps the hover ground while it is.
+        let context = matches!(&self.overlay, Some(super::Overlay::Menu(menu)) if menu.id == rid);
+        let has_mark = m.is_some();
+        let tail: Option<AnyElement> = match row.state {
+            SessionState::AwaitingPermission => {
+                Some(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(a.peach.1).child("Needs you").into_any_element())
+            }
+            SessionState::Running => {
+                let text = match row.turn_started_ms {
+                    Some(start) => crate::api::chat::clock(super::now_ms() - start),
+                    None => row.note.clone().unwrap_or_default(),
+                };
+                Some(timer(text, s.provider.is_some()))
+            }
+            _ if unread => s.unread.clone().map(|age| timer(age, false)),
+            // Agents still at work after the turn, a loop's count, "Woke".
+            SessionState::Idle | SessionState::Starting => row
+                .note
+                .clone()
+                .map(|n| div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(n).into_any_element()),
+            _ => None,
+        };
+        let provider = s.provider.clone().map(|p| div().flex_none().text_size(px(11.5)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(p));
+        // On hover the menu takes the time's place; the account names stay.
+        let has_tail = tail.is_some();
+        let trailing = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .children(provider)
+            .child(div().flex().flex_none().when(!has_tail, |d| d.w(px(24.))).children(tail).group_hover(gid.clone(), |s| s.invisible()));
+        let menu_id = rid.clone();
+        let more = tool(SharedString::from(format!("sr-more-{}", row.id)), "a-more", a).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let at = menu_point(ev.position().y);
+            this.open_menu(&menu_id, at, window, cx);
+        }));
+        let title = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(13.))
+            .when(live || unread, |d| d.font_weight(FontWeight::MEDIUM).text_color(a.ink))
+            .when(!(live || unread), |d| d.font_weight(FontWeight::NORMAL).text_color(a.soft))
+            .child(row.title.clone());
+        let title = match s.branch.clone() {
+            Some(b) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(div().flex().items_center().gap(px(4.)).font_family(theme::MONO).text_size(px(11.5)).text_color(a.muted).child(glyph("a-git", 13., a.muted)).child(b)),
+            None => div().flex_1().min_w_0().flex().child(title),
+        };
+        let rid_menu = rid.clone();
         let el = div()
             .id(SharedString::from(format!("row-{}", row.id)))
             .group(gid.clone())
-            .h(px(ROW_H))
-            .px(px(8.))
+            .relative()
+            .h(px(if s.branch.is_some() { 45. } else { 29. }))
+            .pl(px(if has_mark { 8. } else { 12. }))
+            .pr(px(10.))
             .rounded(px(7.))
             .flex()
             .items_center()
-            .text_size(px(13.))
+            .gap(px(8.))
             .cursor_pointer()
-            .when(on, |d| d.bg(selected()).border_1().border_color(theme::calm().sel_line).when(!theme::is_dark(), |d| d.shadow_xs()))
-            .when(!on, |d| d.hover(|s| s.bg(hover())))
-            .when(!ended, |d| {
-                d.child(div().flex_none().ml(px(-2.)).mr(px(10.)).child(super::rowmotion::status(&row.id, row.state, change, now)))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(if ended { t.text2 } else { t.text })
-                    .when(ended, |d| d.group_hover(gid.clone(), |s| s.text_color(theme::calm().text)))
-                    .child(row.title.clone()),
-            )
-            .children(status.map(|s| {
-                let s = s.pl(px(8.));
-                if ended { s.invisible().group_hover(gid.clone(), |s| s.visible()) } else { s }
-            }))
+            .when(on, move |d| d.bg(a.sel).border_1().border_color(a.sel_edge))
+            .when(!on && context, move |d| d.bg(a.hover))
+            .when(!on, move |d| d.hover(move |s| s.bg(a.hover)))
+            .children(m)
+            .child(title)
+            .child(trailing)
+            .child(div().absolute().right(px(4.)).top(px(2.5)).invisible().group_hover(gid.clone(), |s| s.visible()).child(more))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(&rid, ev.position, window, cx);
+                    this.open_menu(&rid_menu, menu_point(ev.position.y), window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)));
-        super::rowmotion::arrive(&rid_anim, el, change, opened)
+        super::rowmotion::arrive(&rid, el, change, opened)
     }
 
-    /// "2 more" under a folder's newest sessions, or "Show fewer" once open.
-    fn more_row(&self, key: String, hidden: usize, all: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme::calm();
-        let label = if all { "Show fewer".to_string() } else { format!("{hidden} more") };
+    /// A pinned session: the pin, its workspace name or title, and its state
+    /// on the right (a 20px tile while it works or waits).
+    fn pin_row(&mut self, row: SessionSummary, cx: &mut Context<Self>) -> AnyElement {
+        let a = theme::astra();
+        let on = self.selected.as_deref() == Some(&*row.id);
+        let rid = row.id.to_string();
+        let workspace = self
+            .live
+            .iter()
+            .find(|m| m.id == rid)
+            .map(|m| m.workspace.clone())
+            .or_else(|| self.history.iter().find(|h| h.id == rid).map(|h| h.workspace.clone()))
+            .filter(|w| !w.trim().is_empty());
+        let agents = self.live.iter().find(|m| m.id == rid).map(|m| m.running_agents).filter(|n| *n > 0);
+        let gid = SharedString::from(format!("pin-{rid}"));
+        let state_tile = mark(&rid, row.state, false, 20., 6., 14.);
+        let note = agents.map(|n| if n == 1 { "1 agent".to_string() } else { format!("{n} agents") }).or_else(|| {
+            matches!(row.state, SessionState::Ended | SessionState::Idle).then(|| row.note.clone()).flatten()
+        });
+        let menu_id = rid.clone();
+        let more = tool(SharedString::from(format!("pin-more-{rid}")), "a-more", a).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let at = menu_point(ev.position().y);
+            this.open_menu(&menu_id, at, window, cx);
+        }));
+        let rid_menu = rid.clone();
         div()
-            .id(SharedString::from(format!("more-{key}")))
-            .h(px(ROW_H))
-            .px(px(8.))
+            .id(gid.clone())
+            .group(gid.clone())
+            .relative()
+            .flex_none()
+            .h(px(32.))
+            .pl(px(10.))
+            .pr(px(10.))
             .rounded(px(7.))
             .flex()
             .items_center()
-            .text_size(px(12.5))
-            .text_color(t.text3)
+            .gap(px(14.))
+            .text_size(px(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(a.ink)
             .cursor_pointer()
-            .hover(|s| s.bg(hover()).text_color(theme::calm().text2))
+            .when(on, move |d| d.bg(a.sel).border_1().border_color(a.sel_edge))
+            .when(!on, move |d| d.hover(move |s| s.bg(a.hover)))
+            .child(glyph("a-pin", 17., a.muted))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(workspace.unwrap_or_else(|| row.title.clone())))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(state_tile)
+                    .children(note.map(|n| div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(n)))
+                    .group_hover(gid.clone(), |s| s.invisible()),
+            )
+            .child(div().absolute().right(px(4.)).top(px(4.)).invisible().group_hover(gid.clone(), |s| s.visible()).child(more))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(&rid_menu, menu_point(ev.position.y), window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)))
+            .into_any_element()
+    }
+
+    /// "2 more" under a folder's first sessions, or "Show fewer" once open.
+    fn more_row(&self, key: String, hidden: usize, all: bool, cx: &mut Context<Self>) -> AnyElement {
+        let a = theme::astra();
+        let label = if all { "Show fewer".to_string() } else { format!("{hidden} more") };
+        div()
+            .id(SharedString::from(format!("more-{key}")))
+            .h(px(28.))
+            .px(px(10.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .text_color(a.muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(a.hover).text_color(a.soft))
             .child(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if !this.expanded.remove(&key) {
@@ -388,4 +644,78 @@ impl Shell {
             }))
             .into_any_element()
     }
+}
+
+impl Shell {
+    pub(super) fn open_folder_menu(&mut self, machine: String, key: String, path: Option<String>, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.set_overlay(super::Overlay::Folder { machine, key, path, at }, cx);
+    }
+
+    /// A folder's menu: New session here, and its sessions all at once (or
+    /// back to the first few).
+    pub(super) fn render_folder_menu(&self, machine: String, key: String, path: Option<String>, cx: &mut Context<Self>) -> Div {
+        use super::astrapop::{pop, pop_row};
+        let a = theme::astra();
+        let all = self.expanded.contains(&key);
+        let mut p = pop(232., 13.);
+        if let Some(path) = path {
+            p = p.child(
+                pop_row("fm-new", Some(glyph("a-plus-b", 16., a.muted).into_any_element()), "New session here", None, None, false, false, 34.).on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.close_overlay(window, cx);
+                        this.new_session_in(machine.clone(), Some(path.clone()), window, cx);
+                    }),
+                ),
+            );
+        }
+        p.child(
+            pop_row(
+                "fm-all",
+                Some(glyph("a-history-b", 16., a.muted).into_any_element()),
+                if all { "Show fewer" } else { "View all sessions" },
+                None,
+                None,
+                false,
+                false,
+                34.,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.close_overlay(window, cx);
+                if !this.expanded.remove(&key) {
+                    this.expanded.insert(key.clone());
+                    // Showing every session of a folder opens it.
+                    if !this.folded.get(&key).unwrap_or(true) {
+                        this.folded.set(&key, true);
+                    }
+                }
+                cx.notify();
+            })),
+        )
+    }
+}
+
+/// Where a row's menu opens: beside the sidebar (its width + 6), level with
+/// the row (its top less 5), from a point on the row.
+fn menu_point(y: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
+    point(px(super::sidebar::SIDEBAR_W + 6.), (y - px(19.)).max(px(12.)))
+}
+
+/// A timer or an age: JetBrains Mono 11.5, muted, right-aligned in at least
+/// 32 when it follows a provider.
+fn timer(text: String, after_provider: bool) -> AnyElement {
+    let a = theme::astra();
+    div()
+        .flex_none()
+        .when(after_provider, |d| d.min_w(px(32.)).flex().justify_end())
+        .font_family(theme::MONO)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(a.muted)
+        .child(text)
+        .into_any_element()
+}
+
+/// The branch label's cap: 49% of the row.
+fn relative_49() -> gpui::DefiniteLength {
+    gpui::relative(0.49)
 }

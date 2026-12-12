@@ -34,7 +34,7 @@ await page.addInitScript(() => {
 
 await page.goto(url)
 await page.waitForTimeout(1500)
-await page.locator(".row:has(.node:not([data-state='past']))").first().click()
+await page.locator(".tree .row:not(.past)").first().click()
 await page.locator('textarea[placeholder="Message Claude…"]').first().waitFor({ timeout: 10000 })
 
 const send = (frame) =>

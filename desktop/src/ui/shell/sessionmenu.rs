@@ -7,7 +7,7 @@
 // apart at the bottom and tinted, Delete in the error colour. What the session
 // is right now (pinned, snoozed until when) heads the menu, because the menu
 // is where you go to change it. Snooze opens a small picker beside the menu
-// with the times spelled out, so "Tonight" says which hour it means.
+// with the times spelled out, so "This evening" says which hour it means.
 //
 // Deleting cannot be undone, so it asks once, plainly, naming what goes. A
 // live session is closed first: the server refuses to delete a transcript a
@@ -24,11 +24,11 @@ use gpui::{
     Stateful, Window, div, prelude::*, px, relative,
 };
 
-const MENU_W: f32 = 264.;
+const MENU_W: f32 = 232.;
 const SNOOZE_W: f32 = 276.;
 /// A row's height: tall enough for a 16px icon to breathe, short enough that
 /// eight of them stay a menu rather than a page.
-const ROW_H: f32 = 32.;
+const ROW_H: f32 = 34.;
 
 /// Hover and press grounds, a step and two below the panel's white.
 fn hover_bg() -> Rgba {
@@ -67,6 +67,14 @@ enum Tone {
 /// "S", "⌫": the key a row answers to while the menu is open. Single keys
 /// only: a modifier glyph is not in every face this is set in.
 fn keycap(label: &str) -> impl IntoElement {
+    // The keys still work while the menu is open; the approved menu does not
+    // print them, so they stay out of the way of the words.
+    let _ = label;
+    div()
+}
+
+#[allow(dead_code)]
+fn keycap_drawn(label: &str) -> impl IntoElement {
     let t = theme::calm();
     div()
         .flex_none()
@@ -96,27 +104,25 @@ fn entry(
     tone: Tone,
     open: bool,
 ) -> Stateful<Div> {
-    let t = theme::calm();
-    let (ink, glyph, hover, press) = match tone {
-        Tone::Plain => (t.text, t.text2, hover_bg(), press_bg()),
-        Tone::Close => (t.text, close_ink(), close_hover(), close_press()),
-        Tone::Delete => (t.del, t.del, del_hover(), del_press()),
+    let a = theme::astra();
+    let (ink, glyph) = match tone {
+        Tone::Plain | Tone::Close => (a.ink, a.muted),
+        Tone::Delete => (a.danger, a.danger),
     };
+    let _ = (hover_bg, press_bg, close_hover, close_press, close_ink, del_hover, del_press);
     div()
         .id(id.into())
         .flex()
         .items_center()
         .gap(px(10.))
         .min_h(px(ROW_H))
-        .pl(px(9.))
-        .pr(px(6.))
-        .py(px(4.))
-        .rounded(px(8.))
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .when(open, |d| d.bg(hover_bg()))
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(press))
-        .child(div().size(px(18.)).flex_none().flex().items_center().justify_center().child(ico(icon, 16., glyph)))
+        .when(open, move |d| d.bg(a.hover))
+        .hover(move |s| s.bg(a.hover))
+        .child(ico(astra_icon(icon), 16., glyph))
         .child(
             div()
                 .flex_1()
@@ -126,7 +132,7 @@ fn entry(
                 .child(
                     div()
                         .text_size(px(13.5))
-                        .line_height(px(18.))
+                        .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ink)
                         .whitespace_nowrap()
@@ -135,7 +141,7 @@ fn entry(
                         .child(label.into()),
                 )
                 .children(sub.map(|s| {
-                    div().text_size(px(12.)).line_height(px(16.)).text_color(t.text3).whitespace_nowrap().overflow_hidden().text_ellipsis().child(s)
+                    div().text_size(px(12.)).line_height(px(17.)).font_weight(FontWeight::NORMAL).text_color(a.muted).whitespace_nowrap().overflow_hidden().text_ellipsis().child(s)
                 })),
         )
         .children(right)
@@ -146,7 +152,21 @@ fn hint(text: impl Into<SharedString>) -> AnyElement {
 }
 
 fn divider() -> Div {
-    div().my(px(5.)).mx(px(8.)).h(px(1.)).bg(theme::calm().line)
+    super::astrapop::pop_sep()
+}
+
+/// The design's glyph for an item, where it draws one.
+fn astra_icon(name: &'static str) -> &'static str {
+    match name {
+        "push-pin" => "a-pin",
+        "pencil-simple" => "a-pencil",
+        "info" => "a-info",
+        "export" => "a-share",
+        "x" => "a-close",
+        "moon" => "a-moon",
+        "trash" => "a-trash",
+        other => other,
+    }
 }
 
 /// A time the snooze ends, the way a person says it: "4:15 PM" today,
@@ -185,7 +205,6 @@ fn presets(now: &jiff::Zoned) -> Vec<(&'static str, i64)> {
         }
         let label = match label {
             "In 1 hour" => "1 hour",
-            "This evening" => "Tonight",
             "Tomorrow 9am" => "Tomorrow morning",
             other => other,
         };
@@ -363,7 +382,7 @@ impl Shell {
         let now = jiff::Zoned::now();
         let id = target.id.clone();
         let snoozed = target.snoozed_until > crate::ui::shell::now_ms();
-        let mut p = panel(MENU_W).p(px(5.));
+        let mut p = super::astrapop::pop(MENU_W, 13.);
 
         // What it is now, when it is anything: the menu is where it changes.
         if target.pinned || snoozed {
@@ -384,6 +403,18 @@ impl Shell {
             p = p.child(state).child(divider().mt(px(0.)));
         }
 
+        // What it is called and what it is.
+        p = p.child(
+            entry("m-rename", "pencil-simple", "Rename", None, vec![keycap("R").into_any_element()], Tone::Plain, false)
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(false, w, cx))),
+        );
+        if target.projects > 1 || !target.workspace.is_empty() {
+            let label = if target.workspace.is_empty() { "Name workspace" } else { "Rename workspace" };
+            p = p.child(
+                entry("m-ws", "stack", label, None, vec![keycap("N").into_any_element()], Tone::Plain, false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(true, w, cx))),
+            );
+        }
         // Where it sits in the list.
         let pinned = target.pinned;
         p = p.child(
@@ -420,9 +451,9 @@ impl Shell {
             let mut row = entry(
                 "m-snooze",
                 "moon",
-                "Snooze",
+                "Snooze until",
                 None,
-                vec![ico("caret-right", 12., t.text3).into_any_element(), keycap("S").into_any_element()],
+                vec![ico("a-right-c", 14., theme::astra().muted).into_any_element(), keycap("S").into_any_element()],
                 Tone::Plain,
                 open,
             )
@@ -440,27 +471,7 @@ impl Shell {
             p = p.child(row);
         }
 
-        // What it is called and what it is.
-        p = p.child(divider()).child(
-            entry("m-rename", "pencil-simple", "Rename", None, vec![keycap("R").into_any_element()], Tone::Plain, false)
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(false, w, cx))),
-        );
-        if target.projects > 1 || !target.workspace.is_empty() {
-            let label = if target.workspace.is_empty() { "Name workspace" } else { "Rename workspace" };
-            p = p.child(
-                entry("m-ws", "stack", label, None, vec![keycap("N").into_any_element()], Tone::Plain, false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.start_edit(true, w, cx))),
-            );
-        }
-        let at = m.at;
-        p = p.child(
-            entry("m-info", "info", "Session details", None, vec![keycap("I").into_any_element()], Tone::Plain, false).on_click(
-                cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, _, cx| this.set_overlay(Overlay::Info { id: id.clone(), at }, cx)
-                }),
-            ),
-        );
+        p = p.child(divider());
         if target.live {
             p = p.child(
                 entry("m-share", "export", "Share\u{2026}", None, vec![keycap("L").into_any_element()], Tone::Plain, false)
@@ -471,6 +482,15 @@ impl Shell {
             );
         }
 
+        let at = m.at;
+        p = p.child(
+            entry("m-info", "info", "Session details", None, vec![keycap("I").into_any_element()], Tone::Plain, false).on_click(
+                cx.listener({
+                    let id = id.clone();
+                    move |this, _: &ClickEvent, _, cx| this.set_overlay(Overlay::Info { id: id.clone(), at }, cx)
+                }),
+            ),
+        );
         // The two that end something, apart and tinted.
         p = p.child(divider());
         if target.live {
@@ -479,7 +499,7 @@ impl Shell {
                     "m-close",
                     "x",
                     "Close session",
-                    Some("Ends it; it stays in Recent".into()),
+                    None,
                     vec![keycap("W").into_any_element()],
                     Tone::Close,
                     false,
@@ -502,14 +522,13 @@ impl Shell {
     /// The snooze picker: when it comes back, with the time spelled out.
     fn render_snooze(&self, target: &Target, now: &jiff::Zoned, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
-        let mut p = panel(SNOOZE_W)
-            .p(px(5.))
-            .child(div().px(px(9.)).pt(px(5.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child("Snooze until"));
+        let _ = t;
+        let mut p = super::astrapop::pop(SNOOZE_W, 13.).child(super::astrapop::pop_heading("Snooze until"));
         for (i, (label, until)) in presets(now).into_iter().enumerate() {
             let id = target.id.clone();
             let icon = match label {
                 "1 hour" => "hourglass-medium",
-                "Tonight" => "moon",
+                "This evening" => "moon",
                 "Tomorrow morning" => "sparkle",
                 _ => "calendar-plus",
             };
@@ -673,7 +692,7 @@ mod tests {
         let sunday = at("2026-12-06T14:20:00");
         let p = presets(&sunday);
         let labels: Vec<_> = p.iter().map(|p| p.0).collect();
-        assert_eq!(labels, ["1 hour", "Tonight", "Tomorrow morning"]);
+        assert_eq!(labels, ["1 hour", "This evening", "Tomorrow morning"]);
         assert_eq!(preset_time("Tomorrow morning", p[2].1, &sunday), "9 AM");
         assert_eq!(preset_time("1 hour", p[0].1, &sunday), "3:20 PM");
     }
@@ -682,6 +701,6 @@ mod tests {
     fn presets_use_the_menus_words() {
         let now = at("2026-12-04T14:20:00");
         let labels: Vec<_> = presets(&now).into_iter().map(|p| p.0).collect();
-        assert_eq!(labels, ["1 hour", "Tonight", "Tomorrow morning", "Next week"]);
+        assert_eq!(labels, ["1 hour", "This evening", "Tomorrow morning", "Next week"]);
     }
 }

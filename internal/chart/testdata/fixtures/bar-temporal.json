@@ -1,0 +1,48 @@
+{
+  "name": "bar on dates sorts the categories by time",
+  "spec": {
+    "type": "bar",
+    "title": "Commits per day",
+    "x": {
+      "field": "day",
+      "type": "temporal"
+    },
+    "y": {
+      "field": "commits"
+    },
+    "rows": [
+      {
+        "day": "2026-12-03",
+        "commits": 9
+      },
+      {
+        "day": "2026-12-01",
+        "commits": 14
+      },
+      {
+        "day": "2026-12-02",
+        "commits": 6
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "temporal",
+    "series": [],
+    "categories": [
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03"
+    ],
+    "yDomain": [
+      0,
+      15
+    ],
+    "yTicks": [
+      "0",
+      "5",
+      "10",
+      "15"
+    ]
+  }
+}

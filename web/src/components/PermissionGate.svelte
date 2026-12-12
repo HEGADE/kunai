@@ -124,7 +124,7 @@
   }
   .allow {
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
   }
   .allow:hover {
     opacity: 0.9;

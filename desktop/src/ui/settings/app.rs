@@ -123,7 +123,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// One of the app's pages. "This app" itself is every one of them on one
+    /// One of the app's pages. "App" itself is every one of them on one
     /// page, so nothing the app offers is ever more than one click away.
     pub(super) fn render_app_page(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match tab {
