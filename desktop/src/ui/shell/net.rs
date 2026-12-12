@@ -78,6 +78,10 @@ pub struct Machine {
     pub url: String,
     #[serde(rename = "self")]
     pub is_self: bool,
+    /// What the hub knows now ("online", "offline", "unknown"; nothing from
+    /// an older hub): see api/reach.rs. Only used until the machine's own
+    /// poll answers.
+    pub reach: String,
 }
 
 /// GET /api/browse: a folder's listing.

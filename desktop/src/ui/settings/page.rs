@@ -88,12 +88,12 @@ impl SettingsView {
             let msg = if self.machines_loaded { "No machines yet." } else { "Reading the fleet\u{2026}" };
             return vec![rows::note(msg, None).pt(px(look::GAP)).into_any_element()];
         };
-        if !m.online && !m.answered {
+        if !m.reach.is_known() && m.last.is_offline() {
             // Offline last time; asked again just now.
             let msg = format!("{} was offline last time. Checking whether it is back\u{2026}", m.info.label);
             return vec![rows::note(msg, None).pt(px(look::GAP)).into_any_element()];
         }
-        if !m.online {
+        if m.reach.is_offline() {
             let msg = format!("{} is offline. Nothing here can be changed until it is back.", m.info.label);
             return vec![rows::note(msg, None).pt(px(look::GAP)).into_any_element()];
         }

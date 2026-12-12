@@ -471,11 +471,14 @@ impl Shell {
         // a third machine that is not answering: the case that is hardest to
         // read, so the account card is drawn for it.
         self.machines = vec![
-            net::Machine { id: "mac".into(), label: "subrahmanyas-MacBook-Pro".into(), url: String::new(), is_self: true },
-            net::Machine { id: "linux".into(), label: "linux".into(), url: "https://linux.example.ts.net:8443".into(), is_self: false },
-            net::Machine { id: "ubuntu".into(), label: "ubuntu".into(), url: "https://ubuntu.example.ts.net".into(), is_self: false },
+            net::Machine { id: "mac".into(), label: "subrahmanyas-MacBook-Pro".into(), is_self: true, ..Default::default() },
+            net::Machine { id: "linux".into(), label: "linux".into(), url: "https://linux.example.ts.net:8443".into(), ..Default::default() },
+            net::Machine { id: "ubuntu".into(), label: "ubuntu".into(), url: "https://ubuntu.example.ts.net".into(), ..Default::default() },
         ];
         self.target = "linux".into();
+        for key in ["", "linux"] {
+            self.lists.insert(key.into(), fleet::MachineLists { heard: true, ..Default::default() });
+        }
         self.lists.insert("ubuntu".into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
         self.usage = Some(Usage {
             session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),

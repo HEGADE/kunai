@@ -13,6 +13,7 @@
 use super::overlay::{panel, sep};
 use super::sidebar::ico;
 use super::{Screen, Shell, toast};
+use crate::api::reach::Reach;
 use crate::api::wire::{Usage, UsageWindow};
 use crate::theme;
 use crate::ui::composer::AccountChoice;
@@ -57,10 +58,26 @@ fn label(s: &'static str) -> Div {
     div().px(px(12.)).pt(px(10.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::calm().text3).child(s)
 }
 
-/// A machine's reachability, as the sidebar draws it.
-fn dot(offline: bool) -> Div {
+/// A machine's reachability, as every list of machines in the frame draws
+/// it: green only for one that answered, a neutral dot while it is being
+/// asked, and an empty ring for one that did not answer.
+pub(super) fn reach_dot(reach: Reach, size: f32) -> Div {
     let t = theme::calm();
-    div().size(px(7.)).flex_none().rounded_full().bg(if offline { t.line_strong } else { t.ok })
+    let d = div().size(px(size)).flex_none().rounded_full();
+    match reach {
+        Reach::Online => d.bg(t.ok),
+        Reach::Unknown => d.bg(t.faint),
+        Reach::Offline => d.border(px(1.2)).border_color(t.faint),
+    }
+}
+
+/// The word a machine's row carries for a state that is not online.
+pub(super) fn reach_note(reach: Reach) -> Option<&'static str> {
+    match reach {
+        Reach::Online => None,
+        Reach::Unknown => Some("checking"),
+        Reach::Offline => Some("offline"),
+    }
 }
 
 /// One clickable row of the card.
@@ -243,16 +260,16 @@ impl Shell {
         let now = crate::ui::settings::clock::now_secs();
 
         // The machine, marked as the one in use.
-        let offline = self.machine_offline(&scope);
+        let reach = self.machine_reach(&scope);
         let here = div()
             .px(px(12.))
             .h(px(28.))
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(dot(offline))
+            .child(reach_dot(reach, 7.))
             .child(name(self.machine_label(&scope), 13.5).font_weight(FontWeight::SEMIBOLD))
-            .when(offline, |d| d.child(div().text_size(px(11.5)).text_color(t.text3).child("offline")));
+            .children(reach_note(reach).map(|n| div().text_size(px(11.5)).text_color(t.text3).child(n)));
         let mut card = panel(300.)
             .p(px(0.))
             .child(label(if in_session { "This session runs on" } else { "New sessions start on" }))
@@ -293,17 +310,11 @@ impl Shell {
             card = card.child(sep()).child(label("Other machines"));
             let mut list = div().px(px(4.)).pb(px(4.)).flex().flex_col();
             for (i, (key, label)) in machines.into_iter().enumerate() {
-                let off = self.machine_offline(&key);
-                let hint: Option<&'static str> = if off {
-                    Some("offline")
-                } else if key == self.target {
-                    Some("new sessions")
-                } else {
-                    None
-                };
+                let reach = self.machine_reach(&key);
+                let hint: Option<&'static str> = reach_note(reach).or((key == self.target).then_some("new sessions"));
                 list = list.child(
                     row(SharedString::from(format!("mach-{i}")))
-                        .child(dot(off))
+                        .child(reach_dot(reach, 7.))
                         .child(name(label, 13.))
                         .children(hint.map(|h| div().flex_none().text_size(px(11.5)).text_color(t.text3).child(h)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {

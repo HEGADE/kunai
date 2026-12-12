@@ -63,6 +63,7 @@ pub mod widgets;
 mod xrayexport;
 
 use crate::api::Client;
+use crate::api::reach::Reach;
 use crate::api::settings::{Api, MachineInfo, MachineStats, Req, ThermalConfig, req};
 use crate::ui::shell::input::{InputEvent, TextInput};
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Window, prelude::*};
@@ -145,10 +146,16 @@ pub enum SettingsEvent {
 pub struct Machine {
     pub info: MachineInfo,
     pub api: Api,
-    pub online: bool,
+    /// Whether it answers, from this run only (api/reach.rs): unknown until
+    /// its own stats request or the hub says otherwise, and never online off
+    /// a remembered state.
+    pub reach: Reach,
+    /// What it was when the fleet was last saved. It orders the tree and
+    /// words a note; it is never drawn as the machine's state.
+    pub last: Reach,
     pub stats: Option<MachineStats>,
-    /// Its own stats request has finished since the app started: `online`
-    /// is what it said, not what was remembered from last time.
+    /// Its own stats request has finished since the app started: `reach`
+    /// is what it said, not what the hub reported.
     pub answered: bool,
 }
 

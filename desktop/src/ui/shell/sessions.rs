@@ -10,6 +10,7 @@
 
 use super::sidebar::{hover, selected, group_label, ico, row_status};
 use super::{SessionSummary, Shell};
+use crate::api::reach::Reach;
 use crate::api::sidebar::Sidebar;
 use crate::api::sidebartree::{self, MachineIn, Node, Row};
 use crate::model::SessionState;
@@ -90,7 +91,7 @@ impl Shell {
         }
         let machines = self.machine_labels();
         let one = |key: String, label: String, sidebar: Sidebar| MachineIn {
-            offline: self.machine_offline(&key),
+            reach: self.machine_reach(&key),
             laptop: sidebartree::looks_like_laptop(&label),
             key,
             label,
@@ -161,8 +162,8 @@ impl Shell {
         let el = treeguide::draw(el, &r.rails, r.depth, r.kids, guides);
         let machine = r.machine.clone();
         let content = match r.node {
-            Node::Machine { key, label, offline, laptop, open, needs, working, empty } => {
-                self.machine_row(machine, key, label, offline, laptop, open, needs, working, empty, cx)
+            Node::Machine { key, label, reach, laptop, open, needs, working, empty } => {
+                self.machine_row(machine, key, label, reach, laptop, open, needs, working, empty, cx)
             }
             Node::Folder { key, label, path, count, open, other } => {
                 self.folder_row(machine, key, label, (!other && !path.is_empty()).then_some(path), count, open, cx)
@@ -173,15 +174,16 @@ impl Shell {
         el.child(div().flex_none().w(px(indent))).child(div().flex_1().min_w_0().child(content)).into_any_element()
     }
 
-    /// A machine: its icon, its name, a reachability dot. Offline says so on
-    /// the right; folded, it says how many sessions need you or are working.
+    /// A machine: its icon, its name, a reachability dot. Offline (or still
+    /// being asked) says so on the right; folded, it says how many sessions
+    /// need you or are working.
     #[allow(clippy::too_many_arguments)]
     fn machine_row(
         &self,
         machine: String,
         key: String,
         label: String,
-        offline: bool,
+        reach: Reach,
         laptop: bool,
         open: bool,
         needs: usize,
@@ -190,8 +192,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme::calm();
-        let right = if offline && (empty || !open) {
-            Some(("offline".to_string(), t.text3))
+        let offline = reach.is_offline();
+        let right = if let Some(note) = super::account::reach_note(reach).filter(|_| empty || !open) {
+            Some((note.to_string(), t.text3))
         } else if !open && needs > 0 {
             Some((format!("{needs} need{} you", if needs == 1 { "s" } else { "" }), t.ask))
         } else if !open && working > 0 {
@@ -199,8 +202,7 @@ impl Shell {
         } else {
             None
         };
-        let dot = div().size(px(6.)).flex_none().rounded_full().ml(px(7.));
-        let dot = if offline { dot.border(px(1.2)).border_color(theme::calm().faint) } else { dot.bg(theme::calm().ok) };
+        let dot = super::account::reach_dot(reach, 6.).ml(px(7.));
         let m = machine.clone();
         let plus = super::no_drag(div().id(SharedString::from(format!("mh-new-{key}"))))
             .size(px(20.))

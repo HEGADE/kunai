@@ -10,6 +10,7 @@
 // whole point of the rule.
 
 use super::Tab;
+use crate::api::reach::Reach;
 use std::collections::HashMap;
 
 /// One machine, as the tree needs it.
@@ -17,7 +18,12 @@ use std::collections::HashMap;
 pub struct TreeMachine {
     pub id: String,
     pub label: String,
-    pub online: bool,
+    /// What is known now: drawn.
+    pub reach: Reach,
+    /// What it sorts by: `reach`, or the remembered state while `reach` is
+    /// unknown, so a machine that was offline last time does not start in
+    /// the middle and then drop. Never drawn.
+    pub order: Reach,
     pub laptop: bool,
     /// The machine the window's server runs on.
     pub is_self: bool,
@@ -28,7 +34,7 @@ pub enum Node {
     /// "This app", always shown and always open.
     App,
     /// A machine's heading: open or folded.
-    Machine { id: String, label: String, online: bool, laptop: bool, is_self: bool, open: bool },
+    Machine { id: String, label: String, reach: Reach, laptop: bool, is_self: bool, open: bool },
     /// A page: one of the app's, or one of a machine's.
     Page { machine: Option<String>, tab: Tab },
 }
@@ -90,11 +96,11 @@ pub fn rows(machines: &[TreeMachine], current: &str, folds: &Folds) -> Vec<Row> 
     // This machine, then the ones that answer, then the ones that do not:
     // the same order as the sidebar's.
     let mut machines: Vec<&TreeMachine> = machines.iter().collect();
-    crate::api::sidebartree::in_machine_order(&mut machines, |m| (m.is_self, !m.online));
+    crate::api::sidebartree::in_machine_order(&mut machines, |m| (m.is_self, m.order));
     for m in machines {
         let open = folds.is_open(&m.id, current);
         out.push(Row {
-            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), online: m.online, laptop: m.laptop, is_self: m.is_self, open },
+            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), reach: m.reach, laptop: m.laptop, is_self: m.is_self, open },
             depth: 0,
             rails: vec![],
             kids: open,
@@ -124,8 +130,8 @@ mod tests {
     use super::*;
 
     fn fleet() -> Vec<TreeMachine> {
-        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: is_self, is_self };
-        vec![m("macbook", true, true), m("linux", true, false), m("ubuntu", false, false)]
+        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: is_self, is_self };
+        vec![m("macbook", Reach::Online, true), m("linux", Reach::Online, false), m("ubuntu", Reach::Offline, false)]
     }
 
     fn open_machines(rows: &[Row]) -> Vec<String> {
@@ -151,8 +157,8 @@ mod tests {
 
     #[test]
     fn an_offline_machine_sorts_last() {
-        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: false, is_self };
-        let given = [m("ubuntu", false, false), m("linux", true, false), m("macbook", true, true)];
+        let m = |id: &str, reach: Reach, is_self: bool| TreeMachine { id: id.into(), label: id.into(), reach, order: reach, laptop: false, is_self };
+        let given = [m("ubuntu", Reach::Offline, false), m("linux", Reach::Online, false), m("macbook", Reach::Online, true)];
         let order: Vec<String> = rows(&given, "macbook", &Folds::default())
             .into_iter()
             .filter_map(|r| match r.node {
@@ -161,6 +167,23 @@ mod tests {
             })
             .collect();
         assert_eq!(order, ["macbook", "linux", "ubuntu"]);
+    }
+
+    #[test]
+    fn a_remembered_state_orders_but_is_not_drawn() {
+        // After a restart: nothing has answered yet. ubuntu was offline last
+        // time, so it sorts last at once, but it is drawn as unknown, and so
+        // is linux, which was online last time.
+        let m = |id: &str, order: Reach| TreeMachine { id: id.into(), label: id.into(), reach: Reach::Unknown, order, laptop: false, is_self: false };
+        let given = [m("ubuntu", Reach::Offline), m("linux", Reach::Online)];
+        let heads: Vec<(String, Reach)> = rows(&given, "", &Folds::default())
+            .into_iter()
+            .filter_map(|r| match r.node {
+                Node::Machine { id, reach, .. } => Some((id, reach)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads, [("linux".to_string(), Reach::Unknown), ("ubuntu".to_string(), Reach::Unknown)]);
     }
 
     #[test]

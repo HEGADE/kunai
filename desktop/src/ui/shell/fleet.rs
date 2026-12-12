@@ -15,6 +15,7 @@ use super::net::Machine;
 use super::{Shell, toast};
 use crate::api::Client;
 use crate::api::poller::{self, ListUpdate};
+use crate::api::reach::{self, Reach};
 use crate::api::wire::{HistoryEntry, Meta, Stats, Usage};
 use futures::StreamExt;
 use gpui::{Context, Task};
@@ -29,6 +30,23 @@ pub(super) struct MachineLists {
     pub usage: Option<Usage>,
     /// Why it could not be reached, while it cannot.
     pub offline: Option<String>,
+    /// Its poll has answered at least once in this run. Until a poll either
+    /// answers or fails, the machine is unknown, never online.
+    pub heard: bool,
+}
+
+impl MachineLists {
+    /// What this run's own polling says: `None` until a poll has come back
+    /// either way.
+    pub fn own_answer(&self) -> Option<bool> {
+        if self.offline.is_some() {
+            Some(false)
+        } else if self.heard {
+            Some(true)
+        } else {
+            None
+        }
+    }
 }
 
 /// A peer's poller.
@@ -104,9 +122,10 @@ impl Shell {
             match u {
                 ListUpdate::Sessions(mut s) => {
                     s.iter_mut().for_each(|m| m.machine = key.to_string());
-                    changed |= entry.live != s || entry.offline.is_some();
+                    changed |= entry.live != s || entry.offline.is_some() || !entry.heard;
                     entry.live = s;
                     entry.offline = None;
+                    entry.heard = true;
                 }
                 ListUpdate::History(mut h) => {
                     h.iter_mut().for_each(|e| e.machine = key.to_string());
@@ -279,7 +298,11 @@ impl Shell {
                     "this machine".to_string()
                 } else {
                     let url = self.machines.iter().find(|m| m.id == k).map(|m| m.url.clone()).unwrap_or_default();
-                    if self.machine_offline(&k) { format!("{url} \u{b7} not answering") } else { url }
+                    match self.machine_reach(&k) {
+                        Reach::Offline => format!("{url} \u{b7} not answering"),
+                        Reach::Unknown => format!("{url} \u{b7} checking"),
+                        Reach::Online => url,
+                    }
                 };
                 (k, l, hint)
             })
@@ -290,9 +313,20 @@ impl Shell {
         self.machine_entries().into_iter().find(|(k, _, _)| k == key).map(|(_, l, _)| l).unwrap_or_default()
     }
 
-    /// Whether a machine could not be reached on its last round.
+    /// Whether a machine answers: its own poll in this run once that has
+    /// come back either way, until then what the hub's registry said, and
+    /// otherwise unknown (api/reach.rs). A machine whose first poll is still
+    /// out is NOT online: an offline tailnet peer swallows the connection,
+    /// so that poll takes the client's whole timeout to fail.
+    pub(super) fn machine_reach(&self, key: &str) -> Reach {
+        let own = self.lists.get(key).and_then(MachineLists::own_answer);
+        let hub = self.machines.iter().find(|m| key_of(m) == key).map(|m| Reach::from_wire(&m.reach)).unwrap_or_default();
+        reach::resolve(own, hub)
+    }
+
+    /// Whether a machine is known not to answer.
     pub(super) fn machine_offline(&self, key: &str) -> bool {
-        self.lists.get(key).is_some_and(|l| l.offline.is_some())
+        self.machine_reach(key).is_offline()
     }
 
     /// Makes `key` the machine new sessions start on and the screens read.

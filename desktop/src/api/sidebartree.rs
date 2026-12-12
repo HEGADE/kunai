@@ -10,6 +10,7 @@
 //
 // With one machine the machine level is skipped and folders are the roots.
 
+use super::reach::Reach;
 use super::sidebar::{Group, Sidebar};
 use crate::model::{SessionState, SessionSummary};
 use std::collections::HashSet;
@@ -76,7 +77,8 @@ pub fn machine_open(key: &str, o: &Overrides) -> bool {
 pub struct MachineIn {
     pub key: String,
     pub label: String,
-    pub offline: bool,
+    /// Whether it answers; unknown until something in this run says.
+    pub reach: Reach,
     /// A laptop rather than a server, for its icon.
     pub laptop: bool,
     pub sidebar: Sidebar,
@@ -84,7 +86,7 @@ pub struct MachineIn {
 
 #[derive(Clone, Debug)]
 pub enum Node {
-    Machine { key: String, label: String, offline: bool, laptop: bool, open: bool, needs: usize, working: usize, empty: bool },
+    Machine { key: String, label: String, reach: Reach, laptop: bool, open: bool, needs: usize, working: usize, empty: bool },
     Folder { key: String, label: String, path: String, count: usize, open: bool, other: bool },
     Session(SessionSummary),
     /// "N more" under a folder's newest, or "Show fewer" once it shows all.
@@ -139,7 +141,7 @@ fn machine_tree(m: &MachineIn, o: &Overrides, show_all: &HashSet<String>, now_ms
     let node = Node::Machine {
         key,
         label: m.label.clone(),
-        offline: m.offline,
+        reach: m.reach,
         laptop: m.laptop,
         open,
         needs,
@@ -161,25 +163,27 @@ fn flatten(t: T, machine: &str, depth: usize, rails: Vec<bool>, out: &mut Vec<Ro
 }
 
 /// Where a machine sorts: this machine, then the ones that answer, then the
-/// ones that do not. An offline machine has nothing to open, so it must never
-/// sit between two that do.
-pub fn machine_band(is_self: bool, offline: bool) -> u8 {
+/// ones still being asked, then the ones that do not. An offline machine has
+/// nothing to open, so it must never sit between two that do.
+pub fn machine_band(is_self: bool, reach: Reach) -> u8 {
     if is_self {
-        0
-    } else if offline {
-        2
-    } else {
-        1
+        return 0;
+    }
+    match reach {
+        Reach::Online => 1,
+        Reach::Unknown => 2,
+        Reach::Offline => 3,
     }
 }
 
 /// Puts machines in the order every list of them shows: by `machine_band`,
 /// and in the order they came within a band (the sort is stable).
-/// `facts` answers (is this machine, is offline) for each.
-pub fn in_machine_order<T>(items: &mut [T], facts: impl Fn(&T) -> (bool, bool)) {
+/// `facts` answers (is this machine, its reach) for each. A caller with a
+/// remembered state may pass it for ordering; it is never drawn as one.
+pub fn in_machine_order<T>(items: &mut [T], facts: impl Fn(&T) -> (bool, Reach)) {
     items.sort_by_key(|m| {
-        let (is_self, offline) = facts(m);
-        machine_band(is_self, offline)
+        let (is_self, reach) = facts(m);
+        machine_band(is_self, reach)
     });
 }
 
@@ -194,7 +198,7 @@ pub fn tree(machines: &[MachineIn], o: &Overrides, show_all: &HashSet<String>, n
     }
     // The hub's key is empty: it is the machine this window's server runs on.
     let mut machines: Vec<&MachineIn> = machines.iter().collect();
-    in_machine_order(&mut machines, |m| (m.key.is_empty(), m.offline));
+    in_machine_order(&mut machines, |m| (m.key.is_empty(), m.reach));
     for m in machines {
         flatten(machine_tree(m, o, show_all, now_ms), &m.key, 0, vec![], &mut out);
     }
@@ -274,12 +278,12 @@ pub fn fixture(now_ms: i64) -> Vec<MachineIn> {
         MachineIn {
             key: "".into(),
             label: "subrahmanyas-MacBook-Pro".into(),
-            offline: false,
+            reach: Reach::Online,
             laptop: true,
             sidebar: side(&mac_meta, &mac_hist, "MacBook"),
         },
-        MachineIn { key: "ubuntu".into(), label: "ubuntu".into(), offline: true, laptop: false, sidebar: Sidebar::default() },
-        MachineIn { key: "linux".into(), label: "linux".into(), offline: false, laptop: false, sidebar: side(&linux_meta, &linux_hist, "linux") },
+        MachineIn { key: "ubuntu".into(), label: "ubuntu".into(), reach: Reach::Offline, laptop: false, sidebar: Sidebar::default() },
+        MachineIn { key: "linux".into(), label: "linux".into(), reach: Reach::Online, laptop: false, sidebar: side(&linux_meta, &linux_hist, "linux") },
     ]
 }
 
@@ -327,7 +331,7 @@ mod tests {
     }
 
     fn machine(key: &str, groups: Vec<Group>) -> MachineIn {
-        MachineIn { key: key.into(), label: key.into(), offline: false, laptop: false, sidebar: Sidebar { groups, ..Default::default() } }
+        MachineIn { key: key.into(), label: key.into(), reach: Reach::Online, laptop: false, sidebar: Sidebar { groups, ..Default::default() } }
     }
 
     fn ids(rows: &[Row]) -> Vec<String> {
@@ -343,30 +347,36 @@ mod tests {
 
     #[test]
     fn this_machine_then_online_then_offline_whatever_order_they_came_in() {
-        // (name, is self, offline), as a hub might list them.
-        let mut v = vec![("ubuntu", false, true), ("pi", false, true), ("linux", false, false), ("mac", true, false), ("nas", false, false)];
+        // (name, is self, reach), as a hub might list them.
+        use Reach::{Offline, Online, Unknown};
+        let mut v = vec![("ubuntu", false, Offline), ("pi", false, Offline), ("new", false, Unknown), ("linux", false, Online), ("mac", true, Online), ("nas", false, Online)];
         in_machine_order(&mut v, |m| (m.1, m.2));
         let names: Vec<&str> = v.iter().map(|m| m.0).collect();
-        assert_eq!(names, ["mac", "linux", "nas", "ubuntu", "pi"], "stable within a band");
+        assert_eq!(names, ["mac", "linux", "nas", "new", "ubuntu", "pi"], "stable within a band");
         // This machine leads even when it is the one not answering.
-        let mut v = vec![("linux", false, false), ("mac", true, true)];
+        let mut v = vec![("linux", false, Online), ("mac", true, Offline)];
         in_machine_order(&mut v, |m| (m.1, m.2));
         assert_eq!(v[0].0, "mac");
-        assert!(machine_band(true, true) < machine_band(false, false));
-        assert!(machine_band(false, false) < machine_band(false, true));
+        assert!(machine_band(true, Offline) < machine_band(false, Online));
+        assert!(machine_band(false, Online) < machine_band(false, Unknown));
+        assert!(machine_band(false, Unknown) < machine_band(false, Offline));
     }
 
     #[test]
     fn the_tree_puts_an_offline_machine_last() {
         let mut off = machine("ubuntu", vec![]);
-        off.offline = true;
+        off.reach = Reach::Offline;
+        let mut asking = machine("pi", vec![]);
+        asking.reach = Reach::Unknown;
         let t = tree(
-            &[machine("", vec![]), off, machine("linux", vec![group("w", past(1), NOW)])],
+            &[machine("", vec![]), off, asking, machine("linux", vec![group("w", past(1), NOW)])],
             &Overrides::default(),
             &HashSet::new(),
             NOW,
         );
-        assert_eq!(ids(&t), ["M:", "M:linux", "F:w", "p0", "M:ubuntu"]);
+        assert_eq!(ids(&t), ["M:", "M:linux", "F:w", "p0", "M:pi", "M:ubuntu"]);
+        // A machine nobody has heard from is drawn as unknown, never online.
+        assert!(matches!(t[4].node, Node::Machine { reach: Reach::Unknown, .. }));
     }
 
     #[test]
@@ -417,12 +427,12 @@ mod tests {
 
         let a = machine("a", vec![group("k", past(1), NOW), group("j", past(1), NOW)]);
         let mut b = machine("b", vec![]);
-        b.offline = true;
+        b.reach = Reach::Offline;
         let t = tree(&[a, b], &Overrides::default(), &HashSet::new(), NOW);
         assert_eq!(ids(&t), ["M:a", "F:k", "p0", "F:j", "p0", "M:b"]);
         assert_eq!(t[2].rails, [true, false], "the machine's guide runs past k's last child");
         assert_eq!(t[4].rails, [false, false]);
-        assert!(matches!(t[5].node, Node::Machine { offline: true, empty: true, .. }));
+        assert!(matches!(t[5].node, Node::Machine { reach: Reach::Offline, empty: true, .. }));
         assert!(!t[5].kids);
     }
 }

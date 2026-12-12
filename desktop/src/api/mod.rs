@@ -9,6 +9,7 @@
 //   rest     blocking REST client
 //   socket   one session's socket thread: reconnect with since, dedupe, send
 //   poller   the list poll thread (sessions, history, stats, usage)
+//   reach    whether a machine answers: online, offline, or not known yet
 //   chat     a session's event reducer and its mapping into model::Conversation
 //   sidebar  the lists mapped into sidebar rows
 //   usage    the Usage screen: cost report, fleet, quota
@@ -18,6 +19,7 @@
 
 pub mod chat;
 pub mod poller;
+pub mod reach;
 pub mod rest;
 pub mod reviews;
 pub mod settings;

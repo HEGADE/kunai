@@ -22,9 +22,10 @@ impl SettingsView {
             "clis": ["Claude", "work", "Codex"], "provider_models": {"Codex": "gpt-5.5"},
         }));
         let machine = |id: &str, label: &str, url: &str, is_self: bool, online: bool| Machine {
-            info: MachineInfo { id: id.into(), label: label.into(), url: url.into(), is_self },
+            info: MachineInfo { id: id.into(), label: label.into(), url: url.into(), is_self, reach: String::new() },
             api: Api::new(url),
-            online,
+            reach: crate::api::reach::Reach::from_answer(online),
+            last: crate::api::reach::Reach::from_answer(online),
             stats: online.then(|| stats.clone()),
             answered: true,
         };

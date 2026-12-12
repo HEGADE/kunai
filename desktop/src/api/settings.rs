@@ -276,6 +276,8 @@ pub struct MachineInfo {
     pub url: String,
     #[serde(rename = "self")]
     pub is_self: bool,
+    /// What the hub knows now (see api/reach.rs).
+    pub reach: String,
 }
 
 /// What Settings reads out of /api/stats.
