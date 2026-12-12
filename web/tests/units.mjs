@@ -35,7 +35,7 @@ import {
 } from '../src/lib/usage.ts'
 import { foldUser, FOLD_LINES, FOLD_CHARS } from '../src/lib/userFold.ts'
 import {
-  tree as sbTree, buildFolders, folderOpen, isContainer, isOther, inMachineOrder, looksLikeLaptop, OTHER, FOLDER_SHOWS,
+  tree as sbTree, buildFolders, folderOpen, isContainer, isOther, inMachineOrder, looksLikeLaptop, OTHER, FOLDER_SHOWS, openKeys,
 } from '../src/lib/sidebarTree.ts'
 import { settingsRows, machineName, APP_PAGES, MACHINE_PAGES } from '../src/lib/settingsTree.ts'
 import { summarize as traceSummary, programOf, latest as traceLatest } from '../src/lib/traceSum.ts'
@@ -543,15 +543,72 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   eq('tree: a named workspace is never Other', isOther({ cwd: '/home/me', workspace: 'Ops' }), false)
   eq('tree: a project in /tmp is Other', isOther({ cwd: '/tmp/x', project: '/tmp/x' }), true)
 
-  // A folder shows its newest three, live ones always, then "N more".
+  // A folder shows its newest three, live ones always, then "N more". Even
+  // one machine is a level of its own.
   const k = ['k1', 'k2', 'k3', 'k4', 'k5'].map((id) => item(id, '/c/kanji'))
   const live = item('live', '/c/kanji', { live: true, working: true })
   let t = sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [live, ...k] }], {}, NOW)
-  eq('tree: one machine drops the machine level', ids(t), ['F:kanji', 'live', 'k1', 'k2', '+3'])
-  eq('tree: guides run on to the last child only', [t[1].rails, t[4].rails], [[true], [false]])
-  eq('tree: a folder with children says so', t[0].kids, true)
+  eq('tree: one machine is still a level', ids(t), ['M:a', 'F:kanji', 'live', 'k1', 'k2', '+3'])
+  eq('tree: guides run on to the last child only', [t[2].rails, t[5].rails], [[false, true], [false, false]])
+  eq('tree: a folder with children says so', t[1].kids, true)
+  eq('tree: a first child knows it', [t[1].first, t[2].first, t[3].first], [true, true, false])
   t = sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [live, ...k] }], {}, NOW, { showAll: new Set(['f:a/kanji']) })
   eq('tree: show all lists every one and offers fewer', ids(t).slice(-2), ['k5', '+0'])
+
+  // A small machine (three sessions or fewer) opens everything, even history
+  // from months ago.
+  const old = (id) => item(id, '/c/old', { touched: NOW - 90 * DAY })
+  eq('tree: a small machine opens every folder', ids(sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [old('o1'), old('o2')] }], {}, NOW)), ['M:a', 'F:old', 'o1', 'o2'])
+
+  // Families: a delegated session sits one level in, under its parent, and the
+  // family names its accounts.
+  const parent = { ...item('p', '/c/kunai', { live: true, working: true }), id: 'p' }
+  const kid = { ...item('c', '/c/kunai', { live: true, working: true }), id: 'c', parent: 'p' }
+  const fam = sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [kid, parent] }], {}, NOW)
+  eq('tree: a child sits under its parent', ids(fam), ['M:a', 'F:kunai', 'p', 'c'])
+  eq('tree: one level further in', [fam[2].depth, fam[3].depth], [2, 3])
+  eq('tree: a handoff names its accounts', [fam[2].node.handoff, fam[3].node.child], [true, true])
+
+  // Folders by urgency: waiting, then working, then unread, then history;
+  // then the most recently touched.
+  const urg = sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: [
+    item('h', '/c/hist', { touched: NOW }),
+    { ...item('u', '/c/unread', { live: true, touched: NOW - DAY }), unread: true },
+    item('w', '/c/work', { live: true, working: true }),
+    item('q', '/c/ask', { live: true, working: true, awaiting: true }),
+  ] }], {}, NOW)
+  eq('tree: folders by urgency', urg.filter((r) => r.node.kind === 'folder').map((r) => r.node.folder.label), ['ask', 'work', 'unread', 'hist'])
+
+  // Machines: open when this one or holding live or unread work; a closed one
+  // carries totals; an offline one never opens.
+  const peer = (id, items, reach = 'online') => ({ id, label: id, self: false, reach, laptop: false, items })
+  const fleet = sbTree([
+    { id: 'me', label: 'me', self: true, reach: 'online', laptop: true, items: [] },
+    peer('quiet', [item('x', '/c/x', { touched: NOW - 30 * DAY })]),
+    peer('busy', [item('y', '/c/y', { live: true, working: true, awaiting: true })]),
+    peer('gone', [item('z', '/c/z', { live: true, working: true })], 'offline'),
+  ], {}, NOW)
+  const mrow = (id) => fleet.find((r) => r.node.kind === 'machine' && r.node.id === id).node
+  eq('tree: a quiet peer starts closed', mrow('quiet').open, false)
+  eq('tree: a peer with work starts open', mrow('busy').open, true)
+  eq('tree: an offline machine never opens', mrow('gone').open, false)
+  eq('tree: a closed machine counts what it hides', mrow('gone').rollup, { ask: 0, run: 1, unread: 0 })
+  eq('tree: an offline machine stays shut even opened by hand', sbTree([peer('gone', [item('z', '/c/z')], 'offline')], { 'm:gone': true }, NOW).length, 1)
+
+  // A branch shared by every live session is said on the folder; several are
+  // said under each title.
+  const one = buildFolders('a', [{ ...item('b1', '/c/k', { live: true }), branch: 'feat/x' }, { ...item('b2', '/c/k', { live: true }), branch: 'feat/x' }])[0]
+  const many = buildFolders('a', [{ ...item('b1', '/c/k', { live: true }), branch: 'feat/x' }, { ...item('b2', '/c/k', { live: true }), branch: 'feat/y' }])[0]
+  const dflt = buildFolders('a', [{ ...item('b1', '/c/k', { live: true }), branch: 'main' }])[0]
+  eq('tree: one branch is said on the folder', [one.branch, one.multiBranch], ['feat/x', false])
+  eq('tree: several are said per row', [many.branch, many.multiBranch], [undefined, true])
+  eq('tree: the default branch is never said', dflt.branch, undefined)
+
+  // View all opens everything; ending it with a fold keeps the rest open.
+  const va = sbTree([peer('quiet', [item('x', '/c/x', { touched: NOW - 30 * DAY })])], {}, NOW, { expandAll: true })
+  eq('tree: view all opens a quiet machine', ids(va), ['M:quiet', 'F:x', 'x'])
+  const kept = openKeys(va)
+  eq('tree: what view all opened can be kept', ids(sbTree([peer('quiet', [item('x', '/c/x', { touched: NOW - 30 * DAY })])], {}, NOW, { keptOpen: kept })), ['M:quiet', 'F:x', 'x'])
 
   // Fold defaults: working always open, else open only if touched this week;
   // a hand override wins except over a session at work.
@@ -580,14 +637,14 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
     { id: 'b', label: 'ubuntu', self: false, reach: 'offline', laptop: false, items: [] },
     { id: 'a', label: 'mac', self: true, reach: 'online', laptop: true, items: [item('x', '/c/k'), item('y', '/c/j')] },
   ], {}, NOW)
-  eq('tree: a fleet nests folders under machines', ids(two), ['M:mac', 'F:k', 'x', 'F:j', 'y', 'M:ubuntu'])
-  eq("tree: the machine's guide runs past k's last child", two[2].rails, [true, false])
+  eq('tree: a fleet nests folders under machines', ids(two), ['M:mac', 'F:j', 'y', 'F:k', 'x', 'M:ubuntu'])
+  eq("tree: the machine's guide runs past j's last child", two[2].rails, [true, false])
   eq('tree: an offline machine has nothing under it', [two[5].node.empty, two[5].kids], [true, false])
   eq('tree: a folded machine hides its folders', ids(sbTree([
     { id: 'a', label: 'mac', self: true, reach: 'online', laptop: true, items: [item('x', '/c/k')] },
     { id: 'b', label: 'b', self: false, reach: 'online', laptop: false, items: [] },
   ], { 'm:a': false }, NOW)), ['M:mac', 'M:b'])
-  eq('tree: search opens everything', ids(sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: k.map((x) => ({ ...x, touched: 0 })) }], {}, NOW, { expandAll: true })), ['F:kanji', 'k1', 'k2', 'k3', 'k4', 'k5'])
+  eq('tree: search opens everything', ids(sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: k.map((x) => ({ ...x, touched: 0 })) }], {}, NOW, { expandAll: true })), ['M:a', 'F:kanji', 'k1', 'k2', 'k3', 'k4', 'k5'])
   eq('tree: a MacBook is a laptop', [looksLikeLaptop('subrahmanyas-MacBook-Pro'), looksLikeLaptop('linux')], [true, false])
   eq('tree: three show', FOLDER_SHOWS, 3)
 }

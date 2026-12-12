@@ -127,6 +127,54 @@
   --t: 140ms; /* a control changing state */
   --t-slow: 220ms; /* something entering or leaving */
   --ease: cubic-bezier(0.2, 0, 0.2, 1);
+
+  /* The sidebar and the New session screen, in the desktop's own palette for
+     them (desktop/src/theme.rs `astra()`), which is not quite the
+     conversation's: a translucent hover that works on any ground, a deeper
+     badge, and a tint per kind of thing. Scoped by name rather than by
+     selector so a row borrowed elsewhere keeps its colours. */
+  --a-page: #faf9f6;
+  --a-surface: #ffffff;
+  --a-shelf: #f5f3ee;
+  --a-line: #e0dcd3;
+  --a-edge: #d8d3c9;
+  --a-ink: #1f1e1c;
+  --a-soft: #504d47;
+  --a-muted: #77736b;
+  --a-placeholder: #918d85;
+  --a-hover: #2018020d;
+  --a-control: #f1efe9;
+  --a-control-hover: #ebe8e0;
+  --a-clay: #c96442;
+  --a-mark: #d67350;
+  --a-blue: #2f6fdb;
+  --a-online: #498556;
+  --a-ring: #aaa59b;
+  --a-azure-bg: #e7eefb;
+  --a-azure: #456fbc;
+  --a-violet-bg: #efeaf9;
+  --a-violet: #8161be;
+  --a-sand-bg: #f7ebdf;
+  --a-sand: #b07540;
+  --a-grey-bg: #eeebe5;
+  --a-grey: #645f57;
+  --a-peach-bg: #fceadd;
+  --a-peach: #b45326;
+  --a-mint-bg: #e5f1e9;
+  --a-mint: #498556;
+  --a-rose-bg: #fff0e6;
+  --a-rose: #d67350;
+  --a-side: #f3f0ea;
+  --a-rule: #dedad1;
+  --a-guide: #d8d3c9;
+  --a-nav: #e7e3db;
+  --a-sel: #ffffff;
+  --a-sel-edge: #dedad1;
+  --a-badge: #c35039;
+  --a-danger: #bd4236;
+  --a-pop-rule: #e0dcd3;
+  --a-float: 0 10px 32px #36250717, 0 2px 6px #3625070a;
+  --a-composer-shadow: 0 8px 28px #3625070a, 0 2px 5px #36250707;
 }
 
 :root[data-theme='dark'] {
@@ -204,6 +252,50 @@
   --wash-2: rgba(255, 255, 255, 0.1);
 
   --reply: var(--sans);
+
+  --a-page: #000000;
+  --a-surface: #0b0b0b;
+  --a-shelf: #111111;
+  --a-line: #222222;
+  --a-edge: #333333;
+  --a-ink: #efefed;
+  --a-soft: #c2c1bf;
+  --a-muted: #969593;
+  --a-placeholder: #838381;
+  --a-hover: #ffffff12;
+  --a-control: #1c1c1c;
+  --a-control-hover: #252525;
+  --a-clay: #c96442;
+  --a-mark: #e38866;
+  --a-blue: #76a7ff;
+  --a-online: #70b585;
+  --a-ring: #747474;
+  --a-azure-bg: #122239;
+  --a-azure: #89b2f6;
+  --a-violet-bg: #251b36;
+  --a-violet: #b097ec;
+  --a-sand-bg: #302116;
+  --a-sand: #d9a370;
+  --a-grey-bg: #191919;
+  --a-grey: #b1afac;
+  --a-peach-bg: #382116;
+  --a-peach: #f3a170;
+  --a-mint-bg: #142b1f;
+  --a-mint: #70b585;
+  --a-rose-bg: #2a1a14;
+  --a-rose: #e38866;
+  --a-side: #0b0b0b;
+  --a-rule: #262626;
+  --a-guide: #343434;
+  --a-nav: #212121;
+  --a-sel: #1b1b1b;
+  --a-sel-edge: #262626;
+  --a-badge: #bd4934;
+  --a-danger: #ff8479;
+  --a-pop-rule: #222222;
+  /* No shadow on black: a 1px black keyline does its job. */
+  --a-float: 0 0 0 1px #000000;
+  --a-composer-shadow: none;
 }
 
 /* The theme switch (lib/theme.ts): the new theme grows as a circle from the

@@ -36,7 +36,7 @@ import {
 import { startWorktree, type WorktreeChoice } from './worktrees'
 import { FleetSocket } from './fleet'
 import { visited } from './visited.svelte'
-import type { Elsewhere, Job, Machine, Meta, PermissionMode, Stats, TaggedHistoryEntry, TaggedJob, TaggedMeta } from './types'
+import type { Attachment, Elsewhere, Job, Machine, Meta, PermissionMode, Stats, TaggedHistoryEntry, TaggedJob, TaggedMeta } from './types'
 
 // Top-level app state. One installed client can drive Claude sessions across
 // several machines on the tailnet: the machine that served the PWA is the "hub"
@@ -956,6 +956,27 @@ class AppStore {
     this.view = null
     this.showNew = true
   }
+
+  // Where the New session screen should point next, and a counter so asking
+  // twice for the same place still lands (the screen focuses its field on
+  // every change). Set by the sidebar's New session and a machine's +, the
+  // way the desktop app aims its New session screen.
+  launchTarget = $state<{ machineId: string; cwd: string; n: number } | null>(null)
+
+  // launchAt takes you to the New session screen, aimed at a machine and
+  // optionally a folder, ready to type into.
+  launchAt(machineId = '', cwd = '') {
+    this.showNew = false
+    this.showAllSessions = false
+    if (this.view) this.closeView()
+    if (this.activeKey) this.back()
+    this.launchTarget = { machineId, cwd, n: (this.launchTarget?.n ?? 0) + 1 }
+  }
+
+  // Whether the New session screen is what the main pane shows.
+  get onHome(): boolean {
+    return !this.chat && !this.view
+  }
   closeNew() {
     this.showNew = false
   }
@@ -1129,7 +1150,7 @@ class AppStore {
   // folder, land in a session, type), which is two more than the thought deserves.
   // The prompt waits for the connection's backlog rather than firing blind, since a
   // send on a socket that has not opened yet is silently dropped.
-  async startWork(machineId: string, cwd: string, prompt: string, spec: StartSpec = {}) {
+  async startWork(machineId: string, cwd: string, prompt: string, spec: StartSpec = {}, attachments: Attachment[] = []) {
     const text = prompt.trim()
     if (!text) return
     try {
@@ -1157,7 +1178,7 @@ class AppStore {
       const conn = this.conns.get(tabKey(machineId, meta.id))
       if (conn) {
         await conn.whenReady()
-        conn.sendPrompt(text)
+        conn.sendPrompt(text, attachments)
       }
       this.refresh()
     } catch (e) {

@@ -154,7 +154,7 @@
       open ? close() : show()
     }}
   >
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="12" cy="19" r="1.6" /></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M5 12h.1M12 12h.1M19 12h.1" /></svg>
   </button>
 
   {#if open}
@@ -260,15 +260,16 @@
     top: 50%;
     margin-top: -13px;
   }
+  /* The desktop's row action: a 24px target, the hover ground behind it. */
   .trigger {
     display: flex;
     align-items: center;
     justify-content: center;
     width: 26px;
     height: 26px;
-    border-radius: 50%;
-    color: var(--text-4);
-    background: var(--panel-2);
+    border-radius: 6px;
+    color: var(--a-soft);
+    background: none;
     opacity: 0;
   }
   /* Revealed by the parent row's hover (see :global below), and kept visible
@@ -284,8 +285,8 @@
     }
   }
   .trigger:hover {
-    color: var(--text-2);
-    background: var(--panel-3);
+    color: var(--a-ink);
+    background: var(--a-hover);
   }
   .scrim {
     position: fixed;
@@ -299,27 +300,32 @@
     z-index: 41;
     top: calc(100% + 4px);
     right: 0;
-    width: 210px;
-    padding: 5px;
-    background: var(--pop-bg);
-    border: 1px solid var(--border-2);
-    border-radius: var(--r);
-    box-shadow: var(--shadow-pop);
+    width: 232px;
+    padding: 6px;
+    background: var(--a-surface);
+    border: 1px solid var(--a-edge);
+    border-radius: 13px;
+    box-shadow: var(--a-float);
   }
+  /* The desktop's menu row: 34 high, 7 by 10, the glyph at 16, 13.5 medium. */
   .item {
     width: 100%;
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 8px 9px;
-    border-radius: var(--r-sm);
-    color: var(--text-2);
-    font-size: 13px;
+    min-height: 34px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    color: var(--a-ink);
+    font-size: 13.5px;
+    font-weight: 500;
     text-align: left;
   }
   .item svg {
     flex: none;
-    color: var(--text-4);
+    width: 16px;
+    height: 16px;
+    color: var(--a-muted);
   }
   /* The submenu chevron and a preset's resolved time both sit at the right
      edge, quiet: they qualify the item, they are not the item. */
@@ -332,17 +338,18 @@
     color: var(--text-4);
   }
   .item:hover {
-    background: var(--panel-3);
-    color: var(--text);
+    background: var(--a-hover);
+    color: var(--a-ink);
   }
   .item:hover svg {
-    color: var(--text-3);
+    color: var(--a-soft);
   }
-  .item.danger:hover {
-    color: var(--alert);
-  }
+  /* Close and Delete in the danger colour, as the desktop's menu draws them. */
+  .item.danger,
+  .item.danger svg,
+  .item.danger:hover,
   .item.danger:hover svg {
-    color: var(--alert);
+    color: var(--a-danger);
   }
   .rename,
   .confirm {
