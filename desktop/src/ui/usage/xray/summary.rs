@@ -54,10 +54,9 @@ impl XrayView {
                 return body;
             }
         }
-        let missing: Vec<&str> =
-            self.sources.iter().filter(|s| s.report.is_none()).map(|s| s.target.label.as_str()).collect();
-        if !missing.is_empty() {
-            let who = if missing.len() == 1 { "it" } else { "they" };
+        let missing: Vec<(&str, bool)> =
+            self.sources.iter().filter(|s| s.report.is_none()).map(|s| (s.target.label.as_str(), s.older)).collect();
+        if let Some(note) = crate::ui::usage::report::missing_note(&missing) {
             body = body.child(
                 div()
                     .mb(px(16.))
@@ -71,10 +70,7 @@ impl XrayView {
                     .text_size(px(12.5))
                     .line_height(px(19.))
                     .text_color(t.text2)
-                    .child(format!(
-                        "{} did not answer, so nothing {who} ran is counted below. These totals are a floor.",
-                        missing.join(", ")
-                    )),
+                    .child(note),
             );
         }
         if r.calls == 0 && r.spend == 0. {

@@ -82,6 +82,8 @@ struct Source {
     target: Target,
     report: Option<XrayReport>,
     error: String,
+    /// It answered, but with a kunai too old to have X-ray.
+    older: bool,
 }
 
 enum DrillState {
@@ -180,7 +182,7 @@ impl XrayView {
                     if let Ok(r) = &res {
                         remember(&target.id, period, r, read);
                     }
-                    (target, res.map_err(|e| format!("{e:#}")), read)
+                    (target, res.map_err(|e| (format!("{e:#}"), crate::api::rest::is_older(&e))), read)
                 })
             });
             let got = futures::future::join_all(jobs).await;
@@ -192,8 +194,8 @@ impl XrayView {
                 this.sources = got
                     .into_iter()
                     .map(|(target, res, _)| match res {
-                        Ok(r) => Source { target, report: Some(r), error: String::new() },
-                        Err(e) => Source { target, report: None, error: e },
+                        Ok(r) => Source { target, report: Some(r), error: String::new(), older: false },
+                        Err((e, older)) => Source { target, report: None, error: e, older },
                     })
                     .collect();
                 this.loading = false;

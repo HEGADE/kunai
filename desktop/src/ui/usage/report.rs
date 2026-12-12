@@ -365,9 +365,45 @@ pub fn day_label(day: &str) -> String {
     }
 }
 
+/// The sentence naming the machines a fleet total is missing, or None when
+/// none is. Each is (name, runs an older kunai): one that answered with a page
+/// or a 404 is not unreachable, it predates the route, and saying "did not
+/// answer" about it sends somebody chasing a network fault on a machine that
+/// only needs updating.
+pub fn missing_note(missing: &[(&str, bool)]) -> Option<String> {
+    let silent: Vec<&str> = missing.iter().filter(|m| !m.1).map(|m| m.0).collect();
+    let older: Vec<&str> = missing.iter().filter(|m| m.1).map(|m| m.0).collect();
+    let older_clause = |v: &[&str]| format!("{} {} an older kunai", v.join(", "), if v.len() == 1 { "runs" } else { "run" });
+    let (what, update) = match (silent.is_empty(), older.is_empty()) {
+        (true, true) => return None,
+        (false, true) => (format!("{} did not answer", silent.join(", ")), ""),
+        (true, false) => (older_clause(&older), if older.len() == 1 { " Update it in Settings." } else { " Update them in Settings." }),
+        (false, false) => (format!("{} did not answer and {}", silent.join(", "), older_clause(&older)), " Update in Settings."),
+    };
+    let who = if missing.len() == 1 { "it" } else { "they" };
+    Some(format!("{what}, so nothing {who} ran is counted below.{update} These totals are a floor."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_machine_is_named_for_why_it_is_missing() {
+        assert_eq!(missing_note(&[]), None);
+        assert_eq!(
+            missing_note(&[("ubuntu", false)]).unwrap(),
+            "ubuntu did not answer, so nothing it ran is counted below. These totals are a floor."
+        );
+        assert_eq!(
+            missing_note(&[("linux", true)]).unwrap(),
+            "linux runs an older kunai, so nothing it ran is counted below. Update it in Settings. These totals are a floor."
+        );
+        assert_eq!(
+            missing_note(&[("ubuntu", false), ("linux", true)]).unwrap(),
+            "ubuntu did not answer and linux runs an older kunai, so nothing they ran is counted below. Update in Settings. These totals are a floor."
+        );
+    }
 
     fn m(model: &str, agent: &str, priced: bool, cost: f64, tokens: f64) -> ModelStat {
         ModelStat { model: model.into(), agent: agent.into(), priced, cost, input: tokens, n: 1.0, ..Default::default() }

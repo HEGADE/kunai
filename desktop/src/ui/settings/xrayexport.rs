@@ -31,7 +31,7 @@ const DEFAULT_HOST: &str = "https://us.i.posthog.com";
 /// which is a sentence a person can act on rather than a decode error.
 fn explain(e: &anyhow::Error) -> String {
     let s = format!("{e:#}");
-    if s.contains("decode") || s.contains("expected value") || s.contains("HTTP 404") || s.contains("unexpected answer") {
+    if crate::api::rest::is_older(e) || s.contains("decode") || s.contains("expected value") || s.contains("HTTP 404") || s.contains("unexpected answer") {
         "This machine's kunai has no X-ray export yet. Update it, then open this tab again.".into()
     } else {
         s

@@ -135,6 +135,9 @@ impl Client {
         let mut res = sent.with_context(|| format!("{method} {url}"))?;
         let status = res.status();
         let text = res.body_mut().with_config().limit(64 << 20).read_to_string().with_context(|| format!("read {url}"))?;
+        if is_older_server(status.as_u16(), &text) {
+            return Err(anyhow::Error::new(OlderServer { path: path.split('?').next().unwrap_or(path).to_string() }));
+        }
         if !status.is_success() {
             // A resume refused because the conversation is open in another
             // process carries what is needed to offer the choice, so it is
@@ -274,6 +277,40 @@ pub fn refusal(status: u16, body: &str) -> String {
 }
 
 
+/// A machine whose kunai predates the route asked for. An older server answers
+/// an /api path it does not know with the web app's page (its catch-all route
+/// serves the PWA), or with a bare 404; a route that exists answers JSON, even
+/// when it refuses. Reporting that as "did not answer" sends somebody looking
+/// for a network problem on a machine that answered at once and only needs
+/// updating, so it is a kind of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OlderServer {
+    pub path: String,
+}
+
+impl std::fmt::Display for OlderServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "This kunai is older than the app and has no {}. Update it in Settings.", self.path)
+    }
+}
+
+impl std::error::Error for OlderServer {}
+
+/// Whether an answer is an older server not knowing the route: a page where
+/// JSON was asked for, or a 404 that is not a JSON refusal.
+pub fn is_older_server(status: u16, body: &str) -> bool {
+    let t = body.trim_start();
+    if t.starts_with('<') {
+        return true;
+    }
+    status == 404 && serde_json::from_str::<serde_json::Value>(t).map(|v| v.get("error").is_none()).unwrap_or(true)
+}
+
+/// Whether a failed request failed because the machine runs an older kunai.
+pub fn is_older(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<OlderServer>().is_some()
+}
+
 /// A resume the server refused because the conversation is open in another
 /// `claude` process right now. Nothing was started; the caller offers a copy,
 /// "open anyway", or cancel.
@@ -343,6 +380,35 @@ pub fn query_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_server_is_told_apart_from_a_refusal() {
+        // The catch-all page an older kunai serves for an /api path it lacks.
+        assert!(is_older_server(200, "<!doctype html><html>..."));
+        assert!(is_older_server(200, "\n  <html>"));
+        assert!(is_older_server(404, "404 page not found\n"));
+        // A route that exists and refuses keeps its own sentence.
+        assert!(!is_older_server(404, r#"{"error":"session not found"}"#));
+        assert!(!is_older_server(200, r#"{"days":[]}"#));
+        assert!(!is_older_server(500, "boom"));
+    }
+
+    #[test]
+    fn an_older_server_reaches_the_caller_typed() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let _h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            let page = "<!doctype html><title>kunai</title>";
+            let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let e = Client::new(&base).get_json::<serde_json::Value>("/api/xray?days=7").unwrap_err();
+        assert!(is_older(&e), "{e:#}");
+        assert_eq!(e.to_string(), "This kunai is older than the app and has no /api/xray. Update it in Settings.");
+    }
 
     #[test]
     fn socket_url_follows_the_scheme() {

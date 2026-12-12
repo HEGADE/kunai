@@ -609,7 +609,8 @@ impl Api {
             Method::Delete => self.client.delete(&r.path).map(|_| Value::Null),
             Method::Put => return self.raw(r, &self.agent),
         };
-        sent.map_err(|e| anyhow!("{e:#}"))
+        // An older server stays typed, so a caller can say "update it".
+        sent.map_err(|e| if super::rest::is_older(&e) { e } else { anyhow!("{e:#}") })
     }
 
     /// Sends on an agent of this module's own: a PUT, or a request that may

@@ -96,6 +96,8 @@ struct Source {
     label: String,
     report: Option<UsageReport>,
     error: String,
+    /// It answered, but with a kunai too old to have the route.
+    older: bool,
 }
 
 pub struct UsageView {
@@ -170,7 +172,7 @@ impl UsageView {
     /// show, over an empty report (examples/screens.rs --fixture).
     pub fn show_fixture(&mut self, cx: &mut Context<Self>) {
         self.quotas = quota::fixture(now_ms() / 1000);
-        self.sources = vec![Source { label: "this machine".into(), report: Some(UsageReport::default()), error: String::new() }];
+        self.sources = vec![Source { label: "this machine".into(), report: Some(UsageReport::default()), error: String::new(), older: false }];
         self.loading = false;
         self.read_at = now_ms();
         cx.notify();
@@ -273,7 +275,7 @@ impl UsageView {
                     if let Ok(r) = &res {
                         remember(&id, r, read);
                     }
-                    (id, label, res.map_err(|e| format!("{e:#}")), read)
+                    (id, label, res.map_err(|e| (format!("{e:#}"), crate::api::rest::is_older(&e))), read)
                 })
             });
             let got = futures::future::join_all(jobs).await;
@@ -287,8 +289,8 @@ impl UsageView {
                 this.sources = got
                     .into_iter()
                     .map(|(_, label, res, _)| match res {
-                        Ok(r) => Source { label, report: Some(r), error: String::new() },
-                        Err(e) => Source { label, report: None, error: e },
+                        Ok(r) => Source { label, report: Some(r), error: String::new(), older: false },
+                        Err((e, older)) => Source { label, report: None, error: e, older },
                     })
                     .collect();
                 this.loading = false;
@@ -423,9 +425,9 @@ impl Render for UsageView {
             }
             // A fleet total missing a machine is a floor, not a total, so the
             // machine is named rather than dropped.
-            let missing: Vec<&str> = self.sources.iter().filter(|s| s.report.is_none()).map(|s| s.label.as_str()).collect();
-            if !missing.is_empty() {
-                let who = if missing.len() == 1 { "it" } else { "they" };
+            let missing: Vec<(&str, bool)> =
+                self.sources.iter().filter(|s| s.report.is_none()).map(|s| (s.label.as_str(), s.older)).collect();
+            if let Some(note) = report::missing_note(&missing) {
                 body = body.child(
                     div()
                         .mb(px(16.))
@@ -440,10 +442,7 @@ impl Render for UsageView {
                         .text_size(px(12.5))
                         .line_height(px(19.))
                         .text_color(t.text2)
-                        .child(format!(
-                            "{} did not answer, so nothing {who} ran is counted below. These totals are a floor.",
-                            missing.join(", ")
-                        )),
+                        .child(note),
                 );
             }
             body = body.child(self.quota_card(&t));
