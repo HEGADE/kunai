@@ -1,7 +1,7 @@
 // Settings: a place of its own. Opening it swaps the app's sidebar for the
 // Settings tree (treeview.rs) and the main area for the page picked in it
 // (page.rs), and "Back to sessions" (or Escape) swaps them back. The tree is
-// "This app" and its pages, then every kunai machine with its own: the
+// "App" and its pages, then every kunai machine with its own: the
 // machine the window is pointed at open, the others folded (tree.rs).
 //
 // Contract with the shell (do not change the signatures without changing the
@@ -27,7 +27,7 @@
 //   xrayexport.rs whether X-ray events leave the machine, and what one holds
 //   voicetab.rs   Voice: talking, pointing, the speech key, permissions;
 //                 voice.rs the talk and key groups, permissions.rs the Mac's
-//   app.rs        This app: appearance, the quick panel, the machines, About
+//   app.rs        App: appearance, the quick panel, the machines, About
 //   machines.rs   the fleet: reading it, updating, adding, removing
 //   fixture.rs    the reference fleet, for --fixture screenshots
 //   widgets.rs    pieces the Add a machine sheet shares; clock.rs dates
@@ -77,7 +77,7 @@ pub enum Tab {
     Channels,
     Automation,
     GitHub,
-    /// "This app" itself: every one of the app's sections on one page.
+    /// "App" itself: every one of the app's sections on one page.
     App,
     Appearance,
     /// Whether X-ray events leave the machine.
@@ -112,7 +112,7 @@ impl Tab {
             Tab::Channels => "Channels",
             Tab::Automation => "Automation",
             Tab::GitHub => "GitHub",
-            Tab::App => "This app",
+            Tab::App => "App",
             Tab::Appearance => "Appearance",
             Tab::Xray => "X-ray",
             Tab::Voice => "Voice",
@@ -126,7 +126,7 @@ impl Tab {
         matches!(self, Tab::App | Tab::Appearance | Tab::Voice | Tab::Quick | Tab::Updates)
     }
 
-    /// For a command line: "network" -> Network, "app" -> This app,
+    /// For a command line: "network" -> Network, "app" -> App,
     /// "quick" -> Quick panel.
     pub fn parse(s: &str) -> Option<Tab> {
         match s.to_ascii_lowercase().as_str() {

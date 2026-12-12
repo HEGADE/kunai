@@ -32,7 +32,9 @@ impl SettingsView {
         // Offline one listed before an online one, as a hub can: the tree
         // must still put it last.
         self.machines = vec![
-            machine("macbook", "MacBook", "https://macbook.example.ts.net:8443", true, true),
+            // A long host name, as a real Mac reports one: the tree must
+            // still call it "This Mac" and keep the name for the tooltip.
+            machine("macbook", "subrahmanyas-MacBook-Pro", "https://macbook.example.ts.net:8443", true, true),
             machine("ubuntu", "ubuntu", "https://ubuntu.example.ts.net:8443", false, false),
             machine("linux", "linux", "https://linux.example.ts.net:8443", false, true),
         ];

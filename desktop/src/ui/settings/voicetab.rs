@@ -1,5 +1,5 @@
 // The Voice page: everything about talking to kunai and pointing at things,
-// in one place. Like the rest of This app it is about this computer's
+// in one place. Like the rest of App it is about this computer's
 // app, not a kunai machine. Groups, top to bottom:
 //
 // - Talk: the keys held to talk (voice.rs).

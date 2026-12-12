@@ -1,10 +1,12 @@
 // The Settings tree, where the app's sidebar was: "Back to sessions" at the
-// top, then "This app" and its pages, then every machine. What shows and
+// top, then "App" and its pages, then every machine. What shows and
 // what is open is tree.rs's to decide; this file draws it with the same
 // curved guides as the session sidebar (ui/treeguide.rs).
 //
 // A machine's heading is its icon, its name and a reachability dot, with
-// "this one" or "offline" on the right; pressing it opens or folds it. A
+// "offline" or "checking" on the right; the machine the app runs on is
+// "This Mac" (or "This computer"), its host name a hover away. Pressing a
+// heading opens or folds it. A
 // page is a tinted square and its name; the one on screen is a white card.
 
 use super::look::{self, Look, look};
@@ -267,7 +269,7 @@ impl SettingsView {
             .text_color(if on { l.text } else { l.text2 })
             .cursor_pointer()
             .child(div().mr(px(10.)).flex().child(ico("line-monitor", 16., l.text2)))
-            .child("This app")
+            .child(Tab::App.name())
             .on_click(cx.listener(|this, _, _, cx| this.open_page(None, Tab::App, cx)));
         if on { selected(d, &l) } else { d.hover(|s| s.bg(look().nav_hover)) }.into_any_element()
     }
@@ -288,9 +290,10 @@ impl SettingsView {
         let note = match reach {
             Reach::Offline => Some("offline"),
             Reach::Unknown => Some("checking"),
-            Reach::Online if is_self => Some("this one"),
             Reach::Online => None,
         };
+        // A long host name was cut off too; it is one hover away now.
+        let (label, host) = tree::machine_name(&label, is_self);
         let key = id.clone();
         div()
             .id(SharedString::from(format!("tree-machine-{id}")))
@@ -309,6 +312,7 @@ impl SettingsView {
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
             .child(dot)
             .children(note.map(|n| div().ml_auto().pl(px(8.)).flex_none().text_size(px(11.5)).font_weight(FontWeight::NORMAL).text_color(l.text3).child(n)))
+            .when_some(host, |d, h| d.tooltip(tip(&h)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_machine(&key, cx)))
             .into_any_element()
     }

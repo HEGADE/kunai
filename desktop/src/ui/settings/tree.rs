@@ -1,4 +1,4 @@
-// The Settings tree, as data: "This app" and its pages, then every machine
+// The Settings tree, as data: "App" and its pages, then every machine
 // with its own. Pure, so the fold rule and the order are tested without a
 // window; treeview.rs draws what this returns.
 //
@@ -31,7 +31,7 @@ pub struct TreeMachine {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
-    /// "This app", always shown and always open.
+    /// "App", always shown and always open.
     App,
     /// A machine's heading: open or folded.
     Machine { id: String, label: String, reach: Reach, laptop: bool, is_self: bool, open: bool },
@@ -76,6 +76,24 @@ impl Folds {
         self.by_hand.remove(from);
         self.by_hand.remove(to);
     }
+}
+
+/// What a machine is called in Settings, and the host name to show quietly
+/// beside it. The machine the app runs on is "This Mac" ("This computer"
+/// elsewhere): under "App", its host name read as a second, different
+/// computer. Every other machine keeps its own name.
+pub fn machine_name(label: &str, is_self: bool) -> (String, Option<String>) {
+    if !is_self {
+        return (label.to_string(), None);
+    }
+    let host = (!label.is_empty() && label != "This machine").then(|| label.to_string());
+    (here_name().to_string(), host)
+}
+
+/// The computer the app runs on, by what it is. Add a machine's tile says
+/// the same (addmachine/art.rs).
+pub fn here_name() -> &'static str {
+    if cfg!(target_os = "macos") { "This Mac" } else { "This computer" }
 }
 
 /// The app's pages, in the tree's order.
@@ -147,7 +165,7 @@ mod tests {
     fn only_the_current_machine_is_open() {
         let rows = rows(&fleet(), "macbook", &Folds::default());
         assert_eq!(open_machines(&rows), ["macbook"]);
-        // This app and its four pages, three machine headings, one machine's six pages.
+        // App and its four pages, three machine headings, one machine's six pages.
         assert_eq!(rows.len(), 1 + 4 + 3 + 6);
         // The folded ones are a single row each.
         let after_linux: Vec<_> = rows.iter().skip_while(|r| !matches!(&r.node, Node::Machine { id, .. } if id == "linux")).collect();
@@ -192,6 +210,16 @@ mod tests {
         assert_eq!(rows[0].node, Node::App);
         let tabs: Vec<Tab> = pages(&rows).into_iter().map(|p| p.1).collect();
         assert_eq!(tabs, [Tab::App, Tab::Appearance, Tab::Voice, Tab::Quick, Tab::Updates]);
+    }
+
+    #[test]
+    fn this_computer_is_named_as_this_computer() {
+        let here = here_name();
+        assert_eq!(machine_name("subrahmanyas-MacBook-Pro", true), (here.to_string(), Some("subrahmanyas-MacBook-Pro".to_string())));
+        // No name yet: nothing to show on hover.
+        assert_eq!(machine_name("This machine", true), (here.to_string(), None));
+        // Every other machine keeps its own name.
+        assert_eq!(machine_name("linux", false), ("linux".to_string(), None));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // The content pane, beside the tree: one column, centred, top to bottom:
 //
-// - The breadcrumb: which machine (or "This app") and which page, so a
+// - The breadcrumb: which machine (or "App") and which page, so a
 //   switch is never mistaken for one on another machine.
 // - The page's head: its tinted square, its name, one line on what it holds.
 // - The page's sections (rows.rs), scrolling when taller than the window.
@@ -33,7 +33,7 @@ fn subtitle(tab: Tab) -> &'static str {
 }
 
 impl SettingsView {
-    /// "MacBook > Accounts", or "This app" and where it applies.
+    /// "This Mac > Accounts", "linux > Accounts", or "App" and where it applies.
     fn render_crumb(&self) -> AnyElement {
         let l = look();
         let row = div()
@@ -48,18 +48,26 @@ impl SettingsView {
             .whitespace_nowrap();
         let strong = |t: String| div().font_weight(FontWeight::MEDIUM).text_color(l.text2).child(t);
         if self.tab.is_app() {
-            let row = row.child(ico("line-monitor", 14., l.text3)).child(strong("This app".into()));
+            let row = row.child(ico("line-monitor", 14., l.text3)).child(strong(Tab::App.name().into()));
             return if self.tab == Tab::App {
                 row.child("on this computer, for every machine").into_any_element()
             } else {
                 row.child("\u{203a}").child(self.tab.name()).into_any_element()
             };
         }
-        let (label, laptop) = self
+        let (label, laptop, is_self) = self
             .sel()
-            .map(|m| (m.info.label.clone(), self.tree_machines().iter().any(|t| t.id == m.info.id && t.laptop)))
-            .unwrap_or_else(|| ("This machine".into(), false));
-        row.child(ico(machine_icon(laptop), 14., l.text3)).child(strong(label)).child("\u{203a}").child(self.tab.name()).into_any_element()
+            .map(|m| (m.info.label.clone(), self.tree_machines().iter().any(|t| t.id == m.info.id && t.laptop), m.info.is_self))
+            .unwrap_or_else(|| ("This machine".into(), false, true));
+        // This computer by what it is, as the tree names it, with its host
+        // name after the page, quietly, so which computer it is stays visible.
+        let (label, host) = super::tree::machine_name(&label, is_self);
+        row.child(ico(machine_icon(laptop), 14., l.text3))
+            .child(strong(label))
+            .child("\u{203a}")
+            .child(self.tab.name())
+            .children(host.map(|h| div().min_w_0().overflow_hidden().text_ellipsis().child(format!("\u{b7} {h}"))))
+            .into_any_element()
     }
 
     fn render_head(&self) -> AnyElement {

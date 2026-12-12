@@ -1,4 +1,4 @@
-// Settings > This app > Welcome: the app's small sounds on or off, and the
+// Settings > App > Welcome: the app's small sounds on or off, and the
 // welcome cards a first run shows, shown again on request.
 
 use super::SettingsView;
