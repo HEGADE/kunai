@@ -1790,7 +1790,7 @@ impl Shell {
     /// after the rail, the window buttons and the toggle when it is closed
     /// (topbar.rs).
     pub(super) fn title_x(&self, window: &Window) -> f32 {
-        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) + 32. + 6. } else { sidebar::SIDEBAR_W + 16. }
+        if self.collapsed { rail::RAIL_W + rail::bar_pad(window) } else { sidebar::SIDEBAR_W + 16. }
     }
 
     /// A point just under the top bar, `x` from the left of the window.
@@ -1932,7 +1932,7 @@ impl Render for Shell {
                 .bg(t.canvas)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
-            (Some(self.render_rail(cx)), page)
+            (Some(self.render_rail(window, cx)), page)
         } else {
             let page = div()
                 .flex_1()

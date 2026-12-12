@@ -113,59 +113,8 @@ pub(super) fn panel(w: f32) -> Div {
         .flex_col()
 }
 
-/// A menu row: the label, an optional quieter hint under it, and a check.
-pub(super) fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, hint: Option<String>, check: bool, danger: bool) -> Stateful<Div> {
-    item_led(id, None, label, hint, check, danger)
-}
-
-/// An item with something before its words: the account switcher's brand marks.
-pub(super) fn item_led(
-    id: impl Into<SharedString>,
-    lead: Option<gpui::AnyElement>,
-    label: impl Into<SharedString>,
-    hint: Option<String>,
-    check: bool,
-    danger: bool,
-) -> Stateful<Div> {
-    let t = theme::calm();
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::calm().sunk))
-        .children(lead)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if danger { t.del } else { t.text })
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(label.into()),
-                )
-                .children(hint.map(|h| {
-                    div().text_size(px(12.)).text_color(t.text3).whitespace_nowrap().overflow_hidden().text_ellipsis().child(h)
-                })),
-        )
-        .child(div().w(px(16.)).flex_none().when(check, |d| d.child(ico("check", 15., t.text))))
-}
-
 pub(super) fn heading(label: impl Into<SharedString>) -> Div {
     div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::calm().text3).child(label.into())
-}
-
-pub(super) fn sep() -> Div {
-    div().my(px(4.)).mx(px(6.)).h(px(1.)).bg(theme::calm().line)
 }
 
 pub(super) fn note(text: impl Into<SharedString>) -> Div {
@@ -278,8 +227,7 @@ impl Shell {
     // --- the session a menu is about ---
 
     pub(super) fn target(&self, id: &str) -> Option<Target> {
-        if let Some(rows) = &self.fixture_rows {
-            let r = rows.iter().find(|r| &*r.id == id)?;
+        if let Some(r) = self.fixture_rows.as_ref().and_then(|rows| rows.iter().find(|r| &*r.id == id)) {
             return Some(Target {
                 id: id.into(),
                 live: r.state != SessionState::Ended,
@@ -595,20 +543,32 @@ impl Shell {
         self.set_overlay(Overlay::Needs { at }, cx);
     }
 
+    /// Every request waiting on you, each with where it is (machine and
+    /// folder) on its second line; one click takes you to it.
     fn render_needs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::astrapop::{glyph, pop, pop_detail, pop_heading, pop_note, pop_row};
+        let a = theme::astra();
         let needs = self.needs_you();
-        let mut p = panel(280.).child(heading("Needs you"));
+        let mut p = pop(332., 13.).child(pop_heading("Needs you"));
         if needs.is_empty() {
-            return p.child(note("Nothing needs you right now."));
+            return p.child(pop_note("Nothing needs you right now."));
         }
+        let fixture = self.fixture_rows.is_some();
         for (i, row) in needs.into_iter().enumerate() {
-            let sub = row.project.clone();
-            p = p.child(item(SharedString::from(format!("need-{i}")), row.title.clone(), sub, false, false).on_click(cx.listener(
-                move |this, _: &ClickEvent, w, cx| {
-                    this.close_overlay(w, cx);
-                    this.select_row(&row, cx);
-                },
-            )));
+            let key = self.machine_of(&row.id);
+            let machine = if key.is_empty() { super::home::this_machine_word(fixture).to_string() } else { self.machine_label(&key) };
+            let place = match &row.project {
+                Some(p) => format!("{machine} / {p}"),
+                None => machine,
+            };
+            let bell = div().flex_none().size(px(24.)).rounded(px(7.)).bg(a.peach.0).flex().items_center().justify_center().child(glyph("a-bell-s", 14., a.peach.1));
+            p = p.child(
+                pop_row(SharedString::from(format!("need-{i}")), Some(bell.into_any_element()), row.title.clone(), Some(pop_detail(place, false)), None, false, false, 50.)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        this.close_overlay(w, cx);
+                        this.select_row(&row, cx);
+                    })),
+            );
         }
         p
     }
@@ -617,8 +577,10 @@ impl Shell {
 
     pub(super) fn open_account(&mut self, window: &Window, cx: &mut Context<Self>) {
         let h = f32::from(window.viewport_size().height);
-        let x = if self.collapsed { super::rail::RAIL_W + 6. } else { 10. };
-        self.set_overlay(Overlay::Account { at: point(px(x), px(h - 64.)) }, cx);
+        // Beside the sidebar (or the rail), standing on the window's 12px
+        // inset, the way every sidebar popover opens.
+        let x = if self.collapsed { super::rail::RAIL_W + 6. } else { super::sidebar::SIDEBAR_W + 6. };
+        self.set_overlay(Overlay::Account { at: point(px(x), px(h - 12.)) }, cx);
         // Each account's quota, read now (the server caches them a minute).
         self.refresh_quotas(None, cx);
         // The fleet may have grown since start. Not in fixture mode, whose

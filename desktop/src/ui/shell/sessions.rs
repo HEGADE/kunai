@@ -416,7 +416,7 @@ impl Shell {
         let k2 = key.clone();
         let more = tool(SharedString::from(format!("fh-more-{key}")), "a-more", a).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            let at = point(px(super::sidebar::SIDEBAR_W + 6.), ev.position().y - px(5.));
+            let at = menu_point(ev.position().y);
             this.open_folder_menu(machine.clone(), k2.clone(), path.clone(), at, cx);
         }));
         div()
@@ -496,7 +496,7 @@ impl Shell {
         let menu_id = rid.clone();
         let more = tool(SharedString::from(format!("sr-more-{}", row.id)), "a-more", a).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            let at = point(px(super::sidebar::SIDEBAR_W + 6.), ev.position().y - px(5.));
+            let at = menu_point(ev.position().y);
             this.open_menu(&menu_id, at, window, cx);
         }));
         let title = div()
@@ -541,7 +541,7 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(&rid_menu, ev.position, window, cx);
+                    this.open_menu(&rid_menu, menu_point(ev.position.y), window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)));
@@ -570,7 +570,7 @@ impl Shell {
         let menu_id = rid.clone();
         let more = tool(SharedString::from(format!("pin-more-{rid}")), "a-more", a).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            let at = point(px(super::sidebar::SIDEBAR_W + 6.), ev.position().y - px(5.));
+            let at = menu_point(ev.position().y);
             this.open_menu(&menu_id, at, window, cx);
         }));
         let rid_menu = rid.clone();
@@ -609,7 +609,7 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(&rid_menu, ev.position, window, cx);
+                    this.open_menu(&rid_menu, menu_point(ev.position.y), window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_row(&row, cx)))
@@ -688,6 +688,12 @@ impl Shell {
             })),
         )
     }
+}
+
+/// Where a row's menu opens: beside the sidebar (its width + 6), level with
+/// the row (its top less 5), from a point on the row.
+fn menu_point(y: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
+    point(px(super::sidebar::SIDEBAR_W + 6.), (y - px(19.)).max(px(12.)))
 }
 
 /// A timer or an age: JetBrains Mono 11.5, muted, right-aligned in at least

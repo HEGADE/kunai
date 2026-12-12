@@ -86,7 +86,10 @@ impl Shell {
             .hover(move |s| s.bg(a.hover))
             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)))
             .child(svg().path(icon("a-panel")).size(px(19.)).text_color(a.soft))
-            .tooltip(|_, cx| crate::ui::tip::tip("Collapse sidebar", None, cx))
+            .tooltip({
+                let label = if self.collapsed { "Expand sidebar" } else { "Collapse sidebar" };
+                move |_, cx| crate::ui::tip::tip(label, None, cx)
+            })
     }
 
     pub(super) fn render_open_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -321,18 +324,6 @@ impl Shell {
         let quota = self.quota_on(&machine, account).or(polled);
         quota.and_then(|u| u.session.as_ref()).map(|w| w.percent)
     }
-}
-
-/// The quota bar's empty track, under the open card and the rail's mark.
-pub(super) fn quota_track() -> Rgba {
-    theme::calm().track
-}
-
-/// The quota bar's fill for a fraction used: clay, warming to amber and then
-/// the ask colour as the window runs out.
-pub(super) fn quota_color(f: f32) -> Rgba {
-    let t = theme::calm();
-    if f >= 0.9 { t.ask } else if f >= 0.75 { theme::pick(0xc98a4a, 0xd9974f) } else { t.accent }
 }
 
 pub(super) fn shortcut(key: &str) -> String {

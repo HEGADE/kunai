@@ -2984,17 +2984,16 @@ workspace and is not part of the Go build or the release workflow yet.
   yourself needs no signing to run.
 - **The Mac title bar is ours:** transparent, its window buttons placed in the
   sidebar header (`TRAFFIC_X/Y`), the header and top bar drag the window. With
-  the sidebar closed the rail is the 62px column again (`rail::RAIL_W`, icon
-  centres at x=31, the open nav's pixels), its squares centred top to bottom,
-  and it has NO ground of its own: it is the page's canvas, so the buttons
-  (18 to 78pt, wider than the rail) simply sit at the window's top left and
-  run on into the top bar with nothing to cut out. Two things make that work:
-  the top bar's content starts 8px after the buttons (`rail::bar_pad`), and
-  the rail's hairline starts under the 54px title row, since through it the
-  hairline cut the green button. Widening the rail to the buttons' width
-  (tried once) made a 96px beige column for three 14px circles. Usage, Reviews
-  and Settings name themselves in their own header; the top bar does not
-  repeat it.
+  the sidebar closed the rail is the approved design's 76px column
+  (`rail::RAIL_W`) on the sidebar's own ground and rule, wide enough to hold
+  the window buttons, with the expand button 13 under them; then New session,
+  Search, Needs you (its count a 15px circle) and Reviews as 40px targets, and
+  at the foot the history button (it opens the tree with View all on), Usage,
+  Settings and the account. The top bar no longer repeats the toggle and its
+  content starts 10 after the rail (`rail::bar_pad`). An earlier 96px rail was
+  rejected as a beige column for three circles; the approved 76 is the
+  design's answer to the same problem. Usage, Reviews and Settings name
+  themselves in their own header; the top bar does not repeat it.
 - **The sidebar is arranged by where work lives** (`ui/shell/sessions.rs`,
   `api/sidebartree.rs`), as the approved "astra" design
   (`kunai-notes/designs/sidebar-astra`) draws it: 328 wide, nav rows of 35,
@@ -3012,8 +3011,13 @@ workspace and is not part of the Go build or the release workflow yet.
   the design would fold. "View all sessions" under the list opens everything
   and drops the previews; a fold while it is on ends it and keeps the rest
   open. Hover replaces a row's trailing metadata with its + and ... actions; a
-  folder's ... offers New session here and all its sessions. A row carries a
-  brand mark only when its PROVIDER differs from the default.
+  folder's ... offers New session here and all its sessions. Every sidebar
+  popover (the session menu, Needs you, the account and machine switcher)
+  opens beside the sidebar at its width + 6 in the design's popover
+  (`ui/shell/astrapop.rs`); the session menu is Rename, Pin, Snooze until |
+  Share, Session details | Close, Delete, its single-key shortcuts still
+  answering though no longer printed. The switcher lists machines in the
+  usual order with those that cannot be reached disabled.
 - **The fleet is read on a beat, not once** (`ui/shell/fleet.rs`). The
   sidebar draws exactly the machines in the hub's registry, and that registry
   used to be read at start and when the account card or Add a machine

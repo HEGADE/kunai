@@ -10,15 +10,13 @@
 // because a wrong word here sends somebody to sign in to an account that is
 // fine. The other machines follow, one click to start new sessions there.
 
-use super::overlay::{panel, sep};
-use super::sidebar::ico;
 use super::{Screen, Shell, toast};
 use crate::api::reach::Reach;
 use crate::api::wire::{Usage, UsageWindow};
 use crate::theme;
 use crate::ui::composer::AccountChoice;
 use crate::ui::usage::quota::{pct_label, trouble_of, window_name};
-use gpui::{ClickEvent, Context, Div, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{ClickEvent, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
 
 /// What a row may say about an account's quota.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,52 +49,6 @@ fn figure(w: &UsageWindow, long: bool, now: i64) -> String {
         Some(h) => format!("{} of {h}h", pct_label(w.percent)),
         None => format!("{} {}", pct_label(w.percent), name.to_lowercase()),
     }
-}
-
-/// A small heading inside the card.
-fn label(s: &'static str) -> Div {
-    div().px(px(12.)).pt(px(10.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::calm().text3).child(s)
-}
-
-/// A machine's reachability, as every list of machines in the frame draws
-/// it: green only for one that answered, a neutral dot while it is being
-/// asked, and an empty ring for one that did not answer.
-pub(super) fn reach_dot(reach: Reach, size: f32) -> Div {
-    let t = theme::calm();
-    let d = div().size(px(size)).flex_none().rounded_full();
-    match reach {
-        Reach::Online => d.bg(t.ok),
-        Reach::Unknown => d.bg(t.faint),
-        Reach::Offline => d.border(px(1.2)).border_color(t.faint),
-    }
-}
-
-/// The word a machine's row carries for a state that is not online.
-pub(super) fn reach_note(reach: Reach) -> Option<&'static str> {
-    match reach {
-        Reach::Online => None,
-        Reach::Unknown => Some("checking"),
-        Reach::Offline => Some("offline"),
-    }
-}
-
-/// One clickable row of the card.
-fn row(id: SharedString) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(32.))
-        .px(px(8.))
-        .rounded(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::calm().sunk))
-}
-
-/// A name that gives way first when the row is short of room.
-fn name(s: impl Into<SharedString>, size: f32) -> Div {
-    div().flex_1().min_w_0().text_size(px(size)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(s.into())
 }
 
 /// An account move under way: which session, where to, and which pick (only
@@ -250,120 +202,83 @@ impl Shell {
         });
     }
 
+    /// The account and machine switcher (the approved "astra" popover, 332
+    /// wide): the accounts of the machine in play, ticked, then every machine
+    /// in the usual order, the one in play ticked and those that cannot be
+    /// reached disabled, then Add machine and Settings.
     pub(super) fn render_account(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
+        use super::astrapop::{glyph, pop, pop_heading, pop_row, pop_sep, reach_dot};
+        let a = theme::astra();
         let current = self.current_account();
         let in_session = self.screen == Screen::Session && self.open.is_some();
         // A session's card is about the machine the session runs on, which
         // is not always the one the window is pointed at.
         let scope = if in_session { self.menu_machine() } else { self.target.clone() };
         let now = crate::ui::settings::clock::now_secs();
-
-        // The machine, marked as the one in use.
-        let reach = self.machine_reach(&scope);
-        let here = div()
-            .px(px(12.))
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(reach_dot(reach, 7.))
-            .child(name(self.machine_label(&scope), 13.5).font_weight(FontWeight::SEMIBOLD))
-            .children(reach_note(reach).map(|n| div().text_size(px(11.5)).text_color(t.text3).child(n)));
-        let mut card = panel(300.)
-            .p(px(0.))
-            .child(label(if in_session { "This session runs on" } else { "New sessions start on" }))
-            .child(here);
-
-        // Its accounts, nested under it, the one in use ticked. Picking one
-        // moves the open session, or picks where new sessions start.
-        let mut list = div().pl(px(14.)).pr(px(4.)).pb(px(4.)).flex().flex_col();
+        let mut card = pop(332., 13.).child(pop_heading(if in_session { "Account this session runs on" } else { "Account" }));
         for (i, cli) in self.stats_on(&scope).clis.iter().enumerate() {
             let chosen = cli.eq_ignore_ascii_case(&current);
             let note: Option<(String, gpui::Rgba)> = match standing(self.quota_on(&scope, cli)) {
-                Standing::Used(w, long) => Some((figure(w, long, now), t.text3)),
-                Standing::SignedOut => Some(("Signed out".into(), t.ask)),
+                Standing::Used(w, long) => Some((figure(w, long, now), a.muted)),
+                Standing::SignedOut => Some(("Signed out".into(), a.peach.1)),
                 Standing::Quiet => None,
             };
             let pick = cli.clone();
-            list = list.child(
-                row(SharedString::from(format!("acct-{i}")))
-                    .child(crate::ui::brand::mark(self.brand_on(&scope, cli), 14.))
-                    .child(name(cli.clone(), 13.).when(chosen, |d| d.font_weight(FontWeight::MEDIUM)))
-                    .children(note.map(|(s, c)| div().flex_none().font_family(theme::MONO).text_size(px(11.)).text_color(c).child(s)))
-                    // A fixed slot, so the figures line up whether or not
-                    // their row is the ticked one.
-                    .child(div().w(px(14.)).flex_none().when(chosen, |d| d.child(ico("check", 14., t.text))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+            let lead = div().size(px(16.)).flex().items_center().justify_center().child(crate::ui::brand::mark(self.brand_on(&scope, cli), 16.)).into_any_element();
+            let right = note.map(|(s, c)| div().flex_none().font_family(theme::MONO).text_size(px(11.)).font_weight(FontWeight::NORMAL).text_color(c).child(s).into_any_element());
+            card = card.child(pop_row(SharedString::from(format!("acct-{i}")), Some(lead), cli.clone(), None, right, chosen, false, 34.).on_click(cx.listener(
+                move |this, _: &ClickEvent, w, cx| {
+                    this.close_overlay(w, cx);
+                    this.choose_account(pick.clone(), cx);
+                },
+            )));
+        }
+        card = card.child(pop_sep()).child(pop_heading("Machine"));
+        for (i, m) in self.machine_rows().into_iter().enumerate() {
+            let off = m.reach != Reach::Online && !m.key.is_empty();
+            let device = div()
+                .relative()
+                .size(px(16.))
+                .flex_none()
+                .child(glyph(if m.laptop { "a-laptop" } else { "a-server" }, 16., a.muted))
+                .child(div().absolute().right(px(-3.)).bottom(px(-1.5)).child(reach_dot(m.reach, 7., Some(a.surface))))
+                .into_any_element();
+            let note: Option<&'static str> = match m.reach {
+                Reach::Offline => Some("Offline"),
+                Reach::Unknown if !m.key.is_empty() => Some("Checking"),
+                _ if in_session && m.key == self.target && m.key != scope => Some("New sessions"),
+                _ => None,
+            };
+            let right = note.map(|n| div().flex_none().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(a.muted).child(n).into_any_element());
+            let key = m.key.clone();
+            card = card.child(
+                pop_row(SharedString::from(format!("mach-{i}")), Some(device), m.label.clone(), None, right, m.key == scope, off, 34.).when(!off, |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         this.close_overlay(w, cx);
-                        this.choose_account(pick.clone(), cx);
-                    })),
+                        if this.fixture_rows.is_some() {
+                            return toast::info(cx, "Not connected to a server", None);
+                        }
+                        if key == this.target {
+                            return this.go_home(cx);
+                        }
+                        this.set_target(key.clone(), cx);
+                    }))
+                }),
             );
         }
-        card = card.child(list);
-
-        // The other machines: one click starts new sessions there. In a
-        // session, the machine new sessions start on says so.
-        let machines: Vec<(String, String)> =
-            self.machine_entries().into_iter().filter(|(k, _, _)| *k != scope).map(|(k, l, _)| (k, l)).collect();
-        if !machines.is_empty() {
-            card = card.child(sep()).child(label("Other machines"));
-            let mut list = div().px(px(4.)).pb(px(4.)).flex().flex_col();
-            for (i, (key, label)) in machines.into_iter().enumerate() {
-                let reach = self.machine_reach(&key);
-                let hint: Option<&'static str> = reach_note(reach).or((key == self.target).then_some("new sessions"));
-                list = list.child(
-                    row(SharedString::from(format!("mach-{i}")))
-                        .child(reach_dot(reach, 7.))
-                        .child(name(label, 13.))
-                        .children(hint.map(|h| div().flex_none().text_size(px(11.5)).text_color(t.text3).child(h)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                            this.close_overlay(w, cx);
-                            if this.fixture_rows.is_some() {
-                                return toast::info(cx, "Not connected to a server", None);
-                            }
-                            if key == this.target {
-                                return this.go_home(cx);
-                            }
-                            this.set_target(key.clone(), cx);
-                        })),
-                );
-            }
-            card = card.child(list);
-        }
-
-        // What you might go on to do, as two quiet actions side by side.
-        let action = |id: &'static str, icon: &'static str, text: &'static str| {
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(32.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .text_color(t.text2)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text))
-                .child(ico(icon, 14., t.text3))
-                .child(text)
-        };
-        card.child(sep()).child(
-            div()
-                .p(px(4.))
-                .flex()
-                .gap(px(4.))
-                .child(action("acct-add-machine", "plus", "Add machine").on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+        card.child(pop_sep())
+            .child(pop_row("acct-add-machine", Some(glyph("a-plus-b", 16., a.muted).into_any_element()), "Add machine", None, None, false, false, 34.).on_click(
+                cx.listener(|this, _: &ClickEvent, w, cx| {
                     this.close_overlay(w, cx);
                     this.open_add_machine(w, cx);
-                })))
-                .child(action("acct-settings", "gear-six", "Settings").on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                }),
+            ))
+            .child(pop_row("acct-settings", Some(glyph("a-settings-b", 16., a.muted).into_any_element()), "Settings", None, None, false, false, 34.).on_click(
+                cx.listener(|this, _: &ClickEvent, w, cx| {
                     this.close_overlay(w, cx);
                     this.open_settings(cx);
-                }))),
-        )
+                }),
+            ))
     }
 }
 
