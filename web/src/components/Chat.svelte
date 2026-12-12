@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { markFor } from '../lib/providerMarks'
+  import { isLongPaste, makePaste, pasteSize, assemblePaste, splitPastes, type Pasted } from '../lib/paste'
   import ThemeToggle from './ThemeToggle.svelte'
   import { tick, setContext, untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
@@ -70,6 +72,12 @@
   // Group the flat item stream into turns so a turn's tool activity can collapse
   // behind one summary and carry a files-changed footer.
   const allTurns = $derived(groupTurns(chat.items, chat.toolResults))
+  // The trailing "Working…" / streaming block carries the reply marker only
+  // when the turn above it has not already shown one.
+  const lastHasReply = $derived.by(() => {
+    const t = allTurns[allTurns.length - 1]
+    return !!t && t.hasAssistant && hasBody(t.blocks)
+  })
 
   // Windowed rendering: a long conversation arrives all at once over the socket,
   // but mounting every turn (with syntax highlighting and diffs) is what makes
@@ -123,7 +131,7 @@
   // deploy never wipes a half-typed prompt out from under you. Clears back to
   // "always safe" when this chat unmounts.
   $effect(() => {
-    setReloadGuard(() => draft.trim() !== '' || attachments.length > 0)
+    setReloadGuard(() => draft.trim() !== '' || attachments.length > 0 || pastes.length > 0)
     return () => setReloadGuard(() => false)
   })
 
@@ -447,14 +455,33 @@
   function removeAttachment(id: string) {
     attachments = attachments.filter((a) => a.id !== id)
   }
+  // Long pastes, held as chips (lib/paste.ts). Read off the textarea's own
+  // paste event, so an image paste still goes through onPaste above.
+  let pastes = $state<Pasted[]>([])
+  let openPaste = $state<number | null>(null)
+  let pasteSeq = 0
+  function onTextPaste(e: ClipboardEvent) {
+    const text = e.clipboardData?.getData('text/plain') ?? ''
+    if (!text || !isLongPaste(text)) return
+    e.preventDefault()
+    pastes = [...pastes, makePaste(++pasteSeq, text)]
+  }
+  function removePaste(id: number) {
+    pastes = pastes.filter((p) => p.id !== id)
+    if (openPaste === id) openPaste = null
+  }
+  const replyMk = $derived(markFor(chat.cli))
+  const hasDraft = $derived(!!draft.trim() || attachments.length > 0 || pastes.length > 0)
   // now: while a turn runs, hand the message to that turn (it reads it at its
   // next step) rather than queueing it for after. Ctrl/Cmd+Enter.
   function send(now = false) {
-    const t = draft.trim()
+    const t = assemblePaste(draft, pastes)
     if ((!t && attachments.length === 0) || chat.status !== 'online') return
     chat.sendPrompt(t, attachments, now && running)
     draft = ''
     attachments = []
+    pastes = []
+    openPaste = null
     if (textarea) textarea.style.height = 'auto'
     // Sending is an explicit action, so always snap to the bottom: you want to
     // see your message land and the "Working…" line, even if you'd scrolled up to
@@ -508,6 +535,16 @@
   }
 </script>
 
+<!-- The reply's marker, as in the desktop app: the mark of whoever is
+     answering (Claude's asterisk, or the provider's) in a tinted square, in the
+     gutter beside the reply. -->
+{#snippet replyMark()}
+  {@const mk = markFor(chat.cli)}
+  <span class="rmark" class:claude={mk.label === 'Claude'} aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 24 24"><path d={mk.d} style="fill:{mk.color}" /></svg>
+  </span>
+{/snippet}
+
 <!-- A scrollbar drag ends wherever the pointer is released. -->
 <svelte:window onpointerup={onPointerUp} />
 
@@ -558,6 +595,9 @@
           <span class="albl">Findings</span>
         </button>
       {/if}
+      <!-- The session's actions as one quiet group, as in the desktop app's top
+           bar: icons in a hairline pill, each named on hover. -->
+      <div class="apill">
       <!-- Shared is a state, not just an action, so the button says so at rest:
            a link you forgot you made is the failure this feature has to avoid. -->
       <button
@@ -604,6 +644,7 @@
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v8" /><path d="M18 7.5a8 8 0 11-12 0" /></svg>
       </button>
+      </div>
     </div>
     {#if infoOpen}
       <SessionInfo {chat} onClose={() => (infoOpen = false)} />
@@ -673,16 +714,32 @@
                   <FileChips files={turn.userFiles} />
                 {/if}
                 {#if turn.user}
-                  {@const fold = foldUser(turn.user)}
-                  {#if fold && !openUser.has(turn.user)}
-                    <span class="utext folded">{fold.preview}</span>
-                    <button type="button" class="ufold" onclick={(e) => toggleUser(turn.user ?? '', e)}>Show all · {fold.size}</button>
-                  {:else}
-                    <span class="utext">{turn.user}</span>
-                    {#if fold}
-                      <button type="button" class="ufold" onclick={(e) => toggleUser(turn.user ?? '', e)}>Show less</button>
+                  <!-- What was typed, and any long paste that rode along shown
+                       as the chip it was in the composer (lib/paste.ts). -->
+                  {@const parts = splitPastes(turn.user)}
+                  {@const typed = parts.typed}
+                  {@const fold = typed ? foldUser(typed) : null}
+                  {#if typed}
+                    {#if fold && !openUser.has(typed)}
+                      <span class="utext folded">{fold.preview}</span>
+                      <button type="button" class="ufold" onclick={(e) => toggleUser(typed, e)}>Show all · {fold.size}</button>
+                    {:else}
+                      <span class="utext">{typed}</span>
+                      {#if fold}
+                        <button type="button" class="ufold" onclick={(e) => toggleUser(typed, e)}>Show less</button>
+                      {/if}
                     {/if}
                   {/if}
+                  {#each parts.pastes as pp (pp.id)}
+                    {@const key = `${turn.user.length}:${pp.id}:${pp.text.length}`}
+                    <button type="button" class="upaste" class:open={openUser.has(key)} onclick={(e) => toggleUser(key, e)}>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3" /></svg>
+                      Pasted text <span class="cnote">· {pasteSize(pp)}</span>
+                    </button>
+                    {#if openUser.has(key)}
+                      <pre class="pview mono">{pp.text}</pre>
+                    {/if}
+                  {/each}
                 {/if}
               </div>
             </div>
@@ -690,6 +747,7 @@
           {#if turn.hasAssistant && hasBody(turn.blocks)}
             <div class="turn">
               <div class="assistant">
+                {@render replyMark()}
                 {#if live}
                   <!-- The reply first, the running activity underneath it.
                        The order is the point. What the agent has SAID so far is
@@ -728,6 +786,7 @@
         {#if chat.thinking || chat.streaming || running}
           <div class="turn">
             <div class="assistant">
+              {#if !lastHasReply}{@render replyMark()}{/if}
               {#if chat.thinking}<div class="thinking mono">{chat.thinking}</div>{/if}
               {#if chat.streaming}
                 <Markdown text={chat.streaming} live />
@@ -878,7 +937,7 @@
           <button class="dbtn" onclick={() => app.reopenActive()}>Reopen it</button>
         </div>
       {:else}
-      {#if attachments.length}
+      {#if attachments.length || pastes.length}
         <div class="chips">
           {#each attachments as a (a.id)}
             <span class="chip">
@@ -887,12 +946,28 @@
               <button class="cx" onclick={() => removeAttachment(a.id)} aria-label="Remove">✕</button>
             </span>
           {/each}
+          {#each pastes as p (p.id)}
+            <span class="chip paste" class:open={openPaste === p.id}>
+              <button class="pchip" onclick={() => (openPaste = openPaste === p.id ? null : p.id)} title="Read what was pasted">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3" /></svg>
+                <span class="cn">Pasted text</span><span class="cnote">· {pasteSize(p)}</span>
+              </button>
+              <button class="cx" onclick={() => removePaste(p.id)} aria-label="Remove pasted text">✕</button>
+            </span>
+          {/each}
         </div>
+        {#if openPaste !== null}
+          {@const p = pastes.find((x) => x.id === openPaste)}
+          {#if p}
+            <pre class="pview mono">{p.text.split('\n').slice(0, 400).join('\n')}{p.lines > 400 ? `\n… ${p.lines - 400} more lines` : ''}</pre>
+          {/if}
+        {/if}
       {/if}
       <textarea
         bind:this={textarea}
         bind:value={draft}
         oninput={grow}
+        onpaste={onTextPaste}
         onkeydown={onKey}
         rows="1"
         enterkeyhint={isTouch ? 'enter' : 'send'}
@@ -908,6 +983,7 @@
         <div class="controls">
           <div class="modewrap">
             <button class="seg" class:on={chat.mode !== 'default'} class:open={modeOpen} onclick={() => (modeOpen = !modeOpen)} title="Permission mode">
+              <svg class="si" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
               {modePill(chat.mode)}
             </button>
             {#if modeOpen}
@@ -958,7 +1034,8 @@
                 </div>
               {/if}
             {:else}
-              <button class="seg" class:open={modelOpen} onclick={() => (modelOpen = !modelOpen)} title="Model">
+              <button class="seg model" class:open={modelOpen} onclick={() => (modelOpen = !modelOpen)} title="Model">
+                <svg class="si" width="13" height="13" viewBox="0 0 24 24"><path d={replyMk.d} style="fill:{replyMk.color}" /></svg>
                 {modelLabel(chat.model)}
               </button>
               {#if modelOpen}
@@ -978,7 +1055,7 @@
             {/if}
           </div>
           <div class="modewrap">
-            <button class="seg" class:open={effortOpen} onclick={() => (effortOpen = !effortOpen)} title="Reasoning effort (restarts the session)">
+            <button class="seg effort" class:open={effortOpen} onclick={() => (effortOpen = !effortOpen)} title="Reasoning effort (restarts the session)">
               {effortLabel(chat.effort)}
             </button>
             {#if effortOpen}
@@ -1009,6 +1086,7 @@
                 onclick={() => (accountOpen = !accountOpen)}
                 title={app.movingTo ? `Moving to ${app.movingTo}…` : 'Claude account (restarts the session)'}
               >
+                <svg class="si" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="10" r="3" /><path d="M6.5 18.5c1.2-2.2 3.2-3.2 5.5-3.2s4.3 1 5.5 3.2" /></svg>
                 <span class="segtext">{app.movingTo ? `${app.movingTo}…` : chat.cli || accounts[0]}</span>
               </button>
               {#if accountOpen}
@@ -1039,9 +1117,9 @@
         {/if}
         <button
           class="send"
-          class:ready={draft.trim() || attachments.length}
+          class:ready={hasDraft}
           onclick={() => send()}
-          disabled={(!draft.trim() && attachments.length === 0) || chat.status !== 'online'}
+          disabled={!hasDraft || chat.status !== 'online'}
           aria-label={running ? 'Queue message' : 'Send'}
           title={running ? 'Queue this for when the current turn finishes (Ctrl+Enter sends it to the running turn now)' : 'Send'}>↑</button>
       </div>
@@ -1228,6 +1306,58 @@
   .abtn.loop.on:hover {
     border-color: var(--busy);
   }
+  .apill {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+  }
+  /* The desktop app's top bar: the actions are icons in one hairline pill,
+     monochrome, each named by its tooltip; only a state worth seeing at rest
+     (a live share, a running loop) keeps a mark of its own. */
+  @media (min-width: 861px) {
+    .apill {
+      padding: 2px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel);
+    }
+    .albl {
+      display: none;
+    }
+    .abtn {
+      width: 30px;
+      height: 28px;
+      padding: 0;
+      justify-content: center;
+      border: none;
+      color: var(--text-2);
+    }
+    .abtn:hover {
+      background: var(--hov);
+      border: none;
+    }
+    .abtn .ic,
+    .abtn.add .ic,
+    .abtn.sched .ic,
+    .abtn.share .ic {
+      color: var(--text-2);
+    }
+    .abtn.share.on .ic {
+      color: var(--live);
+    }
+    .abtn.loop:not(.on) .ic {
+      color: var(--text-2);
+    }
+    .abtn.close {
+      color: var(--text-2);
+    }
+    .abtn.close:hover {
+      color: var(--alert);
+    }
+    .asep {
+      margin: 0 2px;
+    }
+  }
   /* A phone header can't hold four labelled pills beside the path, so there the
      actions drop to coloured icon buttons — the hue and clearer glyphs carry
      the meaning. */
@@ -1305,12 +1435,14 @@
     flex-direction: column;
     gap: 9px;
     color: var(--text);
-    font-size: 16px;
-    line-height: 1.5;
+    font-size: 15px;
+    line-height: 1.55;
     padding: 12px 16px;
-    background: var(--panel-3);
-    border-radius: 18px;
-    border-bottom-right-radius: 6px;
+    /* The desktop's own-message bubble: a warm fill on cream, a hairline on
+       black. */
+    background: var(--me-bg);
+    border: 1px solid var(--me-line);
+    border-radius: 16px;
   }
   /* The bubble is a column now so attached files can sit above the message; the
      text keeps its own wrapping. */
@@ -1339,9 +1471,38 @@
     color: var(--text);
   }
   .assistant {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  .rmark {
+    position: absolute;
+    left: -42px;
+    top: -2px;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    background: var(--tint-grey-bg);
+  }
+  .rmark.claude {
+    background: var(--tint-peach-bg);
+  }
+  /* Without a gutter to sit in, it leads the reply on a line of its own. */
+  @media (max-width: 900px) {
+    .rmark {
+      position: static;
+      width: 22px;
+      height: 22px;
+      border-radius: 7px;
+      margin-bottom: -4px;
+    }
+    .rmark svg {
+      width: 12px;
+      height: 12px;
+    }
   }
   .working {
     font-size: 14px;
@@ -1663,6 +1824,53 @@
   .cx {
     color: var(--text-4);
   }
+  .pchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: inherit;
+    font-size: inherit;
+  }
+  .upaste {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 100px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .upaste.open,
+  .upaste:hover {
+    color: var(--text);
+    border-color: var(--border-2);
+  }
+  .ubbl .pview {
+    margin: 0;
+    max-width: 100%;
+  }
+  .chip.paste.open {
+    border-color: var(--border-2);
+    color: var(--text);
+  }
+  /* The paste, opened to read (not to edit): bounded, scrolling in place. */
+  .pview {
+    max-height: 220px;
+    overflow: auto;
+    margin: 0 0 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre;
+    color: var(--text-2);
+  }
   textarea {
     width: 100%;
     resize: none;
@@ -1732,21 +1940,20 @@
       max-width: 84px;
     }
   }
-  .controls > .modewrap + .modewrap::before {
-    content: '';
-    width: 1px;
-    height: 13px;
-    margin: 0 3px;
-    background: var(--border-2);
+  /* The desktop's composer row: quiet pills with an icon, no rules between
+     them, the pill shape showing only on hover or while open. */
+  .controls {
+    gap: 2px;
   }
   .seg {
     display: inline-flex;
     align-items: center;
-    height: 30px;
+    gap: 6px;
+    height: 32px;
     padding: 0 9px;
-    border-radius: 8px;
-    color: var(--text-3);
-    font-size: 12.5px;
+    border-radius: 9px;
+    color: var(--text-2);
+    font-size: 13.5px;
     font-weight: 500;
     white-space: nowrap;
     min-width: 0; /* let a truncating .segtext child shrink instead of overflowing */
@@ -1755,7 +1962,19 @@
   .seg:hover,
   .seg.open {
     color: var(--text);
-    background: var(--panel-2);
+    background: var(--hov);
+  }
+  .seg .si {
+    flex: none;
+    color: var(--text-3);
+  }
+  .seg.model {
+    color: var(--text);
+    font-weight: 550;
+  }
+  .seg.effort {
+    color: var(--text-3);
+    font-weight: 400;
   }
   .seg.on {
     color: var(--text);
@@ -1914,19 +2133,22 @@
     justify-content: center;
     transition: background 0.12s, color 0.12s;
   }
+  /* Send and Stop are the desktop's clay button: the one warm control in the
+     composer, so the act of sending is the thing your eye lands on. */
   .send {
-    background: var(--panel-3);
+    background: var(--panel-2);
     color: var(--text-4);
     font-size: 16px;
     font-weight: 600;
   }
   .send.ready {
-    background: var(--white);
-    color: var(--on-white);
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .stop {
-    background: var(--white);
-    color: var(--on-white);
+    border-radius: 11px;
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .sq {
     width: 9px;

@@ -38,6 +38,8 @@ import {
   tree as sbTree, buildFolders, folderOpen, isContainer, isOther, inMachineOrder, looksLikeLaptop, OTHER, FOLDER_SHOWS,
 } from '../src/lib/sidebarTree.ts'
 import { settingsRows, machineName, APP_PAGES, MACHINE_PAGES } from '../src/lib/settingsTree.ts'
+import { summarize as traceSummary, programOf, latest as traceLatest } from '../src/lib/traceSum.ts'
+import { isLongPaste, makePaste, pasteSize, assemblePaste, splitPastes } from '../src/lib/paste.ts'
 import { parseChoice, resolveTheme, coverRadius } from '../src/lib/themeRule.ts'
 import { themeColorFor } from '../src/lib/themeColor.ts'
 import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
@@ -606,6 +608,46 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   eq('settings: a machine opened by hand stays open', ids(settingsRows(ms, 'l', { u: true })).filter((x) => x.startsWith('M:')), ['M:l+', 'M:m', 'M:u+'])
   eq('settings: this machine is This computer', machineName({ label: 'linux', self: true }), { name: 'This computer', host: 'linux' })
   eq('settings: another keeps its name', machineName({ label: 'mac', self: false }), { name: 'mac', host: '' })
+}
+
+// --- an agent's trace, summary first (the desktop's tracesum.rs) ------------
+{
+  const blocks = [
+    { type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/r/internal/session/ring.go' } },
+    { type: 'text', text: 'Now the test.' },
+    { type: 'tool_use', id: 'b', name: 'Edit', input: { file_path: '/r/internal/session/ring.go' } },
+    { type: 'tool_use', id: 'c', name: 'Write', input: { file_path: '/r/internal/session/ring_test.go' } },
+    { type: 'tool_use', id: 'd', name: 'Bash', input: { command: 'cd /r && go test ./internal/session/' } },
+    { type: 'tool_use', id: 'e', name: 'Bash', input: { command: 'GOFLAGS=-count=1 go vet ./...' } },
+    { type: 'tool_use', id: 'f', name: 'Bash', input: { command: 'git diff --stat' } },
+  ]
+  const done = (id) => (id === 'f' ? null : { failed: id === 'e' })
+  const s = traceSummary(blocks, done)
+  eq('trace: steps and commands counted', [s.steps, s.commands], [6, 3])
+  eq('trace: changed once each, a new file marked', s.changed.map((f) => [f.name, f.fresh]), [['ring.go', false], ['ring_test.go', true]])
+  eq('trace: read', s.read.map((f) => f.dir), ['internal/session'])
+  eq('trace: ran grouped by program, most used first', s.ran, [['go', 2], ['git', 1]])
+  eq('trace: now is the step still running', s.now, 6)
+  eq('trace: a failed step says so', s.lines.find((l) => l.index === 5).failed, true)
+  eq('trace: prose kept between steps', s.lines[1], { kind: 'prose', index: 1, text: 'Now the test.' })
+  eq('trace: cd and env do not name the program', [programOf('cd "a b" && npm test'), programOf('FOO=1 ./bin/kunai -x')], ['npm', 'kunai'])
+  eq('trace: latest keeps the last few', traceLatest(s.lines, 3).map((l) => l.index), [4, 5, 6])
+}
+
+// --- long pastes become chips (the desktop's paste.rs) ----------------------
+{
+  const log = Array.from({ length: 312 }, (_, i) => `line ${i}`).join('\n') + '\n'
+  eq('paste: twenty lines stay text', isLongPaste(Array(20).fill('x').join('\n')), false)
+  eq('paste: a log becomes a chip', isLongPaste(log), true)
+  eq('paste: one enormous line too', isLongPaste('y'.repeat(2001)), true)
+  eq('paste: says its size', pasteSize(makePaste(1, log)), '312 lines')
+  eq('paste: or its characters', pasteSize(makePaste(2, 'y'.repeat(2500))), '2500 characters')
+  eq('paste: sent after the words, fenced', assemblePaste(' why? ', [makePaste(1, 'a\nb\n')]), 'why?\n\nPasted text:\n```\na\nb\n```')
+  const sent = assemblePaste('look', [makePaste(1, 'a\nb'), makePaste(2, 'x ``` y')])
+  eq('paste: read back as the words and each paste', [splitPastes(sent).typed, splitPastes(sent).pastes.map((p) => p.text)], ['look', ['a\nb', 'x ``` y']])
+  eq('paste: a message without one comes back whole', splitPastes('Pasted text: no fence').pastes.length, 0)
+  eq('paste: a paste alone', splitPastes(assemblePaste('', [makePaste(1, 'q')])).typed, '')
+  eq('paste: a fence longer than any inside', assemblePaste('', [makePaste(1, 'x ```` y')]).split('\n')[1], '`````')
 }
 
 // --- theme -----------------------------------------------------------------
