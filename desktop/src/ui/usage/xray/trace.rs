@@ -514,7 +514,10 @@ pub fn agent_bars(s: Rc<SessionXray>, k: Ink) -> gpui::Canvas<()> {
 }
 
 /// What the readout says about one bucket, line by line: (label, value).
-pub fn readout(s: &SessionXray, i: usize) -> Option<(String, String, Vec<(String, String)>, Vec<String>)> {
+/// A readout: its heading, the line under it, (label, value) rows, and flags.
+pub type Readout = (String, String, Vec<(String, String)>, Vec<String>);
+
+pub fn readout(s: &SessionXray, i: usize) -> Option<Readout> {
     let b = s.timeline.get(i)?;
     let n = b.n.max(1);
     let head = if n > 1 {

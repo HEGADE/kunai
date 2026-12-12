@@ -297,7 +297,18 @@ impl XrayView {
                 let (seen, fix) = words::detail(f, period);
                 let label =
                     |t: &str| div().w(px(54.)).flex_none().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(k.a.muted).child(t.to_string());
-                let line = |l: &str, text: String| div().flex().child(label(l)).child(div().flex_1().min_w_0().child(text));
+                // The period figure is a number among words, so it is set
+                // in the data face like every other figure.
+                let figure = period.map(|(d, _)| usd(d));
+                let soft = k.a.soft;
+                let line = |l: &str, text: String| {
+                    let runs = figure.as_deref().and_then(|fig| mono_runs(&text, fig, soft));
+                    let body = match runs {
+                        Some(r) => gpui::StyledText::new(text).with_runs(r).into_any_element(),
+                        None => text.into_any_element(),
+                    };
+                    div().flex().child(label(l)).child(div().flex_1().min_w_0().child(body))
+                };
                 row = row.child(
                     div()
                         .mt(px(-1.))
@@ -495,4 +506,27 @@ fn readout(s: &SessionXray, i: usize, k: &Ink) -> Option<gpui::AnyElement> {
             .child(div().absolute().top_0().when(right_side, |d| d.left(px(14.))).when(!right_side, |d| d.left(px(-250.))).child(card))
             .into_any_element(),
     )
+}
+
+/// Runs that set the last occurrence of `figure` in `text` in the mono face
+/// and the rest in the sans, or None when the figure is not there.
+fn mono_runs(text: &str, figure: &str, color: gpui::Rgba) -> Option<Vec<gpui::TextRun>> {
+    let at = text.rfind(figure)?;
+    let run = |len: usize, family: &'static str| {
+        let mut font = gpui::font(family);
+        if family == theme::MONO {
+            font.features = theme::no_ligatures();
+        }
+        gpui::TextRun { len, font, color: color.into(), background_color: None, underline: None, strikethrough: None }
+    };
+    let mut v = Vec::new();
+    if at > 0 {
+        v.push(run(at, theme::SANS));
+    }
+    v.push(run(figure.len(), theme::MONO));
+    let rest = text.len() - at - figure.len();
+    if rest > 0 {
+        v.push(run(rest, theme::SANS));
+    }
+    Some(v)
 }
