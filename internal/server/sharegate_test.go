@@ -56,6 +56,8 @@ func TestShareGateServesNothingButShareRoutes(t *testing.T) {
 		{"GET", "/api/sessions"},
 		{"POST", "/api/sessions"},
 		{"GET", "/api/browse?path=/"},
+		// Every folder under the owner's home, which names their projects.
+		{"GET", "/api/browse/index"},
 		{"POST", "/api/upload"},
 		{"GET", "/api/stats"},
 		{"GET", "/api/usage"},

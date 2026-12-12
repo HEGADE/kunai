@@ -104,7 +104,10 @@ type Server struct {
 	funnelStatusFn func(gatePort int) funnelState
 	// telegram is the Telegram channel state (token, who may use it, pending
 	// pairings). Nil until startTelegram runs.
-	telegram   *telegram.Store
+	telegram *telegram.Store
+	// folders is the folder index the new-session picker searches
+	// (GET /api/browse/index).
+	folders    *fsbrowse.IndexCache
 	cfg        Config
 	mgr        *session.Manager
 	pwa        fs.FS
@@ -220,6 +223,7 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	// ends and the only thing it is used for is refusing to delete a worktree
 	// somebody is working in.
 	s.worktrees = newWorktreeStore(cfg.DataDir, mgr.List)
+	s.folders = fsbrowse.NewIndexCache("", fsbrowse.DefaultIndexOptions, folderIndexTTL)
 	// Spend, read back out of the transcripts. The index persists in the data dir,
 	// so the expensive first pass happens once per machine rather than per boot.
 	s.usageStats = usagestats.New(cfg.DataDir, s.usageRoots)
@@ -402,6 +406,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/worktrees/settings", s.handleWorktreeSettings)
 	mux.HandleFunc("POST /api/worktrees/settings", s.handleWorktreeSettings)
 	mux.HandleFunc("GET /api/browse", s.handleBrowse)
+	mux.HandleFunc("GET /api/browse/index", s.handleBrowseIndex)
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("DELETE /api/history/{id}", s.handleDeleteHistory)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
@@ -943,6 +948,32 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, listing)
+}
+
+// folderIndexTTL is how long a walk of the home folder is answered as is. A
+// minute: long enough that opening the picker twice walks once, short enough
+// that a folder made a moment ago turns up the next time it is opened.
+const folderIndexTTL = time.Minute
+
+// folderIndexWait is the longest a request waits on a cold walk before it is
+// answered with what the walk has found so far (partial: true). Measured on a
+// real home tree, a cold walk takes about 100ms, so this is usually the whole
+// index, and a slow disk costs a short list rather than a dialog that hangs.
+const folderIndexWait = 400 * time.Millisecond
+
+// handleBrowseIndex answers with every folder under the home directory a few
+// levels deep (fsbrowse.Walk has the bounds), so the picker can search where a
+// session starts rather than walk there. A separate route rather than a mode of
+// /api/browse because the two have different lives: a listing is one directory
+// read now, the index is a cached background walk, and the picker filters it on
+// every keystroke locally, which is what makes typing instant against a machine
+// across the tailnet. It reaches nothing /api/browse does not already list.
+func (s *Server) handleBrowseIndex(w http.ResponseWriter, r *http.Request) {
+	if s.folders == nil {
+		writeErr(w, http.StatusServiceUnavailable, "the folder index is not running")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.folders.Get(folderIndexWait))
 }
 
 // --- helpers ---
