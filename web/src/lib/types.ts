@@ -38,6 +38,38 @@ export interface Stats {
   provider_context_windows?: Record<string, { model: string; window: number }> // model-tagged effective capacity
   provider_kinds?: Record<string, string> // provider name -> "codex" | "grok" | "glm" | "kimi"
   model_versions?: Record<string, string> // Claude family -> newest version the CLI can serve (opus -> "5")
+  power?: PowerStatus // the battery; absent on a machine without one (no Power page, no glyph)
+  power_alerts?: PowerSettings // the machine's alert policy, beside its battery
+}
+
+// One battery reading (internal/power Status). Zero/absent fields are ones the
+// platform cannot provide.
+export interface PowerStatus {
+  level: number // 0-100
+  source: 'battery' | 'ac'
+  charging: boolean
+  minutes_left?: number // on battery: time to empty; absent = not known yet
+  minutes_to_full?: number // charging: time to full (to the limit, on Linux)
+  capacity?: number // full charge as % of design ("91% of new")
+  cycles?: number
+  limit?: number // Linux charge limit %, read only
+  adapter_w?: number // macOS adapter wattage
+  condition?: string // macOS: "Normal", "Service Recommended"
+}
+
+// A machine's power alert policy (internal/power Settings, GET/PUT /api/power).
+export interface PowerSettings {
+  unplugged: boolean
+  replugged: boolean
+  low: boolean
+  low_at: number // 10|15|20|25|30|40|50
+  critical: boolean
+  critical_at: number // 3|5|8|10, always under low_at
+  stop_at_critical: boolean
+  offline: boolean
+  phone: boolean
+  telegram: boolean
+  desktop: boolean
 }
 
 // One subscription quota window's fill, read from the CLI's own /usage. A

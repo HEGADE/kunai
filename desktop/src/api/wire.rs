@@ -423,6 +423,78 @@ pub struct Stats {
     pub provider_context_windows: std::collections::HashMap<String, ProviderContextWindow>,
     /// Provider name -> which product it is ("codex", "grok", "glm", "kimi").
     pub provider_kinds: std::collections::HashMap<String, String>,
+    /// The battery; None on a machine without one, which shows no glyph and
+    /// no Power page.
+    pub power: Option<Power>,
+    /// The machine's power alert policy, beside its battery.
+    pub power_alerts: Option<PowerSettings>,
+}
+
+/// One battery reading (internal/power Status). Zero is a field the platform
+/// cannot provide.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Power {
+    pub level: i64,
+    /// "battery" or "ac".
+    pub source: String,
+    pub charging: bool,
+    /// On battery: time to empty. 0 is "not known yet".
+    pub minutes_left: i64,
+    /// Charging: time to full (to the charge limit, on Linux).
+    pub minutes_to_full: i64,
+    /// Full charge as a percentage of design ("91% of new").
+    pub capacity: i64,
+    pub cycles: i64,
+    /// The Linux charge limit, read only.
+    pub limit: i64,
+    /// A Mac's adapter wattage, 0 when none.
+    pub adapter_w: i64,
+    /// A Mac's own verdict: "Normal", "Service Recommended".
+    pub condition: String,
+}
+
+impl Power {
+    pub fn on_battery(&self) -> bool {
+        self.source == "battery"
+    }
+}
+
+/// A machine's power alert policy (internal/power Settings, GET/PUT /api/power).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PowerSettings {
+    pub unplugged: bool,
+    pub replugged: bool,
+    pub low: bool,
+    pub low_at: i64,
+    pub critical: bool,
+    pub critical_at: i64,
+    pub stop_at_critical: bool,
+    pub offline: bool,
+    pub phone: bool,
+    pub telegram: bool,
+    pub desktop: bool,
+}
+
+impl Default for PowerSettings {
+    /// The server's defaults (power.DefaultSettings), for a reading that
+    /// arrived without its settings.
+    fn default() -> Self {
+        Self {
+            unplugged: true,
+            replugged: false,
+            low: true,
+            low_at: 20,
+            critical: true,
+            critical_at: 5,
+            stop_at_critical: false,
+            offline: true,
+            phone: true,
+            telegram: true,
+            desktop: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

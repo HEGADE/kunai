@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hegade/kunai/internal/power"
 )
 
 // Stats is the home-screen snapshot of the host and the kunai process. Fields
@@ -83,6 +85,10 @@ type Stats struct {
 	// version the CLI can serve, read from the claude binary. The picker labels
 	// from it, so a new model shows up without a kunai release.
 	ModelVersions map[string]string `json:"model_versions,omitempty"`
+	// Power is the battery, absent on a machine without one (a desktop, a
+	// server), which is how a client knows to show no Power page and no
+	// battery glyph.
+	Power *power.Status `json:"power,omitempty"`
 }
 
 var (
@@ -135,6 +141,9 @@ func (s *Server) collectStats() *Stats {
 		st.Failover = s.failover.Enabled()
 	}
 	st.ModelVersions = s.discoverModelVersions()
+	if bat, ok := power.Read(); ok {
+		st.Power = &bat
+	}
 	if names := s.cliNames(); len(names) > 1 {
 		st.CLIs = names // only worth sending when there is a real choice (accounts + providers)
 	}
