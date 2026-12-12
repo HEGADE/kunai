@@ -255,6 +255,7 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	s.failover = newFailoverController(s)
 	s.failover.load()            // re-apply the persisted opt-in on boot (default off)
 	go s.discoverModelVersions() // warm the model-version cache off the request path
+	go claudeVersion()           // and the CLI version, which the first stats request would otherwise shell for
 	s.sched = schedule.New(filepath.Join(cfg.DataDir, "schedule.json"), s.fireJob)
 	// Sharing needs somewhere to persist links, so like the other stores it is
 	// only available with a data dir. The gate is constructed either way and simply
