@@ -184,13 +184,21 @@ pub(crate) struct Inputs {
 }
 
 pub struct SettingsView {
-    client: Client,
+    /// The address the window is pointed at (the machine new sessions start
+    /// on). It only chooses which machine Settings opens on.
+    view: String,
+    /// The server the app runs beside, always: the registry is read here, so
+    /// `is_self` (and "This Mac") can only ever mean this computer.
     hub: Api,
     tab: Tab,
     machines: Vec<Machine>,
     machines_loaded: bool,
     /// The machine the tabs are about; None means this one.
     picked: Option<String>,
+    /// `picked` still follows the window's machine: nothing has been picked
+    /// by hand since Settings opened, so a registry that names it late may
+    /// still move the page onto it.
+    follow: bool,
     /// Which menu is open, and the one a click outside just closed (a click
     /// on its own opener closes it first and must not reopen it).
     menu: Option<String>,
@@ -320,17 +328,20 @@ impl SettingsView {
         })
         .detach();
 
-        let hub = Api::new(client.base());
+        let view = client.base().to_string();
+        let hub = Api::new(&fleet::hub(crate::app::server(), &view));
         // The fleet as last seen, so this machine's pages draw before any
         // request is made (fleet.rs).
-        let machines = fleet::seed(client.base());
+        let machines = fleet::seed(hub.base());
+        let picked = fleet::opened_on(&machines, &view, hub.base());
         SettingsView {
-            client,
+            view,
             hub,
             tab: Tab::Accounts,
             machines,
             machines_loaded: false,
-            picked: None,
+            picked,
+            follow: true,
             menu: None,
             menu_closed: None,
             drawn: Instant::now(),
@@ -363,10 +374,12 @@ impl SettingsView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.drawn = Instant::now();
         // Settings opens on the machine the window is pointed at.
-        if self.picked.is_some() {
+        self.follow = true;
+        let opened_on = fleet::opened_on(&self.machines, &self.view, self.hub.base());
+        if self.picked != opened_on {
             let before = self.sel_id();
             self.close_flows(cx);
-            self.picked = None;
+            self.picked = opened_on;
             self.clear_machine_state();
             self.folds.switch_current(&before, &self.sel_id());
         }
@@ -390,6 +403,7 @@ impl SettingsView {
         self.close_flows(cx);
         let before = self.sel_id();
         self.picked = Some(id.to_string());
+        self.follow = false;
         self.folds.switch_current(&before, id);
         self.clear_machine_state();
         self.tab = Tab::Accounts;
@@ -509,6 +523,7 @@ impl SettingsView {
 
     /// The machine the tabs change: its settings, read afresh.
     fn pick_machine(&mut self, id: String, cx: &mut Context<Self>) {
+        self.follow = false;
         if self.sel_id() != id {
             self.close_flows(cx);
             self.folds.switch_current(&self.sel_id(), &id);
@@ -605,7 +620,7 @@ impl SettingsView {
                 trace("registry", started);
                 // A blipped answer keeps the list we have rather than empty it.
                 let list = match res {
-                    Ok(infos) => fleet::with_registry(&this.machines, infos, this.client.base()),
+                    Ok(infos) => fleet::with_registry(&this.machines, infos, this.hub.base()),
                     Err(_) => {
                         this.machines_loaded = true;
                         return;
@@ -614,15 +629,21 @@ impl SettingsView {
                 let (before, before_self) = (this.sel_id(), this.sel().is_some_and(|m| m.info.is_self));
                 this.machines = list;
                 this.machines_loaded = true;
+                // Until something is picked by hand, the page stays on the
+                // window's machine, which a first run's list may only now name.
+                if this.follow {
+                    this.picked = fleet::opened_on(&this.machines, &this.view, this.hub.base());
+                }
                 // This machine getting its real name is not a different machine.
                 let renamed_self = before_self && this.picked.is_none();
                 if this.sel_id() != before && !before.is_empty() && !renamed_self {
+                    this.folds.switch_current(&before, &this.sel_id());
                     this.clear_machine_state();
                     if tab {
                         this.load_tab(cx);
                     }
                 }
-                fleet::save(this.client.base(), &this.machines);
+                fleet::save(this.hub.base(), &this.machines);
                 this.read_each_machine(started, cx);
             },
         );
@@ -638,7 +659,7 @@ impl SettingsView {
                 trace(&format!("stats {id} {}", if res.is_ok() { "ok" } else { "failed" }), started);
                 let Some(m) = this.machines.iter_mut().find(|m| m.info.id == id) else { return };
                 fleet::with_stats(m, res.map_err(|_| ()));
-                fleet::save(this.client.base(), &this.machines);
+                fleet::save(this.hub.base(), &this.machines);
                 this.after_machines(cx);
             });
         }

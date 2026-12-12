@@ -39,6 +39,7 @@ impl SettingsView {
             machine("linux", "linux", "https://linux.example.ts.net:8443", false, true),
         ];
         self.machines_loaded = true;
+        self.picked = super::fleet::opened_on(&self.machines, &self.view, self.hub.base());
         self.seed_fixture_state();
     }
 

@@ -3102,6 +3102,12 @@ workspace and is not part of the Go build or the release workflow yet.
   240px column every value, drop-down, switch and link sits in (`look.rs`
   holds the numbers). Flows stay inline in their group, never in a dialog.
   `--fixture` seeds a three-machine fleet so it can be shot without a server.
+- **Settings reads the fleet from the app's own server**, the one the app
+  runs beside, whichever machine the window is pointed at; Usage does the
+  same. A peer's registry calls that peer `is_self`, so reading it from the
+  window's machine drew Linux as "This Mac" and left the Mac out. The
+  window's machine only chooses which machine Settings opens on, matched by
+  its address in the registry, else this computer.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

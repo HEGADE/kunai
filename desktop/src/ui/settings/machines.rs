@@ -167,7 +167,7 @@ impl SettingsView {
                 let _ = b.update(cx, |this, cx| this.open_accounts_for(&id, cx));
             }),
         };
-        crate::ui::addmachine::open(self.client.base(), hooks, window, cx);
+        crate::ui::addmachine::open(self.hub.base(), hooks, window, cx);
     }
 
     pub(super) fn add_machine(&mut self, cx: &mut Context<Self>) {
