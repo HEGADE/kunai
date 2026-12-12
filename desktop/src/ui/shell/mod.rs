@@ -238,6 +238,9 @@ pub struct Shell {
     home: HomeState,
     overlay: Option<Overlay>,
     poll_task: Option<Task<()>>,
+    /// Counts reads of the hub's registry, so an answer that lands after a
+    /// newer one is dropped rather than undoing it (fleet.rs).
+    registry_reads: u64,
     /// Seconds the clock task has counted (see `tick`).
     ticks: u64,
     _subscriptions: Vec<Subscription>,
@@ -300,6 +303,11 @@ impl Shell {
             cx.observe_window_activation(window, |this: &mut Shell, window, cx| {
                 if window.is_window_active() {
                     crate::update::on_activate(cx);
+                    // Coming back to the window is when a machine that
+                    // returned while nobody looked is most worth showing.
+                    if this.fixture_rows.is_none() && this.client.is_some() {
+                        this.refresh_machines(cx);
+                    }
                     // Back from System Settings: a permission switched on
                     // there turns its row On now, not on the next beat.
                     if this.settings_open()
@@ -383,6 +391,7 @@ impl Shell {
             },
             overlay: None,
             poll_task: None,
+            registry_reads: 0,
             ticks: 0,
             _subscriptions: subscriptions,
             _tasks: Vec::new(),
@@ -446,16 +455,40 @@ impl Shell {
         self.view_client = client.clone();
         self.poll_hub(client, cx);
         self.refresh_machines(cx);
+        // The registry is read again on a beat, not once. It used to be read
+        // at start and when the account card or Add a machine opened, so a
+        // machine the hub did not name at that moment (it was down long
+        // enough for discovery to let it go, or the hub had only just booted
+        // and not scanned yet) stayed out of the sidebar for the life of the
+        // window, while the hub listed it online again a minute later.
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(fleet::REGISTRY_EVERY).await;
+                if this.update(cx, |this, cx| this.refresh_machines(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Reads the hub's registry (it lives on the machine the app was started
-    /// against) and polls whatever it names.
+    /// against) and polls whatever it names. A hub that does not answer
+    /// changes nothing: the fleet as last read stays, each machine's own
+    /// poll saying whether it answers.
     pub(super) fn refresh_machines(&mut self, cx: &mut Context<Self>) {
         let hub = Client::new(&self.home_server);
+        self.registry_reads += 1;
+        let read = self.registry_reads;
         cx.spawn(async move |this, cx| {
             let res = cx.background_spawn(async move { hub.machines() }).await;
             if let Ok(m) = res {
-                let _ = this.update(cx, |this, cx| this.set_machines(m, cx));
+                let _ = this.update(cx, |this, cx| {
+                    // Two reads in flight can land out of order; only the
+                    // newest may say who is in the fleet.
+                    if read == this.registry_reads {
+                        this.set_machines(m, cx);
+                    }
+                });
             }
         })
         .detach();

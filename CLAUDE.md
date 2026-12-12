@@ -2868,6 +2868,17 @@ workspace and is not part of the Go build or the release workflow yet.
   `+` starts a new session in it, on its own machine. A row carries a brand
   mark only when its PROVIDER differs from the default: another Claude account
   is still Claude, and a logo on every row said nothing.
+- **The fleet is read on a beat, not once** (`ui/shell/fleet.rs`). The
+  sidebar draws exactly the machines in the hub's registry, and that registry
+  used to be read at start and when the account card or Add a machine
+  opened. The hub lets a discovered peer go after four minutes down (and
+  names none at all until its first scan after boot), so a read in that
+  window dropped the machine and nothing read again: a Linux box that lost
+  power came back, the hub listed it online, and the Mac's sidebar never
+  drew it until the app restarted. It is now read every `REGISTRY_EVERY`
+  (30s) and on window focus, the newest read wins, `plan_fleet` restarts
+  the poller of a machine that returned or moved, and a peer's poller backs
+  off to every 15s while it does not answer and never ends on its own.
 - **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over
