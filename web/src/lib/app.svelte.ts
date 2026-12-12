@@ -176,6 +176,10 @@ export const SETTINGS_SECTIONS = [
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
+// The pages that belong to this device (the browser) rather than to a machine,
+// under "App" in the Settings tree.
+export const APP_SECTIONS: readonly SettingsSection[] = ['appearance', 'notifications', 'machines']
+
 class AppStore {
   machines = $state<Machine[]>([this.selfSeed()])
   sessions = $state<TaggedMeta[]>([])
@@ -313,6 +317,14 @@ class AppStore {
   // because it survives leaving and coming back, which is what makes the
   // sidebar shortcuts feel like doors into one room instead of separate rooms.
   settingsSection = $state<SettingsSection>('machines')
+  // Which machine a machine's page is about ('' is this one). It rides in the
+  // URL (/settings/<machine>/<section>) only for another machine, so this
+  // machine's addresses are the ones they always were.
+  settingsMachine = $state('')
+  // On a phone Settings opens on its tree (the list of pages) and a page is a
+  // step into it; /settings with no section is that tree. A wider screen shows
+  // the tree in the sidebar beside the page, so this only decides the URL there.
+  settingsIndex = $state(false)
   get showSettings() {
     return this.view === 'settings'
   }
@@ -965,7 +977,16 @@ class AppStore {
   // Settings, optionally straight to a section. The sidebar's Accounts,
   // Providers and Channels buttons come through here: same room, different door.
   openSettings(section?: SettingsSection) {
-    if (section) this.settingsSection = section
+    // A door to a section is a door to THIS machine's (the sidebar's account
+    // row, Accounts); with no section, Settings opens where it was left, and
+    // on a phone at its tree.
+    if (section) {
+      this.settingsSection = section
+      this.settingsMachine = ''
+      this.settingsIndex = false
+    } else {
+      this.settingsIndex = typeof matchMedia === 'function' && matchMedia('(max-width: 860px)').matches
+    }
     this.openView('settings')
   }
   closeSettings() {
@@ -973,8 +994,15 @@ class AppStore {
   }
   // Changing section inside Settings is a navigation, so it takes the URL with
   // it: a section you are reading is a thing you can link somebody to.
-  setSettingsSection(section: SettingsSection) {
+  setSettingsSection(section: SettingsSection, machine?: string) {
     this.settingsSection = section
+    if (machine !== undefined) this.settingsMachine = machine
+    this.settingsIndex = false
+    this.syncUrl()
+  }
+  // Back to the tree from a page (a phone's back button inside Settings).
+  showSettingsIndex() {
+    this.settingsIndex = true
     this.syncUrl()
   }
   openAccounts() {
@@ -1431,7 +1459,11 @@ class AppStore {
     // address bar pointing at the session and the back button would do nothing.
     const want = this.view
       ? this.view === 'settings'
-        ? `${VIEW_PATHS.settings}/${this.settingsSection}`
+        ? this.settingsIndex
+          ? VIEW_PATHS.settings
+          : this.settingsMachine && this.settingsMachine !== this.selfId() && !APP_SECTIONS.includes(this.settingsSection)
+          ? `${VIEW_PATHS.settings}/${this.settingsMachine}/${this.settingsSection}`
+          : `${VIEW_PATHS.settings}/${this.settingsSection}`
         : VIEW_PATHS[this.view]
       : this.activeId && this.activeMachineId
         ? `/m/${this.activeMachineId}/${this.activeId}`
@@ -1472,12 +1504,18 @@ class AppStore {
     const place = PATH_VIEWS[path]
     if (place) {
       this.view = place
+      if (place === 'settings') this.settingsIndex = true
       return
     }
     // /settings/<section>. An unknown section falls back rather than 404s: a
     // link that outlives a rename should still land in Settings.
     if (path.startsWith(VIEW_PATHS.settings + '/')) {
-      const wanted = path.slice(VIEW_PATHS.settings.length + 1)
+      // /settings/<section>, or /settings/<machine>/<section> for another
+      // machine's page.
+      const parts = path.slice(VIEW_PATHS.settings.length + 1).split('/')
+      const wanted = parts.length > 1 ? parts[1] : parts[0]
+      this.settingsMachine = parts.length > 1 ? decodeURIComponent(parts[0]) : ''
+      this.settingsIndex = false
       if ((SETTINGS_SECTIONS as readonly string[]).includes(wanted)) {
         this.settingsSection = wanted as SettingsSection
       }

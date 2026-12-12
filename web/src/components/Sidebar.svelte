@@ -32,6 +32,7 @@
   import SessionMenu from './SessionMenu.svelte'
   import UpdateNudge from './UpdateNudge.svelte'
   import WorktreeStart from './WorktreeStart.svelte'
+  import SettingsTree from './SettingsTree.svelte'
 
   // The nightly channel gets a night-sky header, so you can tell a nightly build
   // from a stable one at a glance. This is the one place the "no gradients" rule
@@ -802,7 +803,7 @@
 {/snippet}
 
 {#snippet navItem(label: string, tint: string, active: boolean, onclick: () => void, icon: Snippet, count?: number)}
-  <button class="nav" class:on={active} {onclick} aria-current={active ? 'page' : undefined}>
+  <button class="nav" class:on={active} {onclick} aria-current={active ? 'page' : undefined} aria-label={label}>
     <span class="tsq {tint}" aria-hidden="true">{@render icon()}</span>
     <span class="nlbl">{label}</span>
     {#if count}<span class="badge">{count}</span>{/if}
@@ -854,6 +855,11 @@
     </div>
   </header>
 
+  {#if app.showSettings}
+    <!-- Settings swaps the sidebar for its own tree (S7): App, this machine,
+         then every other machine, folded. -->
+    <div class="list"><SettingsTree /></div>
+  {:else}
   <!-- The approved nav: each item's icon in a tinted square of its own. -->
   <nav class="navs" aria-label="Sessions">
     {@render navItem('New session', 'clay', app.showNew, () => app.newSession(), icPlus)}
@@ -1041,8 +1047,10 @@
     <button
       class="nav account"
       class:on={app.showSettings && app.settingsSection === 'accounts'}
+      aria-current={app.showSettings && app.settingsSection === 'accounts' ? 'page' : undefined}
       onclick={() => app.openAccounts()}
       title="Accounts"
+      aria-label="Accounts"
     >
       <span class="tsq peach" aria-hidden="true">{@render brand(markFor(account))}</span>
       <span class="nlbl acct">
@@ -1057,6 +1065,7 @@
     </button>
     </div>
   </div>
+  {/if}
 </div>
 
 <style>

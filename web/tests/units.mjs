@@ -37,6 +37,7 @@ import { foldUser, FOLD_LINES, FOLD_CHARS } from '../src/lib/userFold.ts'
 import {
   tree as sbTree, buildFolders, folderOpen, isContainer, isOther, inMachineOrder, looksLikeLaptop, OTHER, FOLDER_SHOWS,
 } from '../src/lib/sidebarTree.ts'
+import { settingsRows, machineName, APP_PAGES, MACHINE_PAGES } from '../src/lib/settingsTree.ts'
 import { parseChoice, resolveTheme, coverRadius } from '../src/lib/themeRule.ts'
 import { themeColorFor } from '../src/lib/themeColor.ts'
 import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
@@ -587,6 +588,24 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   eq('tree: search opens everything', ids(sbTree([{ id: 'a', label: 'a', self: true, reach: 'online', laptop: false, items: k.map((x) => ({ ...x, touched: 0 })) }], {}, NOW, { expandAll: true })), ['F:kanji', 'k1', 'k2', 'k3', 'k4', 'k5'])
   eq('tree: a MacBook is a laptop', [looksLikeLaptop('subrahmanyas-MacBook-Pro'), looksLikeLaptop('linux')], [true, false])
   eq('tree: three show', FOLDER_SHOWS, 3)
+}
+
+// --- settings tree (the desktop's settings/tree.rs) ------------------------
+{
+  const ms = [
+    { id: 'u', label: 'ubuntu', self: false, reach: 'offline', laptop: false },
+    { id: 'l', label: 'linux', self: true, reach: 'online', laptop: false },
+    { id: 'm', label: 'mac', self: false, reach: 'online', laptop: true },
+  ]
+  const ids = (rows) => rows.map((r) => r.node.kind === 'app' ? 'App' : r.node.kind === 'machine' ? `M:${r.node.m.id}${r.node.open ? '+' : ''}` : r.node.section)
+  const t = settingsRows(ms, 'l', {})
+  eq('settings: App first, then this machine open, others folded and in reach order',
+    ids(t), ['App', ...APP_PAGES, 'M:l+', ...MACHINE_PAGES, 'M:m', 'M:u'])
+  eq('settings: the last page ends its guide', t[APP_PAGES.length].rails, [false])
+  eq('settings: another machine current opens it', ids(settingsRows(ms, 'm', {})).filter((x) => x.startsWith('M:')), ['M:l', 'M:m+', 'M:u'])
+  eq('settings: a machine opened by hand stays open', ids(settingsRows(ms, 'l', { u: true })).filter((x) => x.startsWith('M:')), ['M:l+', 'M:m', 'M:u+'])
+  eq('settings: this machine is This computer', machineName({ label: 'linux', self: true }), { name: 'This computer', host: 'linux' })
+  eq('settings: another keeps its name', machineName({ label: 'mac', self: false }), { name: 'mac', host: '' })
 }
 
 // --- theme -----------------------------------------------------------------

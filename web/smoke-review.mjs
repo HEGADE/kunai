@@ -40,7 +40,7 @@ if (await page.locator('.prs').count()) {
 // rather than at the bottom of one long column.
 await page.locator('button[aria-label="Settings"]').first().click()
 await page.waitForTimeout(1200)
-await page.locator('.rlink:has-text("Reviews")').click()
+await page.locator('.stree .page:has-text("Reviews")').click()
 await page.waitForTimeout(600)
 const gh = page.locator('text=Reviews post as a bot')
 if (!(await gh.count())) fail('the GitHub section is missing from Settings')
@@ -115,7 +115,7 @@ await page.route((u) => new URL(u).pathname === '/api/sessions', (route) =>
 
 await page.goto(url)
 await page.waitForTimeout(1200)
-await page.locator(".row:has(.node:not([data-state='past']))").first().click()
+await page.locator(".tree .row:not(.past)").first().click()
 await page.waitForTimeout(1600)
 
 const view = page.locator('.rvx')
@@ -255,7 +255,7 @@ await page.route((u) => new URL(u).pathname === '/api/sessions', (route) =>
 )
 await page.goto(url)
 await page.waitForTimeout(1200)
-await page.locator(".row:has(.node:not([data-state='past']))").first().click()
+await page.locator(".tree .row:not(.past)").first().click()
 await page.waitForTimeout(1600)
 const runText = (await page.locator('.run').innerText()).toLowerCase()
 if (!runText.includes('refute')) fail(`the running screen does not say what the phase is doing: ${runText}`)

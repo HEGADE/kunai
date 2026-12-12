@@ -40,7 +40,7 @@ await p.route((u) => new URL(u).pathname === '/api/sessions', (r) =>
 
 await p.goto('http://127.0.0.1:8901/')
 await p.waitForTimeout(1400)
-await p.locator(".row:has(.node:not([data-state='past']))").first().click()
+await p.locator(".tree .row:not(.past)").first().click()
 await p.waitForTimeout(2000)
 await p.screenshot({ path: '/tmp/run-find.png', fullPage: true })
 console.log((await p.locator('.run').innerText()).slice(0, 420))

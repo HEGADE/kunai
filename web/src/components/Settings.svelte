@@ -13,6 +13,10 @@
   import Providers from './Providers.svelte'
   import Channels from './Channels.svelte'
   import Page from './Page.svelte'
+  import SettingsTree from './SettingsTree.svelte'
+  import SettingsIcon from './SettingsIcon.svelte'
+  import { TINT, machineName } from '../lib/settingsTree'
+  import { APP_SECTIONS } from '../lib/app.svelte'
   import { themeStore, type ThemeChoice } from '../lib/theme.svelte'
 
   // Settings, as a place rather than a sheet.
@@ -38,18 +42,21 @@
   const section = $derived(app.settingsSection)
   const go = (s: SettingsSection) => app.setSettingsSection(s)
 
-  // On a phone the rail is a horizontal strip, so the open section can be
-  // scrolled off the right-hand end: arriving at /settings/unattended showed a
-  // strip starting at Notifications with nothing marked, which reads as no
-  // section being open at all. Only ever scrolls SIDEWAYS (inline), and only
-  // when the strip actually scrolls, so the desktop rail is untouched.
-  let rail = $state<HTMLElement | null>(null)
+  // Where the tree is. A wider screen draws it in the sidebar, beside the page
+  // (Sidebar.svelte), and here only while the sidebar is collapsed. A phone
+  // has room for one or the other: Settings opens on the tree, and a page is a
+  // step into it whose back button returns to the tree.
+  let narrow = $state(typeof matchMedia === 'function' && matchMedia('(max-width: 860px)').matches)
   $effect(() => {
-    void section
-    const el = rail
-    if (!el || el.scrollWidth <= el.clientWidth) return
-    el.querySelector('.rlink.on')?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' })
+    const mq = matchMedia('(max-width: 860px)')
+    const on = () => (narrow = mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
   })
+  const phoneIndex = $derived(narrow && app.settingsIndex)
+  const inlineTree = $derived(phoneIndex || (!narrow && !app.sidebarOpen))
+  const onBack = $derived(narrow && !app.settingsIndex ? () => app.showSettingsIndex() : () => app.closeView())
+  const isApp = $derived(APP_SECTIONS.includes(section))
 
   // What each section is, said once. The blurb is not decoration: a settings
   // page that lists only nouns makes you open every one to find the switch you
@@ -129,13 +136,14 @@
 
   // Which machine the machine-scoped sections are about. Defaults to this one,
   // the same way the dashboard's stats picker does.
-  let pickedM = $state('')
   const selM = $derived(
-    app.machines.find((m) => m.id === pickedM) ??
+    app.machines.find((m) => m.id === app.settingsMachine) ??
       app.machines.find((m) => m.self) ??
       app.machines[0] ??
       null,
   )
+
+  const nm = $derived(selM ? machineName({ label: selM.label, self: !!selM.self }) : null)
 
   async function addMachine() {
     const url = newUrl.trim()
@@ -337,57 +345,38 @@
     {/if}
   {/snippet}
 
-<Page title="Settings">
+<Page title="Settings" {onBack}>
 
-  <div class="layout">
-    <nav class="rail" aria-label="Settings sections" bind:this={rail}>
-      <!-- The group headings are the point: they say whose settings the links
-           under them change. Without that, a page of switches cannot tell you
-           which ones follow the machine picker, which is what made the old
-           column unreadable. -->
-      <div class="rgroup">This device</div>
-      <button class="rlink" class:on={section === 'appearance'} onclick={() => go('appearance')}>
-        <span class="ric">{@render icon('appearance')}</span>
-        <span class="rlbl">Appearance</span>
-      </button>
-      <button class="rlink" class:on={section === 'notifications'} onclick={() => go('notifications')}>
-        <span class="ric">{@render icon('notifications')}</span>
-        <span class="rlbl">Notifications</span>
-      </button>
+  <div class="layout" class:withtree={inlineTree && !phoneIndex} class:index={phoneIndex}>
+    {#if inlineTree}
+      <nav class="rail" aria-label="Settings sections"><SettingsTree back={false} /></nav>
+    {/if}
 
-      <div class="rgroup">Fleet</div>
-      <button class="rlink" class:on={section === 'machines'} onclick={() => go('machines')}>
-        <span class="ric">{@render icon('machines')}</span>
-        <span class="rlbl">Machines</span>
-        <span class="rcount mono">{app.machines.length}</span>
-      </button>
-
-      {#if selM}
-        <!-- The machine's own name as the heading. A static word like "Machine"
-             would be one more thing that does not say which one.
-             It sits on the group-label line and above a hairline, because as a
-             plain dot-and-name row at link height it read as a nav item that
-             happened to be disabled. -->
-        <div class="rgroup mach">
-          <span class="rdot" class:live={selM.online}></span>
-          <span class="rmach">{selM.label}</span>
-        </div>
-        {#each MACHINE_SECTIONS as s (s)}
-          <button class="rlink" class:on={section === s} onclick={() => go(s)}>
-            <span class="ric">{@render icon(s)}</span>
-            <span class="rlbl">{SECTIONS[s].title}</span>
-          </button>
-        {/each}
-      {/if}
-    </nav>
-
+    {#if !phoneIndex}
     <div class="panel">
       <!-- Every section opens the same way: what it is, and one line saying what
            it decides. A settings page that lists only nouns makes you open all
            of them to find the switch you came for. -->
+      <!-- Where you are: the group, the page, and for a machine's page which
+           machine it is. -->
+      <nav class="crumb" aria-label="Breadcrumb">
+        {#if isApp}
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M9 20h6M12 16.5V20" /></svg>
+          <span class="cg">App</span>
+        {:else}
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5" /><path d="M2 19h20" /></svg>
+          <span class="cg">{nm?.name ?? 'This computer'}</span>
+        {/if}
+        <svg class="csep" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6" /></svg>
+        <span>{SECTIONS[section].title}</span>
+        {#if !isApp && nm?.host}<span class="chost">· {nm.host}</span>{/if}
+      </nav>
       <header class="shead">
-        <h2>{SECTIONS[section].title}</h2>
-        <p>{SECTIONS[section].blurb}</p>
+        <span class="hsq {TINT[section]}"><SettingsIcon {section} size={17} stroke={1.9} /></span>
+        <div>
+          <h2>{SECTIONS[section].title}</h2>
+          <p>{SECTIONS[section].blurb}</p>
+        </div>
       </header>
 
       {#if machErr}<p class="err">{machErr}</p>{/if}
@@ -465,7 +454,7 @@
                  on a one-machine fleet a highlighted row is a band of fill
                  answering a question nobody asked. -->
             <div class="st-row mrow" class:sel={selM?.id === m.id && app.machines.length > 1}>
-              <button class="mpick" onclick={() => (pickedM = m.id)} aria-label="Settings for {m.label}">
+              <button class="mpick" onclick={() => (app.settingsMachine = m.self ? '' : m.id)} aria-label="Settings for {m.label}">
                 <span class="st-k">
                   <span class="mtop">
                     <span class="rdot" class:live={m.online}></span>
@@ -747,6 +736,7 @@
         <GitHubApp machineId={selM.id} />
       {/if}
     </div>
+    {/if}
   </div>
 </Page>
 
@@ -794,49 +784,81 @@
     margin: 0 auto;
     padding: 22px 20px calc(56px + var(--safe-bottom));
   }
+  /* The tree, here only when the sidebar cannot show it (collapsed, or a
+     phone's Settings index). */
   .rail {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 1px;
     position: sticky;
     top: 0;
     align-self: start;
+    margin: -6px 0 0 -10px;
   }
-  .rgroup {
+  .layout:not(.withtree):not(.index) {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 720px;
+  }
+  .layout.index {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 560px;
+  }
+  .layout.withtree {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .layout.index .rail {
+    position: static;
+    margin: 0;
+  }
+  /* The trail over a page, as in the desktop app: the group, the page, and
+     which machine. */
+  .crumb {
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 16px 10px 5px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    gap: 6px;
+    margin: 0 0 14px;
+    font-size: 13px;
+    color: var(--text-3);
+    min-width: 0;
+  }
+  .crumb .cg {
+    font-weight: 550;
+    color: var(--text-2);
+  }
+  .csep {
     color: var(--text-4);
   }
-  .rgroup:first-child {
-    padding-top: 2px;
-  }
-  /* The machine's name is a value, not a label, so it keeps its own case and
-     takes the mono voice this app gives data everywhere else. The rule above it
-     is what stops it reading as a nav item that happens to be disabled: a
-     heading needs to sit on something, and a dot plus a word at link height
-     sits on nothing. */
-  .rgroup.mach {
-    text-transform: none;
-    letter-spacing: 0;
-    margin-top: 10px;
-    padding-top: 14px;
-    border-top: 1px solid var(--border);
-  }
-  .rmach {
-    font-family: var(--mono, monospace);
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--text-3);
+  .chost {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--text-4);
+  }
+  .hsq {
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+  }
+  .hsq.blue {
+    background: var(--tint-blue-bg);
+    color: var(--tint-blue);
+  }
+  .hsq.green {
+    background: var(--tint-green-bg);
+    color: var(--tint-green);
+  }
+  .hsq.purple {
+    background: var(--tint-purple-bg);
+    color: var(--tint-purple);
+  }
+  .hsq.peach {
+    background: var(--tint-peach-bg);
+    color: var(--tint-peach);
+  }
+  .hsq.grey {
+    background: var(--tint-grey-bg);
+    color: var(--tint-grey);
   }
   .rdot {
     flex: none;
@@ -848,56 +870,6 @@
   .rdot.live {
     background: var(--live);
   }
-  .rlink {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px 10px;
-    border-radius: 8px;
-    color: var(--text-3);
-    font-size: 13px;
-    text-align: left;
-  }
-  .rlbl {
-    flex: 1;
-    min-width: 0;
-  }
-  /* The icon is dimmer than its label at rest and comes up with it on hover, so
-     a row reads as one thing rather than as a glyph next to a word. */
-  .ric {
-    flex: none;
-    width: 17px;
-    height: 17px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-4);
-    transition: color 0.12s;
-  }
-  .ric :global(svg) {
-    width: 17px;
-    height: 17px;
-  }
-  .rlink:hover {
-    background: var(--panel);
-    color: var(--text);
-  }
-  .rlink:hover .ric {
-    color: var(--text-3);
-  }
-  .rlink.on {
-    background: var(--panel-2);
-    color: var(--text);
-    font-weight: 550;
-  }
-  .rlink.on .ric {
-    color: var(--text);
-  }
-  .rcount {
-    flex: none;
-    font-size: 11px;
-    color: var(--text-4);
-  }
 
   .panel {
     min-width: 0;
@@ -906,20 +878,23 @@
      something to be: a page whose content is three switches used to open with
      three switches floating against nothing. */
   .shead {
-    margin: 0 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin: 0 0 22px;
   }
   .shead h2 {
     margin: 0;
-    font-size: 17px;
+    font-size: 22px;
     font-weight: 600;
     letter-spacing: -0.015em;
     color: var(--text);
   }
   .shead p {
-    margin: 4px 0 0;
-    font-size: 12.5px;
-    line-height: 1.55;
-    color: var(--text-4);
+    margin: 2px 0 0;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--text-3);
     max-width: 56ch;
   }
 
@@ -1075,9 +1050,9 @@
     font-size: 11px;
   }
 
-  /* Phone: the rail becomes a scrolling strip of chips above the panel. A
-     drill-down would be the other option and is worse here, since it puts a
-     second back button inside a page that already has one. */
+  /* Phone: Settings opens on its tree and a page is a step into it. The
+     page's own back button returns to the tree, so there is still exactly one
+     back button on screen. */
   @media (max-width: 760px) {
     .layout {
       grid-template-columns: minmax(0, 1fr);
@@ -1086,37 +1061,10 @@
     }
     .rail {
       position: static;
-      flex-direction: row;
-      gap: 6px;
-      overflow-x: auto;
-      scrollbar-width: none;
-      padding-bottom: 2px;
+      margin: 0;
     }
-    .rail::-webkit-scrollbar {
-      display: none;
-    }
-    /* The headings cannot come with it, so the machine chip carries the scope:
-       it is the one that says which machine everything after it belongs to. */
-    .rgroup {
-      display: none;
-    }
-    .rgroup.mach {
-      display: inline-flex;
-      flex: none;
-      padding: 7px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-    }
-    .rlink {
-      flex: none;
-      padding: 8px 13px;
-      border-radius: 999px;
-      border: 1px solid transparent;
-      white-space: nowrap;
-    }
-    .rlink.on {
-      border-color: var(--border-2);
+    .layout.withtree {
+      grid-template-columns: minmax(0, 1fr);
     }
     .mpick {
       padding: 12px 8px;

@@ -27,11 +27,23 @@
 
 /* --- groups -------------------------------------------------------------- */
 
-/* Not a card. A run of rows divided by hairlines, with nothing drawn around
-   them. Kept named .st-card so a section reads as "these belong together". */
+/* The desktop app's settings card (Calm): a white panel with a hairline edge
+   holding a run of rows divided by hairlines. This reverses the "a border is a
+   last resort" rule above for the group itself, because the approved desktop
+   design draws its groups this way and the two clients are meant to be read
+   side by side. Everything else that rule says still holds: no box INSIDE the
+   card, fill only on the one primary action and on hover, controls as text. */
 .st-card {
   display: flex;
   flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0 16px;
+}
+.st-card .st-row {
+  margin: 0 -16px;
+  padding: 13px 16px;
 }
 .st-card + .st-actions,
 .st-actions + .st-card,
@@ -43,12 +55,12 @@
    The space above it is what separates the groups; it needs no line and no box
    to do that job. */
 .st-sub {
-  margin: 26px 0 2px;
-  font-size: 10px;
+  margin: 26px 0 8px;
+  padding: 0 2px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--text-4);
+  letter-spacing: 0;
+  color: var(--text-3);
 }
 /* Directly under the section header, which already supplies the space. */
 .st-sub.first {

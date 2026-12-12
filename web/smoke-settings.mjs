@@ -29,7 +29,7 @@ await page.waitForTimeout(1200)
 // 1. Settings is a place with an address, and its sections are addresses too.
 // The old modal left the URL on whatever was behind it, so a reload threw you
 // back there and the link was worth nothing.
-await page.locator('button[aria-label="Settings"]').first().click()
+await page.locator('.nav:has-text("Settings")').first().click()
 await page.waitForTimeout(700)
 if (!/\/settings\//.test(page.url())) fail(`Settings did not take a section URL: ${page.url()}`)
 if (await page.locator('.backdrop').count()) fail('Settings still renders a modal backdrop')
@@ -38,7 +38,7 @@ if (await page.locator('.backdrop').count()) fail('Settings still renders a moda
 // a view flag that happens to be set.
 await page.goto(url + 'settings/unattended')
 await page.waitForTimeout(1400)
-if (!(await page.locator('.rlink.on:has-text("Unattended")').count())) {
+if (!(await page.locator('.stree .page.on:has-text("Unattended")').count())) {
   fail('a section URL did not open that section')
 }
 
@@ -90,17 +90,13 @@ for (const s of ['accounts', 'providers', 'network', 'unattended', 'reviews', 'm
   if (over > 0) fail(`${s} overflows the window by ${over}px`)
 }
 
-// 4. The rail says whose settings each section changes. This is the fix for the
-// actual clutter: one column mixed a browser-scoped switch with machine-scoped
-// ones and nothing said which followed the picker.
-const railText = (await page.locator('.rail').innerText()).toLowerCase()
-for (const want of ['this device', 'notifications', 'fleet', 'machines']) {
-  if (!railText.includes(want)) fail(`the rail is missing "${want}": ${railText}`)
-}
-// The machine group is headed by the machine's own name, not the word "Machine".
-const groups = await page.locator('.rgroup').allInnerTexts()
-if (!groups.some((g) => !['this device', 'fleet'].includes(g.trim().toLowerCase()))) {
-  fail(`no rail group is named after a machine: ${groups.join(' | ')}`)
+// 4. The tree says whose settings each page changes: this device's pages under
+// "App", and each machine's under that machine, this one called "This computer".
+// This is the fix for the actual clutter: one column mixed a browser-scoped
+// switch with machine-scoped ones and nothing said which followed the picker.
+const railText = (await page.locator('.stree').first().innerText()).toLowerCase()
+for (const want of ['app', 'appearance', 'notifications', 'machines', 'this computer', 'accounts']) {
+  if (!railText.includes(want)) fail(`the tree is missing "${want}": ${railText}`)
 }
 
 // 5. Finding and adding machines is fleet management, so it belongs to the
@@ -116,27 +112,29 @@ if (await page.locator('.foot:has-text("Find machines")').count()) {
   fail('Find machines followed a section it has nothing to do with')
 }
 
-// 6. The sidebar shortcuts are doors into Settings, and each marks itself
+// 6. The account row is a door into Accounts, and the tree's page marks itself
 // current. A nav item that opens a page then claims nothing is open is how you
-// end up building the same page twice.
+// end up building the same page twice; two claiming it is the other failure.
+await page.goto(url)
+await page.waitForTimeout(800)
+await page.locator('button[aria-label="Accounts"]').first().click()
+await page.waitForTimeout(900)
+if (!page.url().endsWith('/settings/accounts')) fail(`the account row did not open /settings/accounts: ${page.url()}`)
 for (const [label, section] of [
   ['Accounts', 'accounts'],
   ['Providers', 'providers'],
   ['Channels', 'channels'],
 ]) {
-  await page.goto(url)
-  await page.waitForTimeout(800)
-  await page.locator(`button[aria-label="${label}"]`).first().click()
-  await page.waitForTimeout(900)
+  await page.locator(`.stree .page:has-text("${label}")`).first().click()
+  await page.waitForTimeout(700)
   if (!page.url().endsWith('/settings/' + section)) {
     fail(`${label} did not open /settings/${section}: ${page.url()}`)
   }
-  if (!(await page.locator(`button[aria-label="${label}"][aria-current="page"]`).count())) {
+  if (!(await page.locator(`.stree .page[aria-current="page"]:has-text("${label}")`).count())) {
     fail(`${label} opened its section without marking itself current`)
   }
-  // Exactly one nav item may claim the page.
-  const current = await page.locator('nav button[aria-current="page"]').count()
-  if (current !== 1) fail(`${current} nav items claim the page at once on ${section}`)
+  const current = await page.locator('button[aria-current="page"]').count()
+  if (current !== 1) fail(`${current} items claim the page at once on ${section}`)
 }
 
 await page.screenshot({ path: '/tmp/settings.png' })
@@ -147,19 +145,27 @@ await page.locator('button[aria-label="Back"]').first().click()
 await page.waitForTimeout(700)
 if (/\/settings/.test(page.url())) fail(`Back did not leave Settings: ${page.url()}`)
 
-// 8. On a phone the rail becomes a strip of chips and the page still works.
+// 8. On a phone Settings opens on its tree, every row a real tap target, and a
+// page is a step into it whose back button returns to the tree.
 const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-await phone.goto(url + 'settings/unattended')
+await phone.goto(url + 'settings')
 await phone.waitForTimeout(1600)
-const chip = phone.locator('.rlink').first()
+const chip = phone.locator('.layout .stree .page').first()
 const box = await chip.boundingBox()
-if (!box || box.height < 30) fail(`a settings chip is only ${box?.height}px tall, too small to tap`)
+if (!box || box.height < 40) fail(`a settings row is only ${box?.height}px tall, too small to tap`)
+await phone.locator('.layout .stree .page:has-text("Unattended")').click()
+await phone.waitForTimeout(800)
+if (!phone.url().endsWith('/settings/unattended')) fail(`the phone tree did not open its page: ${phone.url()}`)
+if (await phone.locator('.layout .stree').count()) fail('the phone shows the tree and the page at once')
 // The card must not run off the side.
 const card = await phone.locator('.st-card').first().boundingBox()
 if (!card || card.x < 0 || card.x + card.width > 390) {
   fail(`the settings card overflows the phone: x=${card?.x} w=${card?.width}`)
 }
 await phone.screenshot({ path: '/tmp/settings-phone.png' })
+await phone.locator('button[aria-label="Back"]').first().click()
+await phone.waitForTimeout(600)
+if (!(await phone.locator('.layout .stree').count())) fail('Back from a phone settings page did not return to the tree')
 await phone.close()
 
 if (crashes.length) fail('uncaught page exception: ' + crashes.join(' | '))
