@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { app } from '../lib/app.svelte'
+  import ThemeToggle from './ThemeToggle.svelte'
 
   // The chrome every place shares.
   //
@@ -38,6 +39,7 @@
     {#if actions}
       <div class="acts">{@render actions()}</div>
     {/if}
+    <ThemeToggle size={32} />
   </header>
   <div class="body">{@render children()}</div>
 </section>

@@ -445,7 +445,7 @@ class AppStore {
         // just served us, so it wins for self. Nothing changes for a peer, whose
         // published URL is the only way to it.
         const url = info.self ? location.origin : info.url
-        return { ...info, url, online: old?.online ?? info.self, stats: old?.stats ?? null }
+        return { ...info, url, online: old?.online ?? info.self, checked: old?.checked, stats: old?.stats ?? null }
       })
       // Guarantee a "self" entry even if the hub has no -public-url configured.
       if (!next.some((m) => m.self || sameOrigin(m.url, location.origin))) {
@@ -529,11 +529,11 @@ class AppStore {
         // History isn't fetched every tick; when skipped, carry the last set so it
         // never blanks between the slower history polls.
         nextHistory.push(...(r.value.history ?? keptHistory(m.id)))
-        return { ...m, online: true, stats: r.value.stats ?? m.stats }
+        return { ...m, online: true, checked: true, stats: r.value.stats ?? m.stats }
       }
       nextSessions.push(...keptSessions(m.id))
       nextHistory.push(...keptHistory(m.id))
-      return { ...m, online: false }
+      return { ...m, online: false, checked: true }
     })
 
     // Model versions: the authoritative set each machine read from its claude

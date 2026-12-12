@@ -16,6 +16,7 @@
   import PinGate from './components/PinGate.svelte'
   import Lightbox from './components/Lightbox.svelte'
   import Toast from './components/Toast.svelte'
+  import ThemeToggle from './components/ThemeToggle.svelte'
   import { lanPin } from './lib/lanpin.svelte'
 
   // Keep the browser's own chrome (the status bar behind the notch, the address
@@ -172,6 +173,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9.5 4v16" /></svg>
         </button>
       {/if}
+      <div class="dashtheme"><ThemeToggle size={32} /></div>
       <div class="dash"><Home /></div>
     {/if}
   </main>
@@ -239,6 +241,19 @@
     .rail-toggle:hover {
       color: var(--text);
       border-color: var(--border-2);
+    }
+  }
+  /* The moon and sun, top right of the dashboard as in the desktop app. The
+     phone's home is the sidebar, which carries its own. */
+  .dashtheme {
+    position: absolute;
+    top: 13px;
+    right: 16px;
+    z-index: 20;
+  }
+  @media (max-width: 860px) {
+    .dashtheme {
+      display: none;
     }
   }
   .dash {

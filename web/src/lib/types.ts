@@ -502,6 +502,9 @@ export interface MachineInfo {
 export interface Machine extends MachineInfo {
   online: boolean
   stats: Stats | null
+  // Whether a poll has answered either way yet: a peer that has never been
+  // asked is "checking", not "offline", and the sidebar says which.
+  checked?: boolean
 }
 
 // Sessions and history are tagged client-side with the machine they came from.
