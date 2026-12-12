@@ -598,7 +598,7 @@
     width: 1px;
     height: 16px;
     flex: none;
-    background: #1e2025;
+    background: var(--x-edge);
   }
   .ident {
     flex: none;
@@ -689,7 +689,7 @@
   .cta.ready,
   .cta.done {
     border-color: var(--x-go-edge);
-    background: rgba(110, 155, 255, 0.14);
+    background: var(--x-go-wash-lit);
     color: var(--x-go-ink);
   }
   .cta:disabled {

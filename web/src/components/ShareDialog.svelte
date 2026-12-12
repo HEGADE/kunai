@@ -491,7 +491,7 @@
     align-items: center;
     justify-content: center;
     padding: calc(var(--safe-top) + 16px) 16px 16px;
-    background: rgba(0, 0, 0, 0.58);
+    background: var(--scrim);
     backdrop-filter: blur(2px);
   }
   .modal {
@@ -504,7 +504,7 @@
     background: var(--panel-2);
     border: 1px solid var(--border-2);
     border-radius: var(--r-lg);
-    box-shadow: 0 24px 64px -20px rgba(0, 0, 0, 0.8);
+    box-shadow: var(--shadow-dialog);
   }
   header {
     display: flex;
@@ -786,7 +786,7 @@
   }
   .sw input:checked + .track .knob {
     transform: translateX(13px);
-    background: #0b0b0c;
+    background: var(--on-white);
   }
   .sw input:focus-visible + .track {
     outline: 2px solid var(--text-3);
@@ -871,7 +871,7 @@
     background: var(--white);
     border: 0;
     border-radius: 9px;
-    color: #0b0b0c;
+    color: var(--on-white);
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
@@ -1009,7 +1009,7 @@
   }
   .go {
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
   }
   .go:disabled {
     opacity: 0.55;

@@ -14,6 +14,7 @@
   import { updateAvailable } from '../lib/update'
   import { fetchQuery, keys, peek, SLOW_TTL } from '../lib/query.svelte'
   import Wordmark from './Wordmark.svelte'
+  import ThemeToggle from './ThemeToggle.svelte'
   import Home from './Home.svelte'
   import SessionMenu from './SessionMenu.svelte'
   import Hint from './Hint.svelte'
@@ -755,6 +756,7 @@
   <header class:nightly>
     <Wordmark size={17} />
     <div class="actions">
+      <ThemeToggle size={34} />
       <button
         class="icon deskonly"
         onclick={() => app.toggleSidebar()}
@@ -1086,6 +1088,9 @@
      topmost), so they sit behind the wordmark and buttons with no z-index work.
      This is the single deliberate exception to the no-gradients rule. */
   header.nightly {
+    background-image: linear-gradient(180deg, #ebe6f7 0%, transparent 100%);
+  }
+  :global(:root[data-theme='dark']) header.nightly {
     background-image:
       radial-gradient(1.2px 1.2px at 18% 34%, rgba(255, 255, 255, 0.85), transparent 60%),
       radial-gradient(1px 1px at 40% 20%, rgba(255, 255, 255, 0.6), transparent 60%),
@@ -1219,10 +1224,10 @@
     left: 14px;
     right: 14px;
     padding: 5px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: var(--r);
-    box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.7);
+    box-shadow: var(--shadow-pop);
     max-height: 60vh;
     overflow-y: auto;
   }

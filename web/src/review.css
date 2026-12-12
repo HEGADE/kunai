@@ -87,6 +87,56 @@
   color: var(--x-dim);
 }
 
+/* The light register: the same structure on the Calm canvas. The accent
+   darkens a step to clay so it still reads as a mark against cream, and the
+   blue is the app's own working blue. */
+:root:not([data-theme='dark']) .rvx {
+  --x-bg: #faf9f6;
+  --x-chrome: #f6f4ef;
+  --x-rail: #f3f0ea;
+  --x-panel: #ffffff;
+  --x-panel-2: #f8f6f2;
+  --x-row: #f0eee9;
+
+  --x-line: #e6e1d8;
+  --x-line-soft: #ece8e1;
+  --x-line-panel: #e0dcd3;
+  --x-edge: #cfcac0;
+  --x-edge-lit: #b3ada2;
+
+  --x-ink: #1f1e1c;
+  --x-ink-2: #2a2826;
+  --x-ink-3: #3a3733;
+  --x-ink-4: #4f4c46;
+  --x-body: #4f4c46;
+  --x-mute: #6f6b63;
+  --x-dim: #77736b;
+  --x-faint: #8f8b82;
+  --x-fainter: #b3ada2;
+
+  --x-accent: #c95a33;
+  --x-accent-lit: #b3452f;
+  --x-accent-dim: #b0714f;
+  --x-accent-wash: rgba(201, 90, 51, 0.07);
+  --x-accent-chip: rgba(201, 90, 51, 0.12);
+  --x-accent-edge: #f1cdbd;
+
+  --x-go: #2f6fdb;
+  --x-go-lit: #2559b8;
+  --x-go-ink: #2559b8;
+  --x-go-edge: #c7d6fb;
+  --x-go-wash: rgba(47, 111, 219, 0.08);
+  --x-go-wash-lit: rgba(47, 111, 219, 0.16);
+
+  --x-add: #3d8a52;
+}
+:root:not([data-theme='dark']) .rvx ::selection {
+  background: rgba(201, 90, 51, 0.2);
+}
+:root:not([data-theme='dark']) .rvx *::-webkit-scrollbar-thumb {
+  background: rgba(31, 30, 28, 0.16);
+}
+
 .rvx button {
   font-family: inherit;
   cursor: pointer;

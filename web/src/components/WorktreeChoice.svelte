@@ -388,10 +388,10 @@
     max-height: 240px;
     overflow-y: auto;
     padding: 4px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border);
     border-radius: var(--r);
-    box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.7);
+    box-shadow: var(--shadow-pop);
   }
   .basepop button {
     display: flex;

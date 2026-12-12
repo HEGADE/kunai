@@ -7,17 +7,17 @@
 // purple. Left at the app background, the status bar sat as a black band above a
 // purple header, which reads as a rendering fault rather than a design.
 
-// appTop is the ordinary top of the app: the canvas colour, matching --bg.
-export const appTop = '#0b0b0c'
+// appTop is the ordinary top of the app: the canvas colour, matching --bg in
+// each theme.
+export const appTop = { light: '#faf9f6', dark: '#000000' } as const
 
 // nightlyTop is the nightly header's top edge, sampled from the rendered
-// gradient rather than picked from its stops.
-//
-// The gradient runs across the header, from #2f2756 on the left to #231d41 on
-// the right, and a status bar is one flat colour, so no value can match all of
-// it. This is the average, which puts the seam where it is least visible rather
-// than matching one end and being obviously wrong at the other.
-export const nightlyTop = '#2a234e'
+// gradient rather than picked from its stops. In dark it is the night sky
+// (#2f2756 on the left to #231d41 on the right; a status bar is one flat
+// colour, so this is the average, which puts the seam where it is least
+// visible). In light the sky would be a black slab on a cream page, so the
+// header is a pale lavender wash instead and this is its top.
+export const nightlyTop = { light: '#ebe6f7', dark: '#2a234e' } as const
 
 // themeColorFor is the rule, kept pure so it can be reasoned about without a DOM.
 //
@@ -28,8 +28,9 @@ export const nightlyTop = '#2a234e'
 // see. The test is "does something cover the sidebar", not "is a chat open",
 // which is why the flag is not called chatOpen: a session was simply the only
 // thing that could do it before Usage became a route.
-export function themeColorFor(opts: { nightly: boolean; fullView: boolean }): string {
-  return opts.nightly && !opts.fullView ? nightlyTop : appTop
+export function themeColorFor(opts: { nightly: boolean; fullView: boolean; theme?: 'light' | 'dark' }): string {
+  const t = opts.theme ?? 'light'
+  return opts.nightly && !opts.fullView ? nightlyTop[t] : appTop[t]
 }
 
 // applyThemeColor writes the value into the document, creating the tag if a

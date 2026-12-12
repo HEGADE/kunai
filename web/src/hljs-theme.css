@@ -15,7 +15,7 @@
  * so these are too -- dyed, not painted. Nothing here glows, and no hue collides
  * with the greens and reds that mean status elsewhere in the app.
  *
- * Every colour clears 4.5:1 against the code block's --bg (#0b0b0c), comments
+ * Every colour clears 4.5:1 against the code block's background in its theme, comments
  * included: kunai's own source is comment-dense and those comments are the
  * reasoning, so they recede without being the faintest thing on screen. That is
  * a step UP from the old theme, where they sat at --text-4 and 3.1:1.
@@ -25,11 +25,20 @@
  */
 
 :root {
-  --code-string: #d3a05f; /* strings, regexes: the values, and the warmest note */
-  --code-number: #b08ac9; /* numbers, booleans, constants */
-  --code-name: #6cc5d6; /* functions, classes, types: the nouns you scan for */
-  --code-keyword: #7f8aad; /* control flow and operators: present, receding */
-  --code-comment: #787c8a; /* annotation, not disabled text */
+  /* Light (Calm), the desktop app's code colours: each clears 4.5:1 on the
+     code block's #f4f2ee. */
+  --code-string: #8a5a12; /* strings, regexes: the values, and the warmest note */
+  --code-number: #7d3f9e; /* numbers, booleans, constants */
+  --code-name: #16707f; /* functions, classes, types: the nouns you scan for */
+  --code-keyword: #56607a; /* control flow and operators: present, receding */
+  --code-comment: #77736b; /* annotation, not disabled text */
+}
+:root[data-theme='dark'] {
+  --code-string: #dcab68;
+  --code-number: #c19ad9;
+  --code-name: #6fcadc;
+  --code-keyword: #8f9ac0;
+  --code-comment: #80838d;
 }
 
 .hljs {

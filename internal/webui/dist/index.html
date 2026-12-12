@@ -9,16 +9,37 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no"
     />
-    <meta name="theme-color" content="#0b0b0c" />
+    <meta name="theme-color" content="#faf9f6" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Kunai" />
     <title>Kunai</title>
-    <script type="module" crossorigin src="/assets/index-B2csb32g.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/Toast-C6CnHvq6.js">
-    <link rel="stylesheet" crossorigin href="/assets/Toast-CbRX6ccZ.css">
-    <link rel="stylesheet" crossorigin href="/assets/index-oJEXPE9j.css">
+    <!-- The theme, applied before the first paint so a stored choice never
+         flashes the other one. Light unless somebody chose otherwise; see
+         src/lib/theme.svelte.ts. -->
+    <script>
+      try {
+        var c = localStorage.getItem('kunai-theme')
+        var d = c === 'dark' || (c === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+        if (d) {
+          document.documentElement.dataset.theme = 'dark'
+          document.querySelector('meta[name="theme-color"]').content = '#000000'
+        }
+      } catch (e) {}
+      // iOS draws a standalone app's status bar from this tag, once, at launch,
+      // and black-translucent means WHITE text: right over black, invisible over
+      // cream. So the tag is written for the theme the app opens in. A switch
+      // mid-visit takes effect on the status bar at the next launch.
+      document.write(
+        '<meta name="apple-mobile-web-app-status-bar-style" content="' +
+          (document.documentElement.dataset.theme === 'dark' ? 'black-translucent' : 'default') +
+          '" />',
+      )
+    </script>
+    <script type="module" crossorigin src="/assets/index-ceI-N26u.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/Toast-snI3xhdp.js">
+    <link rel="stylesheet" crossorigin href="/assets/Toast-ByVD8MhB.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-D7VBTf5g.css">
   <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script></head>
   <body>
     <div id="app"></div>

@@ -46,7 +46,7 @@
 
 <div class="dcard" class:working={view.phase === 'working' || view.phase === 'starting'} class:bad={view.phase === 'failed' || view.phase === 'refused' || view.phase === 'stopped'}>
   <div class="row">
-    <svg class="mark" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d={mark.d} fill={mark.color} /></svg>
+    <svg class="mark" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d={mark.d} style="fill:{mark.color}" /></svg>
     <span class="line">
       <span class="lead">Delegated to</span>
       <span class="target mono">{target}</span>

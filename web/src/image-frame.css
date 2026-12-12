@@ -70,7 +70,7 @@
   border-radius: 7px;
   /* Opaque enough to stay legible over whatever the picture happens to be behind
      it, which is the one thing chrome over an image has to survive. */
-  background: rgba(18, 18, 20, 0.82);
+  background: var(--imgbtn-bg);
   border: 1px solid var(--border);
   color: var(--text-2);
   cursor: pointer;

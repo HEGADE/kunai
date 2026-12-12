@@ -12,6 +12,7 @@
   import Usage from './components/Usage.svelte'
   import AllSessions from './components/AllSessions.svelte'
   import { applyThemeColor, themeColorFor } from './lib/themeColor'
+  import { themeStore } from './lib/theme.svelte'
   import PinGate from './components/PinGate.svelte'
   import Lightbox from './components/Lightbox.svelte'
   import Toast from './components/Toast.svelte'
@@ -23,7 +24,7 @@
   // bar above it read as a rendering fault rather than a design.
   $effect(() => {
     applyThemeColor(
-      themeColorFor({ nightly: app.isNightly, fullView: !!app.chat || !!app.view }),
+      themeColorFor({ nightly: app.isNightly, fullView: !!app.chat || !!app.view, theme: themeStore.theme }),
     )
   })
 

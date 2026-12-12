@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ThemeToggle from './ThemeToggle.svelte'
   import { tick, setContext, untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
   import { toasts } from '../lib/toast.svelte'
@@ -537,6 +538,7 @@
          at a glance; a phone drops to coloured icons. Close is icon-only and
          alert-red, set apart by a hairline, so a terminal action stands out. -->
     <div class="actions">
+      <span class="deskonly ttwrap"><ThemeToggle size={30} /></span>
       <!-- The way back to a review's findings.
            Without it, arguing with the reviewer was a one-way door: "Ask about
            this" swapped the findings for the transcript and nothing anywhere
@@ -1066,9 +1068,9 @@
     align-items: center;
     justify-content: center;
     color: var(--text-2);
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
-    box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.65);
+    box-shadow: var(--shadow-pop);
     animation: jumpin 0.14s ease-out;
   }
   .jump:hover {
@@ -1168,16 +1170,16 @@
     color: var(--text);
   }
   .abtn.add .ic {
-    color: #8698ad;
+    color: var(--tint-blue);
   }
   .abtn.loop .ic {
     color: var(--busy);
   }
   .abtn.sched .ic {
-    color: #a08ac0;
+    color: var(--tint-purple);
   }
   .abtn.share .ic {
-    color: #6f9f8c;
+    color: var(--tint-green);
   }
   /* A live share is the one action here whose state you need to see without
      opening it, so it holds a quiet surface at rest rather than only on hover. */
@@ -1206,7 +1208,7 @@
     justify-content: center;
   }
   .abtn.close:hover {
-    background: rgba(207, 111, 102, 0.12);
+    background: var(--del-bg);
     border-color: transparent;
     color: var(--alert);
   }
@@ -1215,16 +1217,16 @@
   .abtn.close.armed:hover {
     background: var(--alert);
     border-color: transparent;
-    color: #16181a;
+    color: var(--on-accent);
   }
   /* A loop is running: the toggle both signals (amber fill) and stops it. */
   .abtn.loop.on {
     color: var(--busy);
-    border-color: rgba(198, 161, 94, 0.4);
-    background: rgba(198, 161, 94, 0.1);
+    border-color: var(--ask-line);
+    background: var(--ask-bg);
   }
   .abtn.loop.on:hover {
-    border-color: rgba(198, 161, 94, 0.6);
+    border-color: var(--busy);
   }
   /* A phone header can't hold four labelled pills beside the path, so there the
      actions drop to coloured icon buttons — the hue and clearer glyphs carry
@@ -1451,7 +1453,7 @@
     background: var(--panel);
     border: 1px solid var(--border-2);
     border-radius: var(--r-lg);
-    box-shadow: 0 14px 44px -16px rgba(0, 0, 0, 0.72);
+    box-shadow: var(--shadow-pop);
     animation: floatUp 0.16s ease-out both;
   }
   @keyframes floatUp {
@@ -1522,7 +1524,8 @@
     display: flex;
     flex-direction: column;
     background: var(--panel);
-    border: 1px solid var(--border-2);
+    border: 1px solid var(--comp-line);
+    box-shadow: var(--launch-shadow);
     border-radius: 20px;
     padding: 9px 10px 9px 16px;
     transition: border-color 0.12s;
@@ -1795,10 +1798,10 @@
        left-anchored menu ran off the right edge. */
     max-width: calc(100vw - 24px);
     padding: 5px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: var(--r);
-    box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.7);
+    box-shadow: var(--shadow-pop);
   }
   /* The account segment is the rightmost control, so its menu opens leftward from
      the right edge instead of growing off-screen to the right. */
@@ -1919,11 +1922,11 @@
   }
   .send.ready {
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
   }
   .stop {
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
   }
   .sq {
     width: 9px;
@@ -1936,6 +1939,9 @@
      where the single back button already returns to the session list. */
   .deskonly {
     display: none;
+  }
+  .ttwrap {
+    margin-right: 6px;
   }
   @media (min-width: 861px) {
     .back {

@@ -34,6 +34,8 @@ import {
   totalTokens, window_,
 } from '../src/lib/usage.ts'
 import { foldUser, FOLD_LINES, FOLD_CHARS } from '../src/lib/userFold.ts'
+import { parseChoice, resolveTheme, coverRadius } from '../src/lib/themeRule.ts'
+import { themeColorFor } from '../src/lib/themeColor.ts'
 import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
 
 let pass = 0
@@ -511,6 +513,23 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   const one = 'y'.repeat(FOLD_CHARS + 1)
   eq('fold: one enormous line folds by characters', foldUser(one)?.size, `${FOLD_CHARS + 1} characters`)
   eq('fold: and is cut with an ellipsis', foldUser(one)?.preview.endsWith('\u2026'), true)
+}
+
+// --- theme -----------------------------------------------------------------
+{
+  // Light is the default: nothing stored, or anything unrecognised, is light.
+  eq('theme: nothing stored is light', parseChoice(null), 'light')
+  eq('theme: garbage is light', parseChoice('purple'), 'light')
+  eq('theme: dark is kept', parseChoice('dark'), 'dark')
+  eq('theme: system is kept', parseChoice('system'), 'system')
+  eq('theme: system on a dark device', resolveTheme('system', true), 'dark')
+  eq('theme: system on a light device', resolveTheme('system', false), 'light')
+  eq('theme: an explicit light ignores the device', resolveTheme('light', true), 'light')
+  eq('theme: the reveal covers the farthest corner', coverRadius(0, 0, 3, 4), 5)
+  eq('theme: from the middle', coverRadius(50, 50, 100, 100), Math.hypot(50, 50))
+  eq('theme: status bar follows the light canvas', themeColorFor({ nightly: false, fullView: false, theme: 'light' }), '#faf9f6')
+  eq('theme: and the black one', themeColorFor({ nightly: false, fullView: false, theme: 'dark' }), '#000000')
+  eq('theme: nightly header tints only behind the sidebar', themeColorFor({ nightly: true, fullView: true, theme: 'dark' }), '#000000')
 }
 
 console.log(`${pass}/${pass + fails.length} passed`)

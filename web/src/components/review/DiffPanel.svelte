@@ -97,7 +97,7 @@
     width: 34px;
     flex: none;
     text-align: right;
-    color: #5a5c65;
+    color: var(--x-faint);
   }
   .ln.hit .n {
     color: var(--x-accent-dim);
@@ -120,6 +120,6 @@
   }
   /* The reasoning, a step back from the code it explains. */
   .t.cmt {
-    color: #7a7c86;
+    color: var(--x-dim);
   }
 </style>

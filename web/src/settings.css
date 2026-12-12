@@ -141,11 +141,11 @@ button.st-row:hover {
 .st-btn.solid {
   padding: 6px 13px;
   background: var(--white);
-  color: #0b0b0c;
+  color: var(--on-white);
   font-weight: 550;
 }
 .st-btn.solid:hover {
-  color: #0b0b0c;
+  color: var(--on-white);
   opacity: 0.9;
 }
 /* One step below primary: a real button, quietly filled, for an action that is

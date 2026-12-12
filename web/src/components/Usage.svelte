@@ -1160,10 +1160,10 @@
     transform: translateX(-50%);
     z-index: 5;
     padding: 9px 11px 10px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: 10px;
-    box-shadow: 0 12px 30px -14px rgba(0, 0, 0, 0.9);
+    box-shadow: var(--shadow-pop);
     pointer-events: none;
   }
   .tday {

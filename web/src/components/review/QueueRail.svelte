@@ -129,7 +129,7 @@
     transition: background 160ms, border-color 160ms;
   }
   .row:hover {
-    background: #0f1114;
+    background: var(--x-row);
   }
   .row.on {
     background: var(--x-row);
@@ -175,10 +175,10 @@
     color: var(--x-go);
   }
   .tag[data-v='dismiss'] {
-    color: #55565f;
+    color: var(--x-faint);
   }
   .tsep {
-    color: #4a4c55;
+    color: var(--x-fainter);
   }
   .file {
     overflow: hidden;

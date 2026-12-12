@@ -13,6 +13,7 @@
   import Providers from './Providers.svelte'
   import Channels from './Channels.svelte'
   import Page from './Page.svelte'
+  import { themeStore, type ThemeChoice } from '../lib/theme.svelte'
 
   // Settings, as a place rather than a sheet.
   //
@@ -54,6 +55,10 @@
   // page that lists only nouns makes you open every one to find the switch you
   // came for.
   const SECTIONS: Record<SettingsSection, { title: string; blurb: string }> = {
+    appearance: {
+      title: 'Appearance',
+      blurb: 'Light, dark, or whatever this device is set to.',
+    },
     notifications: {
       title: 'Notifications',
       blurb: 'Whether this browser is told when a session finishes or needs you.',
@@ -91,8 +96,18 @@
   // rail's grouping, so the split is stated once instead of being implied by
   // whatever order things happen to appear in.
   const MACHINE_SECTIONS = SETTINGS_SECTIONS.filter(
-    (s) => s !== 'notifications' && s !== 'machines',
+    (s) => s !== 'notifications' && s !== 'machines' && s !== 'appearance',
   )
+
+  const THEMES: { v: ThemeChoice; label: string }[] = [
+    { v: 'light', label: 'Light' },
+    { v: 'dark', label: 'Dark' },
+    { v: 'system', label: 'System' },
+  ]
+  function pickTheme(v: ThemeChoice, e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    themeStore.set(v, { x: r.left + r.width / 2, y: r.top + r.height / 2 })
+  }
 
   const supported = pushState() !== 'unsupported'
 
@@ -287,7 +302,7 @@
   // rail's group headings do and the only one that survives a phone, where the
   // rail is a strip of chips with no room for a heading above them.
   const scopeSub = $derived(
-    section === 'notifications'
+    section === 'notifications' || section === 'appearance'
       ? 'This device'
       : section === 'machines'
         ? `${app.machines.length} machine${app.machines.length === 1 ? '' : 's'}`
@@ -301,7 +316,9 @@
        without reading, and it is the only thing that gives the rail a left edge
        to align to. -->
   {#snippet icon(s: SettingsSection)}
-    {#if s === 'notifications'}
+    {#if s === 'appearance'}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5" /><path d="M12 3.5v17a8.5 8.5 0 000-17z" fill="currentColor" /></svg>
+    {:else if s === 'notifications'}
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14 18 8z" /><path d="M13.7 19a2 2 0 01-3.4 0" /></svg>
     {:else if s === 'machines'}
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2" /><rect x="3" y="13" width="18" height="7" rx="2" /><path d="M7 7.5h.01M7 16.5h.01" /></svg>
@@ -329,6 +346,10 @@
            which ones follow the machine picker, which is what made the old
            column unreadable. -->
       <div class="rgroup">This device</div>
+      <button class="rlink" class:on={section === 'appearance'} onclick={() => go('appearance')}>
+        <span class="ric">{@render icon('appearance')}</span>
+        <span class="rlbl">Appearance</span>
+      </button>
       <button class="rlink" class:on={section === 'notifications'} onclick={() => go('notifications')}>
         <span class="ric">{@render icon('notifications')}</span>
         <span class="rlbl">Notifications</span>
@@ -371,7 +392,36 @@
 
       {#if machErr}<p class="err">{machErr}</p>{/if}
 
-      {#if section === 'notifications'}
+      {#if section === 'appearance'}
+        <div class="st-card">
+          <div class="st-row">
+            <span class="st-k">
+              <span class="st-name">Theme</span>
+              <span class="st-sub-text">Remembered on this device. The moon and sun in the top bar switch it too.</span>
+            </span>
+            <div class="themeseg" role="radiogroup" aria-label="Theme">
+              {#each THEMES as t (t.v)}
+                <button
+                  role="radio"
+                  aria-checked={themeStore.choice === t.v}
+                  class:on={themeStore.choice === t.v}
+                  onclick={(e) => pickTheme(t.v, e)}
+                >
+                  {#if t.v === 'light'}
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4" /></svg>
+                  {:else if t.v === 'dark'}
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z" /></svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M9 20h6M12 16.5V20" /></svg>
+                  {/if}
+                  {t.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        </div>
+
+      {:else if section === 'notifications'}
         <div class="st-card">
           <div class="st-row">
             <span class="st-k">
@@ -701,6 +751,34 @@
 </Page>
 
 <style>
+  /* Light / Dark / System: the desktop app's segmented control, a sunk track
+     with the chosen one raised on a white chip. */
+  .themeseg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--panel-2);
+    flex: none;
+  }
+  .themeseg button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: var(--text-3);
+  }
+  .themeseg button:hover {
+    color: var(--text);
+  }
+  .themeseg button.on {
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(28, 26, 23, 0.06);
+  }
   /* The card, row, button and field come from settings.css, shared by every
      section. What is left here is the page's own frame: the rail, the section
      header, and the handful of things only this page has. */
@@ -876,7 +954,7 @@
   }
   .switch.on .knob {
     transform: translateX(17px);
-    background: #0b0b0c;
+    background: var(--on-white);
   }
 
   /* A machine row: the whole left side is the target, because picking a machine

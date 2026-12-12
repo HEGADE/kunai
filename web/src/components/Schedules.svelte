@@ -295,7 +295,7 @@
   .tog { flex: none; width: 30px; height: 18px; border-radius: 100px; background: var(--panel-3); border: 1px solid var(--border); position: relative; }
   .tog::after { content: ''; position: absolute; top: 1px; left: 1px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-4); transition: transform 0.14s; }
   .tog.on { background: var(--white); border-color: var(--white); }
-  .tog.on::after { transform: translateX(12px); background: #0b0b0c; }
+  .tog.on::after { transform: translateX(12px); background: var(--on-white); }
   .jmeta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .jname { font-size: 13.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .jsub { font-size: 11px; color: var(--text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -392,7 +392,7 @@
   .spec .name { color: var(--text); }
   .spec .d { color: var(--text-4); }
 
-  .create { height: 46px; border-radius: var(--r); background: var(--white); color: #0b0b0c; font-weight: 600; font-size: 14px; }
+  .create { height: 46px; border-radius: var(--r); background: var(--white); color: var(--on-white); font-weight: 600; font-size: 14px; }
   .create:hover:not(:disabled) { background: #fff; }
   .create:disabled { opacity: 0.4; }
 </style>

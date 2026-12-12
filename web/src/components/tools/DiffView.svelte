@@ -46,8 +46,8 @@
 
 <style>
   .diff {
-    --diff-add-bg: rgba(79, 158, 127, 0.08);
-    --diff-del-bg: rgba(207, 111, 102, 0.09);
+    --diff-add-bg: var(--add-bg);
+    --diff-del-bg: var(--del-bg);
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: var(--r-sm);

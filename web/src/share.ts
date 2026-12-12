@@ -7,13 +7,16 @@
 // no app store, no fleet, and no notion of other machines: there is exactly one
 // conversation reachable from here.
 import { mount } from 'svelte'
-import '@fontsource-variable/geist'
-import '@fontsource-variable/geist-mono'
-import '@fontsource-variable/source-serif-4'
+import '@fontsource-variable/inter/index.css'
+import '@fontsource-variable/jetbrains-mono/index.css'
+import '@fontsource-variable/newsreader/index.css'
 import './app.css'
 import './hljs-theme.css'
 import './image-frame.css'
 import Share from './Share.svelte'
+import { themeStore } from './lib/theme.svelte'
+
+themeStore.init()
 
 export default mount(Share, {
   target: document.getElementById('share')!,

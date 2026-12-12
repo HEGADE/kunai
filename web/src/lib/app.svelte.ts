@@ -163,6 +163,7 @@ const PATH_VIEWS: Record<string, ViewName> = Object.fromEntries(
 // They are sections here and reachable at /settings/<section>, so the sidebar
 // shortcuts still go straight to them. One surface, several doors.
 export const SETTINGS_SECTIONS = [
+  'appearance',
   'notifications',
   'machines',
   'accounts',

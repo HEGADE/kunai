@@ -219,11 +219,11 @@
   }
   .total .g,
   .tree .g {
-    background: color-mix(in oklab, #6fae90 82%, transparent);
+    background: var(--live);
   }
   .total .d,
   .tree .d {
-    background: color-mix(in oklab, #c98a83 82%, transparent);
+    background: var(--alert);
   }
   .tbtn {
     flex: none;
@@ -332,10 +332,10 @@
     font-variant-numeric: tabular-nums;
   }
   .add {
-    color: #6fae90;
+    color: var(--live);
   }
   .del {
-    color: #c98a83;
+    color: var(--alert);
   }
 
   /* The signature: a fixed-track gauge whose fill length is this file's share of

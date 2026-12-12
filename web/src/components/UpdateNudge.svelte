@@ -134,7 +134,7 @@
     border: 0;
     border-radius: 999px;
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-size: 11.5px;
     font-weight: 500;
     cursor: pointer;

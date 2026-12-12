@@ -1,12 +1,9 @@
 import { mount } from 'svelte'
-import '@fontsource-variable/geist'
-import '@fontsource-variable/geist-mono'
-import '@fontsource-variable/source-serif-4'
-// The review workspace's own two faces. Loaded here rather than in the view so
-// they are in the bundle before the screen opens: a review is read, and type
-// swapping under a paragraph mid-read is worse than a moment of Geist.
+// The desktop app's three faces: Inter for the interface, JetBrains Mono for
+// data and code, Newsreader for Claude's replies in the light theme.
 import '@fontsource-variable/inter/index.css'
 import '@fontsource-variable/jetbrains-mono/index.css'
+import '@fontsource-variable/newsreader/index.css'
 import './review.css'
 import './app.css'
 import './hljs-theme.css'
@@ -16,6 +13,7 @@ import './image-frame.css'
 // each describe a different row.
 import './settings.css'
 import App from './App.svelte'
+import { themeStore } from './lib/theme.svelte'
 import { startUpdatePolling, reloadWhenSafe } from './lib/updater'
 
 // When a new service worker takes control after a deploy, reload once so the page
@@ -34,6 +32,8 @@ if ('serviceWorker' in navigator) {
   })
   startUpdatePolling()
 }
+
+themeStore.init()
 
 const app = mount(App, {
   target: document.getElementById('app')!,

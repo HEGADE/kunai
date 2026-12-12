@@ -289,11 +289,16 @@
 <div class="md" onclick={onClick} onerrorcapture={onError} role="presentation">{@html html}</div>
 
 <style>
+  /* Claude's voice: Newsreader on the cream page, Inter on black (where the
+     serif's thin strokes shimmer), as in the desktop app. The serif is set a
+     size up, since at the sans size its x-height reads small. Ligatures come
+     back for the serif only; code inside sets them off again. */
   .md {
     color: var(--text);
-    font-family: var(--sans);
-    font-size: 15.5px;
-    line-height: 1.68;
+    font-family: var(--reply);
+    font-size: var(--reply-size);
+    line-height: var(--reply-lh);
+    font-variant-ligatures: var(--reply-liga);
     letter-spacing: -0.006em;
     overflow-wrap: anywhere;
   }
@@ -391,7 +396,7 @@
     font-family: var(--mono);
     font-size: 0.83em;
     padding: 0.1em 0.38em;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--wash);
     border-radius: 4px;
     color: var(--text);
     white-space: break-spaces;
@@ -404,7 +409,7 @@
   .md :global(pre) {
     margin: 0 0 14px;
     padding: 12px 14px;
-    background: var(--bg);
+    background: var(--code-bg);
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
     overflow-x: auto;
@@ -423,7 +428,7 @@
      box rules above. */
   .md :global(.codewrap) {
     margin: 0 0 14px;
-    background: var(--bg);
+    background: var(--code-bg);
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
     overflow: hidden;
@@ -512,6 +517,10 @@
     border-collapse: collapse;
     margin: 0;
     font-size: 13px;
+    /* A table is data, not prose: the interface face even where the reply
+       around it is set in the serif. */
+    font-family: var(--sans);
+    font-variant-ligatures: none;
   }
   .md :global(th),
   .md :global(td) {

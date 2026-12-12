@@ -105,10 +105,10 @@
     right: 0;
     width: 260px;
     padding: 12px 13px;
-    background: var(--panel-2);
+    background: var(--pop-bg);
     border: 1px solid var(--border-2);
     border-radius: var(--r);
-    box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.7);
+    box-shadow: var(--shadow-pop);
   }
   .top {
     display: flex;

@@ -147,7 +147,7 @@
     background: var(--panel);
     border: 1px solid var(--border-2);
     border-radius: var(--r-lg);
-    box-shadow: 0 14px 44px -16px rgba(0, 0, 0, 0.72);
+    box-shadow: var(--shadow-pop);
     animation: floatUp 0.16s ease-out both;
     padding: 13px 17px 14px;
   }
@@ -271,10 +271,10 @@
   .opt.on .mark {
     border-color: var(--white);
     background: var(--white);
-    box-shadow: inset 0 0 0 3px #0b0b0c;
+    box-shadow: inset 0 0 0 3px var(--on-white);
   }
   .opt.on .mark.box {
-    box-shadow: inset 0 0 0 2.5px #0b0b0c;
+    box-shadow: inset 0 0 0 2.5px var(--on-white);
   }
   .otext {
     display: flex;
@@ -328,7 +328,7 @@
     padding: 12px;
     border-radius: var(--r);
     background: var(--white);
-    color: #0b0b0c;
+    color: var(--on-white);
     font-weight: 600;
     font-size: 14px;
   }
