@@ -5,7 +5,7 @@
 // aggregate the files it changed for the footer.
 
 import type { Item } from './chat.svelte'
-import type { Attachment, Block, LoopStatus, ProjectInfo } from './types'
+import type { Attachment, Block, LoopStatus, ProjectInfo, ToolResult } from './types'
 import { fileChangesOf, type FileChange } from './toolMeta'
 
 export interface Turn {
@@ -44,7 +44,35 @@ export interface Turn {
 
 const isText = (b: Block): boolean => b.type === 'text' && !!b.text
 
-export function groupTurns(items: Item[]): Turn[] {
+// kunai's own chart tool (internal/chart). Named here rather than imported from
+// lib/chart so this module stays free of the renderer.
+export const CHART_TOOL = 'mcp__kunai__render_chart'
+
+/** What a block is as a chart: not one, drawn (the server accepted it), refused
+ *  (the server told the model what to fix), or pending (no answer yet). */
+export function chartState(b: Block, results: Record<string, ToolResult>): 'none' | 'drawn' | 'refused' | 'pending' {
+  if (b.type !== 'tool_use' || b.name !== CHART_TOOL) return 'none'
+  const r = b.id ? results[b.id] : undefined
+  if (!r) return 'pending'
+  return r.isError ? 'refused' : 'drawn'
+}
+
+/** A block that belongs in the reply as it reads: prose, or a chart. A chart
+ *  is part of the answer rather than a record of the work, so it is promoted
+ *  out of the collapsed activity and never hides behind a click. Only a chart
+ *  the server REFUSED stays in the activity, as an ordinary tool card. */
+function isReply(b: Block, results: Record<string, ToolResult>): boolean {
+  if (isText(b)) return true
+  const c = chartState(b, results)
+  return c === 'drawn' || c === 'pending'
+}
+
+/** A tool call that is part of the work (and so counts in the group). */
+function isWork(b: Block, results: Record<string, ToolResult>): boolean {
+  return b.type === 'tool_use' && !isReply(b, results)
+}
+
+export function groupTurns(items: Item[], results: Record<string, ToolResult> = {}): Turn[] {
   const turns: Turn[] = []
   let cur: Turn | null = null
   const start = (user?: string, userFiles?: Attachment[], userSeq?: number): Turn => {
@@ -102,20 +130,24 @@ export function groupTurns(items: Item[]): Turn[] {
       if (it.costUsd != null) t.costUsd = it.costUsd
     }
   }
-  for (const t of turns) finalize(t)
+  for (const t of turns) finalize(t, results)
   return turns
 }
 
-function finalize(t: Turn): void {
+function finalize(t: Turn, results: Record<string, ToolResult>): void {
   const blocks = t.blocks
   let lastTool = -1
-  for (let i = 0; i < blocks.length; i++) if (blocks[i].type === 'tool_use') lastTool = i
-  t.toolCalls = blocks.filter((b) => b.type === 'tool_use').length
+  for (let i = 0; i < blocks.length; i++) if (isWork(blocks[i], results)) lastTool = i
+  t.toolCalls = blocks.filter((b) => isWork(b, results)).length
+  // Charts the model drew BEFORE its last piece of work lead the answer, in the
+  // order drawn: the prose around them is collapsed with the activity, but the
+  // picture is the point and stays in view.
+  const charts = (bs: Block[]) => bs.filter((b) => chartState(b, results) !== 'none' && isReply(b, results))
   if (lastTool >= 0) {
-    t.activity = blocks.slice(0, lastTool + 1)
-    t.answer = blocks.slice(lastTool + 1).filter(isText)
+    t.activity = blocks.slice(0, lastTool + 1).filter((b) => !(chartState(b, results) !== 'none' && isReply(b, results)))
+    t.answer = [...charts(blocks.slice(0, lastTool + 1)), ...blocks.slice(lastTool + 1).filter((b) => isReply(b, results))]
   } else {
-    t.answer = blocks.filter(isText)
+    t.answer = blocks.filter((b) => isReply(b, results))
   }
   t.messages = t.activity.filter(isText).length
   const names: string[] = []
