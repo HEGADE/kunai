@@ -829,6 +829,63 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   **Telegram** gets the title and a markdown table of at most 15 rows inside
   the reply (`internal/telegram/chart.go`), under the strict policy too,
   since a chart is part of the answer rather than incidental spill.
+- `internal/delegate`, `internal/session/delegate.go`, `internal/server/delegate.go`:
+  **delegation**, the agent in one session handing a task to another account
+  or provider set up on this machine (Codex, Grok, GLM, another Claude
+  account) and getting the answer back as a tool result. It rests on a fact
+  kunai already had: a provider session IS the full Claude Code harness with
+  that provider's model as its brain, so a delegation is not a new kind of
+  agent but an ordinary session started from a tool call. The CLI's own
+  subagents only take Anthropic models, and routing Claude's own traffic
+  through a kunai proxy is ruled out because kunai never touches Claude's
+  login; this is how the model in front of you reaches a different one.
+  Three tools on the shared in-process `kunai` MCP server (the registry
+  render_chart uses): `list_delegates`, `delegate {account, model?, task,
+  cwd?, mode: read|edit, wait}` and `delegate_status {id}`. `delegate` is
+  AlwaysLoad and carries the one prompt line, which says when it helps (a
+  second opinion from a different model, a parallel read-only investigation,
+  a subscription with headroom) and that it is optional.
+  The child is made through the manager and `armSession` like any other
+  session, on the account's compiled profile with its provider env, and is
+  listed with `Meta.Parent` / `Meta.Delegate` (tagged from the registry, so
+  the tool_use id that started it is on the wire). **Read** mode takes the
+  reviewer's unattended read-only toolset (`reviewToolset`/`reviewReadable`).
+  **Edit** mode makes a new worktree of the caller's repository and allows
+  edits there with the shell withheld: unattended Bash can reach past the
+  worktree, and the worktree is the whole promise. Only a setup command the
+  project DECLARED is run for it, never a suggested one, since nobody is there
+  to see it first. A named provider model is baked into that child's env
+  only; pinning it on the provider would change its default for every later
+  session as a side effect of one tool call.
+  The rules, each pinned by a test: **depth one** (a session with a Parent is
+  never offered a `TopLevelOnly` tool, and the tools refuse a child anyway;
+  Parent rides `spawnSpec`, so an effort change or failover cannot lift it);
+  **no guests** (a session with a ToolGuard installed is refused at call
+  time, because a guard arrives long after the toolset was fixed);
+  **no fallback** (a signed-out or walled account IS the answer: the model
+  asked for that model, and an answer from a different one is a lie);
+  **stop cascades** (the manager's stop and close hooks reach the registry,
+  installed on every session at create so a respawned child keeps them);
+  **cost rolls up** (the child's turn cost is added to the parent's next turn
+  result and `SpentUSD`, once; an interrupted child's spend arrives AFTER the
+  stop settled the run and is billed late rather than dropped). Waiting is
+  bounded at 20 minutes, after which the call says "still running" with the
+  id; a child that dies without a result is noticed by a liveness tick rather
+  than waited out. The registry persists in `delegations.json`, and a run left
+  running by a restart is failed on load, never reported as working.
+  The answer is collected by a manager-level turn-result hook, not by
+  subscribing (a subscriber is dropped for lag, see answer.go) and not by
+  the session's answer hook (a respawn builds a new Session and would drop it).
+  The app draws a delegate call as a **card in the reply**, promoted out of
+  the collapsed activity like a chart and shown while the turn runs
+  ("Delegated to Codex · gpt-6.3-astra · Working 1:12"), with Open to the
+  child; the sidebar puts a child right after its parent. The guest page
+  gets no resolver, so a guest sees the card and no way into the owner's
+  other session. Proven end to end against a real CLI: a Claude session
+  delegated a read-only question to Codex gpt-6.3-astra, the child appeared
+  tagged with its parent, and the answer came back as the tool result.
+  Residue: a provider child's cost is the CLI's own estimate at the Claude
+  slot's prices, the same number every provider session already shows.
 - `internal/review`, `internal/ghapp`, `internal/server/prreview*.go`: **reviewing a
   pull request**. A review is an ORDINARY SESSION (same manager, same socket, same
   sidebar) given a detached worktree at the pull request's head, a prompt, and a
