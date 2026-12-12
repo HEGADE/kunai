@@ -53,6 +53,14 @@ pub fn answers_as_app(url: &str, secs: u32) -> bool {
     }
 }
 
+/// Whether something accepts a TCP connection on `addr`. A refusal (or an
+/// address this computer no longer has, a tailnet IP with Tailscale off) is
+/// nothing listening; only a connection that opens counts.
+pub fn listening(addr: &str) -> bool {
+    let Ok(a) = addr.parse::<std::net::SocketAddr>() else { return false };
+    std::net::TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok()
+}
+
 pub fn launchctl(args: &[&str]) -> Result<(), String> {
     let out = Command::new(LAUNCHCTL).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -61,6 +69,11 @@ pub fn launchctl(args: &[&str]) -> Result<(), String> {
     let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let msg = if msg.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { msg };
     Err(if msg.is_empty() { format!("exit {}", out.status.code().unwrap_or(-1)) } else { msg })
+}
+
+/// Whether launchd has `target` (gui/<uid>/<label>) loaded right now.
+pub fn is_loaded(target: &str) -> bool {
+    loaded(target)
 }
 
 fn loaded(target: &str) -> bool {
@@ -295,7 +308,14 @@ impl Sys for Mac {
             Ok(()) if appservice::status() == Status::RequiresApproval => Err(TURNED_OFF.into()),
             Ok(()) => {
                 // Started fresh, so it reads the options just written even
-                // when it was already registered and running.
+                // when it was already registered and running. A newly
+                // registered agent can take a moment to reach launchd, and a
+                // kickstart before then finds nothing to start, so it waits
+                // for it (WaitReady starts it again if this still misses).
+                let until = Instant::now() + Duration::from_secs(5);
+                while !loaded(&target) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
                 let _ = launchctl(&["kickstart", "-k", &target]);
                 Ok(())
             }
@@ -333,6 +353,10 @@ impl Sys for Mac {
 
     fn stats(&mut self, url: &str) -> Option<String> {
         get(url)
+    }
+
+    fn listening(&mut self, addr: &str) -> bool {
+        listening(addr)
     }
 
     fn pause(&mut self) {

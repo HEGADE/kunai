@@ -114,14 +114,20 @@ impl ServerSetup {
         ]
     }
 
-    fn running(at: Phase, phases: &[Phase], back: bool) -> Vec<AnyElement> {
+    fn running(at: Phase, phases: &[Phase], back: bool, doing: &'static str) -> Vec<AnyElement> {
         let title = if back { "Moving kunai back to the Terminal" } else { "Moving kunai into this app" };
         let mut list = div().flex().flex_col().gap(px(12.)).px(px(2.)).py(px(4.));
         for p in phases {
             let mark = if *p < at { Mark::Done } else if *p == at { Mark::Now } else { Mark::Later };
             list = list.child(step(&format!("phase-{p:?}"), mark, p.label(mark == Mark::Done, back)));
         }
-        vec![header(title, Some("A few seconds. Keep this window open until it is done.".into())).into_any_element(), list.into_any_element()]
+        let mut out = vec![header(title, Some("Usually a few seconds. Keep this window open until it is done.".into())).into_any_element(), list.into_any_element()];
+        // The step under way, so a wait that runs long reads as a wait.
+        if !doing.is_empty() {
+            out.push(hairline().into_any_element());
+            out.push(footer(Some(note(doing).into_any_element()), Vec::new()).into_any_element());
+        }
+        out
     }
 
     fn done(&self, sessions: bool, phone: Option<bool>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -156,12 +162,12 @@ impl ServerSetup {
             (Fail::Fresh, true) => ("kunai could not start", "Nothing was changed. The app tries again the next time it opens."),
             (Fail::Move, true) => (
                 "kunai stayed where it was",
-                "Everything was put back as it was, so kunai runs from the Terminal as before. The app offers the move again next time it opens.",
+                "Everything was put back as it was, so kunai runs from the Terminal as before. Try again moves it, and is safe to press as often as you like.",
             ),
             (Fail::Back, true) => ("kunai stayed in this app", "Everything was put back as it was, so kunai runs inside this app as before."),
             (Fail::Move, false) => (
                 "kunai may not be running",
-                "Not everything could be put back, so kunai may not be running right now. Nothing was deleted, and Details has the line that starts it again.",
+                "Not everything could be put back, so kunai may not be running right now. Nothing was deleted. Try again finishes the move; Details has the line that starts the old one instead.",
             ),
             (_, false) => ("kunai may not be running", "Not everything could be put back, so kunai may not be running right now. Nothing was deleted, and Details says what is left."),
         };
@@ -181,13 +187,14 @@ impl ServerSetup {
             out.push(parts::details_box(lines, command).into_any_element());
         }
         out.push(hairline().into_any_element());
-        out.push(
-            footer(
-                Some(parts::details_toggle(self.details, self.act(cx, ServerSetup::toggle_details)).into_any_element()),
-                vec![btn("ss-close", "Close", Kind::Plain, Self::closer())],
-            )
-            .into_any_element(),
-        );
+        // Moving in again is what fixed it on the Mac this was found on, so it
+        // is a button here rather than a trip to Settings. Moving back is not
+        // offered again from here: that sheet is one click away in Settings.
+        let mut buttons = vec![btn("ss-close", "Close", Kind::Plain, Self::closer())];
+        if kind != Fail::Back {
+            buttons.push(btn("ss-retry", "Try again", Kind::Solid, self.act(cx, ServerSetup::retry)));
+        }
+        out.push(footer(Some(parts::details_toggle(self.details, self.act(cx, ServerSetup::toggle_details)).into_any_element()), buttons).into_any_element());
         out
     }
 
@@ -284,7 +291,7 @@ impl ServerSetup {
         let parts: Vec<AnyElement> = match &view {
             View::Offer(_) => self.offer(cx),
             View::Waiting(_) => self.waiting(cx),
-            View::Running { at, phases, back } => Self::running(*at, phases, *back),
+            View::Running { at, phases, back, doing } => Self::running(*at, phases, *back, *doing),
             View::Done { sessions, phone } => self.done(*sessions, *phone, cx),
             View::Failed { kind, at, failure } => self.failed(*kind, *at, failure, cx),
             View::ClaudeMissing => Self::claude_missing(),

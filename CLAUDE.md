@@ -2852,6 +2852,23 @@ workspace and is not part of the Go build or the release workflow yet.
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not
   parse is ignored, never fatal.
+- **Moving an install.sh server into the app** (`src/local/handover.rs`,
+  `ui/serversetup/`) waits on the thing, never on a command having
+  returned. A move failed twice on a friend's Mac and worked on the third
+  try with nothing changed, which is the signature of races a first attempt
+  loses: `launchctl bootout` returning before launchd has taken the service
+  down (it is now polled, not read once), the old process holding the port
+  after it stops answering (WaitStopped also connects to every address it
+  bound and always runs, loaded or not), a server started into a held port
+  exiting and waiting out KeepAlive's 10s throttle (WaitReady kickstarts it
+  every 10s), and a first start in a new app outlasting 30s (now 90). A
+  rollback's bootstrap waits for the app's server to let go of the port and
+  retries. Move in from Settings and Try again on a failure run the check
+  "asked", so they always answer (they used to do nothing silently unless a
+  Terminal install was there to offer) and finish a half-done move on the
+  sheet. Each step's sentence (`Step::doing`) is shown while it runs.
+  Unproven on a real Mac with an old install; the fake in
+  `handover_tests.rs` carries each lag as a clock.
 - **Add a machine** (`ui/addmachine/`, `src/remote/`): installs kunai on
   another computer over SSH (pure-Rust `russh`), host key trusted on first
   use and kept in the app's own known_hosts, the installer carried inside
