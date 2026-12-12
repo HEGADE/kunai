@@ -21,6 +21,7 @@ pub mod perf;
 pub mod privacy;
 pub mod remote;
 pub mod sound;
+pub mod telemetry;
 pub mod theme;
 pub mod ui;
 pub mod update;

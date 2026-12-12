@@ -292,6 +292,12 @@ pub fn run() {
         if !opts_fixture || std::env::var_os("KUNAI_DESKTOP_UPDATE_PREVIEW").is_some() {
             crate::update::start(cx);
         }
+        // The anonymous install count (src/telemetry.rs), in the background.
+        // Not over the fixture either: CI launches that to prove the app
+        // opens, and a runner is not an install.
+        if !opts_fixture {
+            crate::telemetry::start();
+        }
         // The menu bar, last: it reads each item's shortcut from the keymap,
         // so every key above has to be bound first.
         crate::menus::install(cx);
