@@ -27,10 +27,12 @@ impl SettingsView {
             online,
             stats: online.then(|| stats.clone()),
         };
+        // Offline one listed before an online one, as a hub can: the tree
+        // must still put it last.
         self.machines = vec![
             machine("macbook", "MacBook", "https://macbook.example.ts.net:8443", true, true),
-            machine("linux", "linux", "https://linux.example.ts.net:8443", false, true),
             machine("ubuntu", "ubuntu", "https://ubuntu.example.ts.net:8443", false, false),
+            machine("linux", "linux", "https://linux.example.ts.net:8443", false, true),
         ];
         self.machines_loaded = true;
         self.seed_fixture_state();

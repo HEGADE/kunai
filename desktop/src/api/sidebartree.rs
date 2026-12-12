@@ -160,6 +160,29 @@ fn flatten(t: T, machine: &str, depth: usize, rails: Vec<bool>, out: &mut Vec<Ro
     }
 }
 
+/// Where a machine sorts: this machine, then the ones that answer, then the
+/// ones that do not. An offline machine has nothing to open, so it must never
+/// sit between two that do.
+pub fn machine_band(is_self: bool, offline: bool) -> u8 {
+    if is_self {
+        0
+    } else if offline {
+        2
+    } else {
+        1
+    }
+}
+
+/// Puts machines in the order every list of them shows: by `machine_band`,
+/// and in the order they came within a band (the sort is stable).
+/// `facts` answers (is this machine, is offline) for each.
+pub fn in_machine_order<T>(items: &mut [T], facts: impl Fn(&T) -> (bool, bool)) {
+    items.sort_by_key(|m| {
+        let (is_self, offline) = facts(m);
+        machine_band(is_self, offline)
+    });
+}
+
 /// The whole list. `show_all` holds the folders opened past their newest few.
 pub fn tree(machines: &[MachineIn], o: &Overrides, show_all: &HashSet<String>, now_ms: i64) -> Vec<Row> {
     let mut out = Vec::new();
@@ -169,6 +192,9 @@ pub fn tree(machines: &[MachineIn], o: &Overrides, show_all: &HashSet<String>, n
         }
         return out;
     }
+    // The hub's key is empty: it is the machine this window's server runs on.
+    let mut machines: Vec<&MachineIn> = machines.iter().collect();
+    in_machine_order(&mut machines, |m| (m.key.is_empty(), m.offline));
     for m in machines {
         flatten(machine_tree(m, o, show_all, now_ms), &m.key, 0, vec![], &mut out);
     }
@@ -242,10 +268,18 @@ pub fn fixture(now_ms: i64) -> Vec<MachineIn> {
         let live: Vec<LiveRow> = metas.iter().map(|m| LiveRow { meta: m, row: live_row(m, name), looping: false }).collect();
         build(&live, hist, name, now_ms)
     };
+    // In the order the hub lists them, offline one first: the tree must still
+    // put it last. The long name is the one a hover + used to sit on.
     vec![
-        MachineIn { key: "".into(), label: "MacBook".into(), offline: false, laptop: true, sidebar: side(&mac_meta, &mac_hist, "MacBook") },
-        MachineIn { key: "linux".into(), label: "linux".into(), offline: false, laptop: false, sidebar: side(&linux_meta, &linux_hist, "linux") },
+        MachineIn {
+            key: "".into(),
+            label: "subrahmanyas-MacBook-Pro".into(),
+            offline: false,
+            laptop: true,
+            sidebar: side(&mac_meta, &mac_hist, "MacBook"),
+        },
         MachineIn { key: "ubuntu".into(), label: "ubuntu".into(), offline: true, laptop: false, sidebar: Sidebar::default() },
+        MachineIn { key: "linux".into(), label: "linux".into(), offline: false, laptop: false, sidebar: side(&linux_meta, &linux_hist, "linux") },
     ]
 }
 
@@ -260,8 +294,8 @@ mod tests {
         assert_eq!(
             ids(&t),
             [
-                "M:MacBook", "F:kanji", "m-kanji", "k1", "k2", "+2", "F:kunai", "F:pattaya", "F:Other", "M:linux",
-                "F:whisper-master", "s1", "w1", "w2", "M:ubuntu"
+                "M:subrahmanyas-MacBook-Pro", "F:kanji", "m-kanji", "k1", "k2", "+2", "F:kunai", "F:pattaya", "F:Other",
+                "M:linux", "F:whisper-master", "s1", "w1", "w2", "M:ubuntu"
             ]
         );
     }
@@ -305,6 +339,34 @@ mod tests {
                 Node::More { hidden, all, .. } => if *all { "fewer".into() } else { format!("+{hidden}") },
             })
             .collect()
+    }
+
+    #[test]
+    fn this_machine_then_online_then_offline_whatever_order_they_came_in() {
+        // (name, is self, offline), as a hub might list them.
+        let mut v = vec![("ubuntu", false, true), ("pi", false, true), ("linux", false, false), ("mac", true, false), ("nas", false, false)];
+        in_machine_order(&mut v, |m| (m.1, m.2));
+        let names: Vec<&str> = v.iter().map(|m| m.0).collect();
+        assert_eq!(names, ["mac", "linux", "nas", "ubuntu", "pi"], "stable within a band");
+        // This machine leads even when it is the one not answering.
+        let mut v = vec![("linux", false, false), ("mac", true, true)];
+        in_machine_order(&mut v, |m| (m.1, m.2));
+        assert_eq!(v[0].0, "mac");
+        assert!(machine_band(true, true) < machine_band(false, false));
+        assert!(machine_band(false, false) < machine_band(false, true));
+    }
+
+    #[test]
+    fn the_tree_puts_an_offline_machine_last() {
+        let mut off = machine("ubuntu", vec![]);
+        off.offline = true;
+        let t = tree(
+            &[machine("", vec![]), off, machine("linux", vec![group("w", past(1), NOW)])],
+            &Overrides::default(),
+            &HashSet::new(),
+            NOW,
+        );
+        assert_eq!(ids(&t), ["M:", "M:linux", "F:w", "p0", "M:ubuntu"]);
     }
 
     #[test]

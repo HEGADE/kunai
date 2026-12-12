@@ -87,6 +87,10 @@ pub fn rows(machines: &[TreeMachine], current: &str, folds: &Folds) -> Vec<Row> 
     for ((depth, rails), tab) in kids(0, APP_PAGES.len()).zip(APP_PAGES) {
         out.push(Row { node: Node::Page { machine: None, tab }, depth, rails, kids: false });
     }
+    // This machine, then the ones that answer, then the ones that do not:
+    // the same order as the sidebar's.
+    let mut machines: Vec<&TreeMachine> = machines.iter().collect();
+    crate::api::sidebartree::in_machine_order(&mut machines, |m| (m.is_self, !m.online));
     for m in machines {
         let open = folds.is_open(&m.id, current);
         out.push(Row {
@@ -143,6 +147,20 @@ mod tests {
         let after_linux: Vec<_> = rows.iter().skip_while(|r| !matches!(&r.node, Node::Machine { id, .. } if id == "linux")).collect();
         assert!(matches!(after_linux[1].node, Node::Machine { ref id, .. } if id == "ubuntu"));
         assert!(!after_linux[0].kids);
+    }
+
+    #[test]
+    fn an_offline_machine_sorts_last() {
+        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: false, is_self };
+        let given = [m("ubuntu", false, false), m("linux", true, false), m("macbook", true, true)];
+        let order: Vec<String> = rows(&given, "macbook", &Folds::default())
+            .into_iter()
+            .filter_map(|r| match r.node {
+                Node::Machine { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["macbook", "linux", "ubuntu"]);
     }
 
     #[test]

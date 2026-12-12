@@ -26,6 +26,32 @@ const INDENT: f32 = 26.;
 const GUIDE_X: f32 = 15.;
 const ROW_H: f32 = 28.;
 
+/// The right end of a machine or folder row: what it says at rest (a count,
+/// "offline", "2 working") and, on hover, the + in the same place. The + is
+/// laid out in the row, not floated over it: the slot is always at least as
+/// wide as the + (with its gap), so the name and the reachability dot stop
+/// short of it in every state instead of running underneath it.
+fn actions_slot(group: &'static str, rest: Option<Div>, plus: Option<Stateful<Div>>) -> Div {
+    let has_plus = plus.is_some();
+    div()
+        .ml_auto()
+        .pl(px(8.))
+        .flex_none()
+        .relative()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .when(has_plus, |d| d.min_w(px(8. + PLUS_W)))
+        .children(rest.map(|r| if has_plus { r.group_hover(group, |s| s.invisible()) } else { r }))
+        .children(plus.map(|p| {
+            // Out by 4px into the row's 8px padding, where it always sat.
+            div().absolute().right(px(-4.)).top(px((ROW_H - PLUS_W) / 2.)).invisible().group_hover(group, |s| s.visible()).child(p)
+        }))
+}
+
+const PLUS_W: f32 = 20.;
+
 impl Shell {
     /// Opens or closes a machine or folder, and remembers that it was by hand.
     fn toggle_open(&mut self, key: String, open_now: bool, cx: &mut Context<Self>) {
@@ -176,6 +202,18 @@ impl Shell {
         let dot = div().size(px(6.)).flex_none().rounded_full().ml(px(7.));
         let dot = if offline { dot.border(px(1.2)).border_color(theme::calm().faint) } else { dot.bg(theme::calm().ok) };
         let m = machine.clone();
+        let plus = super::no_drag(div().id(SharedString::from(format!("mh-new-{key}"))))
+            .size(px(20.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|s| s.bg(selected()))
+            .child(ico("plus", 12., t.text2))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.new_session_in(m.clone(), None, window, cx);
+            }));
         div()
             .id(SharedString::from(format!("mh-{key}")))
             .group("mh")
@@ -201,25 +239,7 @@ impl Shell {
                     .child(label),
             )
             .child(dot)
-            .children(right.map(|(s, c)| {
-                div().ml_auto().pl(px(8.)).flex_none().text_size(px(11.5)).text_color(c).group_hover("mh", |s| s.invisible()).child(s)
-            }))
-            .child(
-                div().absolute().right(px(4.)).top(px(4.)).invisible().group_hover("mh", |s| s.visible()).child(
-                    super::no_drag(div().id(SharedString::from(format!("mh-new-{key}"))))
-                        .size(px(20.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(|s| s.bg(selected()))
-                        .child(ico("plus", 12., t.text2))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.new_session_in(m.clone(), None, window, cx);
-                        })),
-                ),
-            )
+            .child(actions_slot("mh", right.map(|(s, c)| div().text_size(px(11.5)).text_color(c).child(s)), Some(plus)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_open(key.clone(), open, cx)))
             .into_any_element()
     }
@@ -240,6 +260,20 @@ impl Shell {
     ) -> AnyElement {
         let t = theme::calm();
         let new_id = SharedString::from(format!("fh-new-{key}"));
+        let plus = path.map(|path| {
+            super::no_drag(div().id(new_id))
+                .size(px(20.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(selected()))
+                .child(ico("plus", 12., t.text2))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.new_session_in(machine.clone(), Some(path.clone()), window, cx);
+                }))
+        });
         div()
             .id(SharedString::from(format!("fh-{key}")))
             .group("fh")
@@ -265,33 +299,7 @@ impl Shell {
                     .text_color(if open { t.text } else { t.text2 })
                     .child(label),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .pl(px(8.))
-                    .text_size(px(11.5))
-                    .text_color(t.text3)
-                    .when(path.is_some(), |d| d.group_hover("fh", |s| s.invisible()))
-                    .child(count.to_string()),
-            )
-            .when_some(path, |d, path| {
-                d.child(
-                    div().absolute().right(px(4.)).top(px(4.)).invisible().group_hover("fh", |s| s.visible()).child(
-                        super::no_drag(div().id(new_id))
-                            .size(px(20.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(selected()))
-                            .child(ico("plus", 12., t.text2))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.new_session_in(machine.clone(), Some(path.clone()), window, cx);
-                            })),
-                    ),
-                )
-            })
+            .child(actions_slot("fh", Some(div().text_size(px(11.5)).text_color(t.text3).child(count.to_string())), plus))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_open(key.clone(), open, cx)))
             .into_any_element()
     }
