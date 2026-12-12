@@ -140,6 +140,9 @@ func startNode(ctx context.Context, cfg *server.Config, name string) *tailnode.N
 		name = tailnode.DefaultHostname(server.Channel())
 	}
 	node := tailnode.New(tailnode.Dir(cfg.DataDir), name)
+	if tailnode.WantTagged(cfg.DataDir) {
+		node.SetTags([]string{tailnode.Tag})
+	}
 	if err := node.Start(ctx); err != nil {
 		log.Printf("%v; continuing without it", err)
 		return nil

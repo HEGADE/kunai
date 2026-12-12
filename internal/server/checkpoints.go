@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +21,27 @@ import (
 type checkpointManager struct {
 	mu   sync.Mutex
 	byID map[string][]checkpointEntry
+
+	// skipped says why a turn has NO checkpoint, so undo can say so instead of a
+	// bare "no checkpoint". inflight is the one-capture-per-session guard; warned
+	// keeps the oversize explanation to one log line per session.
+	skipped  map[string]map[uint64]string
+	inflight map[string]bool
+	warned   map[string]bool
+
+	// snap and survey are checkpoint.Capture and checkpoint.Survey, injectable so a
+	// test can hold a capture open without a slow repository.
+	snap   func(ctx context.Context, dir string, ref checkpoint.Ref, msg string) (checkpoint.Ref, error)
+	survey func(dir string, n int) []checkpoint.DirSize
 }
+
+// captureTimeout bounds one pre-turn snapshot. The turn waits for it, since the
+// snapshot has to be the state BEFORE the CLI can edit anything, and at the
+// deadline the git children are KILLED rather than left running: a snapshot that
+// finished after the turn had started would not be the pre-turn state anyway, and
+// the old "proceed without waiting" left a `git add -A` over 90GB running in the
+// background on every turn until the machine ran out of memory.
+const captureTimeout = 20 * time.Second
 
 // checkpointEntry maps a turn (its user-message Seq) to the pre-turn snapshot ref.
 type checkpointEntry struct {
@@ -29,35 +51,110 @@ type checkpointEntry struct {
 }
 
 func newCheckpointManager() *checkpointManager {
-	return &checkpointManager{byID: map[string][]checkpointEntry{}}
+	return &checkpointManager{
+		byID:     map[string][]checkpointEntry{},
+		skipped:  map[string]map[uint64]string{},
+		inflight: map[string]bool{},
+		warned:   map[string]bool{},
+		snap:     checkpoint.Capture,
+		survey:   checkpoint.Survey,
+	}
 }
 
 // capture is the session's pre-turn hook: snapshot the working tree BEFORE the CLI
 // gets the prompt, so the checkpoint is the true pre-turn state. It runs on the
-// turn-start path, so a git failure or a slow repo must never block the turn: the
-// snapshot happens in a goroutine and the turn proceeds after a bounded wait (in the
-// normal case the snapshot is done in tens of milliseconds). Only for git repos.
+// turn-start path, so it is bounded by captureTimeout and every way it can fail
+// leaves the turn going with no checkpoint, recorded as such (skip). In the normal
+// case the snapshot is done in tens of milliseconds. Only for git repos.
+//
+// One capture per session at a time: if one is still running when the next turn
+// starts, the new turn is skipped rather than stacking a second git on the first.
 func (m *checkpointManager) capture(id, cwd string, seq uint64) {
 	if cwd == "" || !checkpoint.IsRepo(cwd) {
 		return
 	}
+	m.mu.Lock()
+	if m.inflight[id] {
+		m.mu.Unlock()
+		log.Printf("checkpoint: %s turn %d skipped: the previous snapshot is still running", id, seq)
+		m.skip(id, seq, "the previous turn's snapshot was still running")
+		return
+	}
+	m.inflight[id] = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.inflight, id)
+		m.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), captureTimeout)
+	defer cancel()
 	ref := checkpoint.RefFor(id, seq)
-	done := make(chan struct{})
+	_, err := m.snap(ctx, cwd, ref, fmt.Sprintf("kunai turn %d", seq))
+	switch {
+	case err == nil:
+		m.record(id, seq, ref)
+	case checkpoint.IsTooLarge(err):
+		m.skip(id, seq, "the folder has too many new or changed files to snapshot; gitignore build output to get undo back")
+		m.explainOversize(id, cwd, err)
+	case ctx.Err() != nil:
+		log.Printf("checkpoint: %s turn %d skipped: snapshot took over %s and was stopped", id, seq, captureTimeout)
+		m.skip(id, seq, "the snapshot took too long and was stopped")
+	default:
+		log.Printf("checkpoint: capture %s turn %d: %v", id, seq, err)
+		m.skip(id, seq, "the snapshot failed")
+	}
+}
+
+// explainOversize logs, once per session, which directories made the capture too
+// large, so the owner knows what to gitignore. The refusal stops counting at the
+// cap and so names only the first offender in path order; this measures the
+// whole thing (listing and stat only, bounded, background priority) to name the
+// biggest, and runs off the turn path so the turn does not wait on it.
+func (m *checkpointManager) explainOversize(id, cwd string, err error) {
+	m.mu.Lock()
+	if m.warned[id] {
+		m.mu.Unlock()
+		return
+	}
+	m.warned[id] = true
+	m.mu.Unlock()
 	go func() {
-		defer close(done)
-		if _, err := checkpoint.Capture(cwd, ref, fmt.Sprintf("kunai turn %d", seq)); err != nil {
-			log.Printf("checkpoint: capture %s turn %d: %v", id, seq, err)
+		top := m.survey(cwd, 5)
+		if len(top) == 0 {
+			log.Printf("checkpoint: %s: undo is off for this session: %v", id, err)
 			return
 		}
-		m.record(id, seq, ref)
+		names := make([]string, len(top))
+		for i, d := range top {
+			names[i] = d.String()
+		}
+		log.Printf("checkpoint: %s: undo is off for this session: %s has more than %d MB or %d files of new or changed content beyond HEAD; largest: %s (gitignore these to get undo back)",
+			id, cwd, checkpoint.MaxCaptureBytes>>20, checkpoint.MaxCaptureFiles, strings.Join(names, ", "))
 	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		// Pathological (a huge or hung repo). Let the turn go; the snapshot, if it
-		// ever finishes, records itself. Better a turn with no checkpoint than a hang.
-		log.Printf("checkpoint: capture slow for %s turn %d; proceeding without waiting", id, seq)
+}
+
+// skip records that a turn has no checkpoint, and why.
+func (m *checkpointManager) skip(id string, seq uint64, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.skipped[id] == nil {
+		m.skipped[id] = map[uint64]string{}
 	}
+	m.skipped[id][seq] = reason
+}
+
+// missing is what undo says about a turn with no checkpoint: the reason it was
+// skipped when that is known, else the plain fact.
+func (m *checkpointManager) missing(id string, seq uint64) string {
+	m.mu.Lock()
+	reason := m.skipped[id][seq]
+	m.mu.Unlock()
+	if reason == "" {
+		return "no checkpoint for that turn"
+	}
+	return "no checkpoint for that turn: " + reason
 }
 
 func (m *checkpointManager) record(id string, seq uint64, ref checkpoint.Ref) {
@@ -130,6 +227,8 @@ func (m *checkpointManager) refForSeq(id, cwd string, seq uint64) (checkpoint.Re
 func (m *checkpointManager) forget(id string) {
 	m.mu.Lock()
 	delete(m.byID, id)
+	delete(m.skipped, id)
+	delete(m.warned, id)
 	m.mu.Unlock()
 }
 
@@ -177,7 +276,7 @@ func (s *Server) handleRevertPreview(w http.ResponseWriter, r *http.Request) {
 	seq, _ := strconv.ParseUint(r.URL.Query().Get("seq"), 10, 64)
 	ref, found := s.checkpoints.refForSeq(id, sess.Cwd, seq)
 	if !found {
-		writeErr(w, http.StatusBadRequest, "no checkpoint for that turn")
+		writeErr(w, http.StatusBadRequest, s.checkpoints.missing(id, seq))
 		return
 	}
 	changed, removed, err := checkpoint.Preview(sess.Cwd, ref)
@@ -227,7 +326,11 @@ func (s *Server) handleRevert(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if ref == "" {
-		writeErr(w, http.StatusBadRequest, "no checkpoint for that turn")
+		msg := "no checkpoint for that turn"
+		if s.checkpoints != nil {
+			msg = s.checkpoints.missing(id, body.Seq)
+		}
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
 

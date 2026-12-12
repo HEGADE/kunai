@@ -1,6 +1,8 @@
 package usagestats
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -131,7 +133,19 @@ var builtin = map[string]Rate{
 // machine can price anything itself, and anything still unlisted stays UNPRICED
 // rather than guessed. The honesty rule is unchanged; only the source of truth
 // is extensible.
-type Table struct{ extra map[string]Rate }
+type Table struct {
+	extra map[string]Rate
+	// fingerprint names the rates in force, built-in and overridden. X-ray
+	// prices calls as it reads them, so an index built under other rates is
+	// rebuilt rather than mixed with this one.
+	fingerprint string
+}
+
+func (t *Table) fingerprintRates() {
+	b, _ := json.Marshal([]map[string]Rate{builtin, t.extra})
+	sum := sha256.Sum256(b)
+	t.fingerprint = hex.EncodeToString(sum[:8])
+}
 
 // pricingFile is where a machine keeps its own rates:
 //
@@ -146,6 +160,12 @@ const pricingFile = "pricing.json"
 // normal case and not an error; a malformed one is ignored rather than fatal,
 // because a typo in an optional override must not take the page down.
 func LoadTable(dataDir string) *Table {
+	t := loadTable(dataDir)
+	t.fingerprintRates()
+	return t
+}
+
+func loadTable(dataDir string) *Table {
 	t := &Table{}
 	if dataDir == "" {
 		return t

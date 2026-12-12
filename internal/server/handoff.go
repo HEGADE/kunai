@@ -66,6 +66,12 @@ func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The terminal's `claude` is still running now and exits a few seconds
+	// later, after the link has already opened. Opening it must not warn that
+	// the conversation is open in a terminal: that terminal is the one handing
+	// it over (see elsewhere.go).
+	s.dual.noteHandoff(id)
+
 	out := handoffReply{ID: id, Cwd: cwd, URL: s.resumeURL(id, cwd)}
 
 	// Already open here: hand back its link rather than telling somebody their own

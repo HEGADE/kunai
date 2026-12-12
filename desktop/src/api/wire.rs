@@ -36,6 +36,9 @@ pub struct AppEvent {
 
     // queued / unqueued
     pub queue_id: String,
+    /// queued: re-announced once Send now handed it to the running turn (it
+    /// can no longer be cancelled). user: that message, read mid-turn.
+    pub steer: bool,
 
     // delta / thinking / user
     pub text: String,
@@ -76,6 +79,8 @@ pub struct AppEvent {
     pub truncated: bool,
 
     pub parent_tool_use_id: String,
+    /// A nested assistant frame: when it arrived (unix ms, server clock).
+    pub at: i64,
 
     // agents / hello
     pub agents: Vec<AgentInfo>,
@@ -86,6 +91,8 @@ pub struct AppEvent {
 
     // error / failover (why a failover stopped without moving the session)
     pub message: String,
+    /// error: where the fix lives ("accounts": Settings > Accounts).
+    pub fix: String,
 
     // hello / failover: "deciding" while auto-failover looks for an account
     // with headroom, else empty.
@@ -94,6 +101,25 @@ pub struct AppEvent {
     // hello / account_pending: the account a switch waits to move the session
     // to once it has finished what it is doing; empty when none waits.
     pub pending_cli: String,
+
+    // hello / elsewhere: the conversation is also open in another `claude`
+    // process, so the session holds its prompts. Absent on an `elsewhere`
+    // event means the hold was released.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// Another process that has the same conversation open: the server's
+/// `session.Elsewhere`, on a socket event and on a refused resume.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Elsewhere {
+    /// An interactive terminal `claude`; otherwise another program driving
+    /// the CLI (a `claude -p`, another kunai).
+    pub terminal: bool,
+    pub pid: i64,
+    /// How long ago that process was last active, measured on the server when
+    /// it answered; 0 when unknown.
+    pub ago_ms: i64,
 }
 
 impl AppEvent {
@@ -111,6 +137,10 @@ pub struct AppBlock {
     pub id: String,
     pub name: String,
     pub input: Option<Value>,
+    /// Not on the wire: a nested block's arrival (unix ms, server clock),
+    /// copied from its frame so a trace can time each step.
+    #[serde(skip)]
+    pub at: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -138,6 +168,10 @@ pub struct AgentInfo {
     pub kind: String,
     pub background: bool,
     pub elapsed_ms: i64,
+    /// When the board first heard of it (unix ms, server clock).
+    pub started_at: i64,
+    /// task_progress: tool calls so far.
+    pub tools: i64,
     pub running: bool,
 }
 
@@ -278,6 +312,11 @@ impl Command {
     pub fn answer(request_id: impl Into<String>, answers: std::collections::BTreeMap<String, String>) -> Self {
         Command { answers: Some(answers), ..Command::permission(request_id, true, false) }
     }
+    /// What the web's ChatConnection.sendNow sends: hand a queued prompt to the
+    /// running turn, which reads it at its next step.
+    pub fn send_now(queue_id: impl Into<String>) -> Self {
+        Command { t: "send_now".into(), queue_id: queue_id.into(), ..Default::default() }
+    }
     /// What the web's ChatConnection.cancelQueued sends.
     pub fn cancel_queued(queue_id: impl Into<String>) -> Self {
         Command { t: "cancel_queued".into(), queue_id: queue_id.into(), ..Default::default() }
@@ -340,6 +379,16 @@ pub struct HistoryEntry {
     pub review: bool,
     pub snoozed_until: i64,
     pub snoozed_at: i64,
+    /// The folder it ran in is gone (a test probe, usually): not shown.
+    pub cwd_gone: bool,
+}
+
+/// A model-tagged capacity, so a delayed stats update cannot resize a new model.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProviderContextWindow {
+    pub model: String,
+    pub window: i64,
 }
 
 /// GET /api/stats, the few fields the shell shows.
@@ -351,6 +400,7 @@ pub struct Stats {
     pub model_versions: std::collections::HashMap<String, String>,
     /// Provider name -> the model it serves ("Codex" -> "gpt-5.4").
     pub provider_models: std::collections::HashMap<String, String>,
+    pub provider_context_windows: std::collections::HashMap<String, ProviderContextWindow>,
     /// Provider name -> which product it is ("codex", "grok", "glm", "kimi").
     pub provider_kinds: std::collections::HashMap<String, String>,
 }
@@ -406,6 +456,21 @@ pub struct CreateSession {
     /// The upstream model to run when `cli` names a provider (glm-5.4).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider_model: String,
+    /// Ask the server to refuse a resume, saying why, when the conversation
+    /// is open in another `claude` process right now (rest::OpenElsewhere).
+    #[serde(skip_serializing_if = "is_false")]
+    pub check_elsewhere: bool,
+    /// "Open anyway": resume although another process has it open.
+    #[serde(skip_serializing_if = "is_false")]
+    pub ignore_elsewhere: bool,
+    /// "Open a copy": continue `resume` as a fork under a new id, so the
+    /// original transcript is never written by this session.
+    #[serde(skip_serializing_if = "is_false")]
+    pub fork: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[cfg(test)]

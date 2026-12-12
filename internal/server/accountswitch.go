@@ -191,6 +191,7 @@ func (s *Server) moveSession(ctx context.Context, id string, target CLIProfile, 
 	if spawnModel != "" {
 		model = spawnModel
 	}
+	target = s.prepareCodexProfile(ctx, target)
 	restarted, err := s.mgr.RestartWithAccountModel(ctx, id, target.Name, target.Bin, target.effectiveEnv(), model, loadTranscriptTurns)
 	if err != nil {
 		return nil, err

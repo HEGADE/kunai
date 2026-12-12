@@ -284,7 +284,7 @@ impl SettingsView {
         let mut group = rows::group();
         let jobs = self.sched.jobs.clone();
         if jobs.is_empty() && !open {
-            group = group.child(rows::row(true).child(rows::quiet(if self.sched.loaded { "Nothing scheduled" } else { "Reading the schedules\u{2026}" })));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet(if self.sched.loaded { "Nothing scheduled" } else { "Reading the schedules\u{2026}" })));
         }
         for (i, job) in jobs.iter().enumerate() {
             let failed = job.last_status.starts_with("error");
@@ -305,7 +305,7 @@ impl SettingsView {
                     .id(SharedString::from(format!("job-{i}")))
                     .cursor_pointer()
                     .hover(|s| s.bg(look().flow_bg))
-                    .child(rows::icon_cell(rows::ico("clock-counter-clockwise", 15., l.text2)))
+                    .child(rows::icon_cell(rows::line_icon("line-clock")))
                     .child(rows::label(if job.name.is_empty() { "Scheduled prompt".to_string() } else { job.name.clone() }).when(!job.enabled, |d| d.text_color(l.text2)))
                     .child(col)
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_schedule(edit.clone(), window, cx))),

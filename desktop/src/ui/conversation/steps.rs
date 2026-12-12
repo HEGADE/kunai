@@ -86,7 +86,7 @@ impl ConversationView {
                         .into_any_element(),
                 );
                 if step_open {
-                    rows.push(self.render_step_detail(ix, k, si, s, t, window, cx));
+                    rows.push(self.render_step_detail(ix, si, s, t, window, cx));
                 }
             }
         }
@@ -117,7 +117,6 @@ impl ConversationView {
     pub(super) fn render_step_detail(
         &mut self,
         ix: usize,
-        k: (u64, usize, usize),
         si: usize,
         s: &Step,
         t: &Theme,
@@ -127,7 +126,7 @@ impl ConversationView {
         let base = 1000 + si * 10;
         let body = tools::body(&s.body, &self.sel, (ix, base), t);
         let output: AnyElement = match &s.output {
-            Some(out) => self.render_output(ix, k, base + 5, out, t, window, cx),
+            Some(out) => self.render_output(ix, base + 5, out, t, window, cx),
             None if self.conversation.running => div()
                 .flex()
                 .items_center()
@@ -160,18 +159,18 @@ impl ConversationView {
     pub(super) fn render_output(
         &mut self,
         ix: usize,
-        k: (u64, usize, usize),
         key: usize,
         out: &StepOutput,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let lines: Vec<&str> = if out.text.is_empty() { Vec::new() } else { out.text.split('\n').collect() };
-        let full = self.full_output.contains(&k);
-        let clamped = !full && lines.len() > tools::OUTPUT_LINES;
-        let shown = if clamped { lines[..tools::OUTPUT_LINES].join("\n") } else { out.text.to_string() };
-        let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(tools::output_bar(out, lines.len(), t));
+        // All of it, in a box that stops growing at tools::OUTPUT_LINES lines
+        // and scrolls inside (scrollbox.rs). It used to show the first lines
+        // and a "Show more" that grew the box to the whole output, which
+        // nothing could scroll.
+        let lines = if out.text.is_empty() { 0 } else { out.text.split('\n').count() };
+        let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(tools::output_bar(out, lines, t));
         if let Some(path) = &out.image {
             col = col.child(self.picture(path, path, true, window, cx));
         } else if out.text.trim().is_empty() {
@@ -181,35 +180,27 @@ impl ConversationView {
                 div()
                     .w_full()
                     .rounded(px(8.))
-                    .bg(rgb(parts::DEL_BG))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .font_family(theme::MONO)
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
-                    .text_color(rgb(parts::DEL_T))
-                    .child(markdown::selectable_text(&self.sel, (ix, key), shown, None))
+                    .bg(theme::calm().del_bg)
+                    .overflow_hidden()
+                    .child(
+                        scroll_box(
+                            format!("err-{ix}-{key}"),
+                            Some(tools::MONO_MAX_H),
+                            div()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .whitespace_nowrap()
+                                .child(markdown::selectable_text(&self.sel, (ix, key), out.text.trim_end_matches('\n').to_string(), None)),
+                        )
+                        .font_family(theme::MONO)
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(theme::calm().del_ink),
+                    )
                     .into_any_element()
             } else {
-                tools::mono_box(&self.sel, (ix, key), None, &shown, t)
+                tools::mono_box(&self.sel, (ix, key), None, &out.text, t)
             });
-            if lines.len() > tools::OUTPUT_LINES {
-                let label = if clamped { format!("Show {} more lines", lines.len() - tools::OUTPUT_LINES) } else { "Collapse".into() };
-                col = col.child(
-                    div()
-                        .id(ElementId::NamedInteger("more".into(), key as u64))
-                        .text_size(px(12.5))
-                        .text_color(t.run)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.8))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            Self::toggle_in(&mut this.full_output, k);
-                            this.list.remeasure_items(ix..ix + 1);
-                            cx.notify();
-                        })),
-                );
-            }
         }
         if out.truncated {
             col = col.child(div().text_size(px(12.)).text_color(t.text3).child("output truncated"));

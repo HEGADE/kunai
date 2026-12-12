@@ -9,7 +9,7 @@ use crate::api::chat::project_name;
 use crate::api::socket::ConnStatus;
 use crate::model::SessionState;
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, Rgba, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, Rgba, Window, div, prelude::*, px};
 
 impl Shell {
     /// The open session's (title, project, status line, status colour).
@@ -152,7 +152,7 @@ impl Shell {
                     .text_color(t.text2)
                     .when(dot, |d| {
                         // The 7px dot with its 3px soft ring.
-                        let ring = if color == t.run { t.run_soft } else { rgb(0xf6e3cf) };
+                        let ring = if color == t.run { t.run_soft } else { t.ask_ring };
                         d.child(
                             div()
                                 .size(px(13.))
@@ -167,6 +167,7 @@ impl Shell {
                     .child(text),
             );
         }
+        right = right.child(self.theme_button(cx));
         if session {
             right = right.children(self.render_actions(cx));
         }
@@ -262,5 +263,28 @@ impl Shell {
                 cx.stop_propagation();
                 this.close_tab(&sid, cx);
             }))
+    }
+
+    /// The moon (in light) or the sun (in dark): the other appearance, one
+    /// click away on every screen.
+    fn theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::calm();
+        let glyph = if t.dark { "sun" } else { "moon" };
+        no_drag(div().id("theme-toggle"))
+            .relative()
+            .size(px(30.))
+            .flex_none()
+            .rounded_full()
+            .border_1()
+            .border_color(t.line_strong)
+            .bg(t.box_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::calm().sunk))
+            .child(ico(glyph, 15., t.text2))
+            .child(self.reveal_anchor())
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.switch_theme(window, cx)))
     }
 }

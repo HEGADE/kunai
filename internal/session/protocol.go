@@ -58,6 +58,11 @@ type AppEvent struct {
 	// "queued" / "unqueued": a prompt parked until the current turn ends. It is
 	// unqueued when it starts running (a "user" event follows) or is cancelled.
 	QueueID string `json:"queue_id,omitempty"`
+	// Steer marks a prompt sent into the RUNNING turn (Send now). On "queued"
+	// it re-announces an existing queue id: the message has gone to the agent
+	// and is read at its next step, so it can no longer be cancelled. On "user"
+	// it is that message landing where the agent read it, inside the turn.
+	Steer bool `json:"steer,omitempty"`
 
 	// "delta" / "thinking" / "user"
 	Text string `json:"text,omitempty"`
@@ -132,6 +137,12 @@ type AppEvent struct {
 	// card rather than showing it as the main agent's own, which is what it looked
 	// like before this was carried.
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
+	// At is when a NESTED "assistant" frame arrived, in unix ms on the
+	// server's clock, so a subagent's trace can say when each step happened
+	// against AgentInfo.StartedAt (the same clock). A nested frame also
+	// carries context_tokens: the subagent's own window, which a client must
+	// never put on the session's meter.
+	At int64 `json:"at,omitempty"`
 
 	// "agents" (and "hello"): every subagent the session is running or has just
 	// finished. The whole board each time, not a delta, so a client can never
@@ -140,6 +151,9 @@ type AppEvent struct {
 
 	// "error" / generic message
 	Message string `json:"message,omitempty"`
+	// "error": where the fix lives, for a client that can open it there.
+	// "accounts" is Settings > Accounts (signedout.go).
+	Fix string `json:"fix,omitempty"`
 
 	// "rate_limit": the current usage window, when it resets, and whether the
 	// last turn was allowed/limited — drives the in-chat "schedule after reset".
@@ -163,6 +177,10 @@ type AppEvent struct {
 	// the running turn ends, "" when the wait is over or withdrawn. A move
 	// respawns the process, which would cut the turn off, so it waits.
 	PendingCLI string `json:"pending_cli,omitempty"`
+	// "elsewhere" (and "hello"): the conversation is also open in another
+	// process, so this session is holding its prompts (elsewhere.go). Absent on
+	// an "elsewhere" event means the hold was released.
+	Elsewhere *Elsewhere `json:"elsewhere,omitempty"`
 }
 
 // App event type tags (the T field).
@@ -187,6 +205,11 @@ const (
 	EvRateLimit          = "rate_limit"
 	EvFailover           = "failover"
 	EvAccountPending     = "account_pending"
+	// EvElsewhere carries Elsewhere: set while the conversation is open in
+	// another process and prompts are held, absent once released. Sent live
+	// with no sequence number and never replayed, like agents; hello carries
+	// the current state.
+	EvElsewhere = "elsewhere"
 	// EvAgents carries the whole subagent board (Agents). Sent live and never
 	// replayed, like delta: hello carries the current board instead.
 	EvAgents = "agents"
@@ -307,6 +330,9 @@ type Command struct {
 	// "prompt"
 	Text        string       `json:"text,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
+	// Now hands the prompt to the running turn instead of queueing it behind
+	// (steer.go). With no turn running it is an ordinary prompt.
+	Now bool `json:"now,omitempty"`
 
 	// "permission"
 	RequestID string `json:"request_id,omitempty"`
@@ -322,7 +348,7 @@ type Command struct {
 	// "set_mode"
 	Mode string `json:"mode,omitempty"`
 
-	// "cancel_queued"
+	// "cancel_queued" / "send_now"
 	QueueID string `json:"queue_id,omitempty"`
 
 	// "add_project"
@@ -340,6 +366,7 @@ const (
 	CmdSetModel     = "set_model"
 	CmdSetMode      = "set_mode"
 	CmdCancelQueued = "cancel_queued"
+	CmdSendNow      = "send_now" // hand a queued prompt to the running turn
 	CmdAddProject   = "add_project"
 	CmdStartLoop    = "start_loop"
 	CmdStopLoop     = "stop_loop"

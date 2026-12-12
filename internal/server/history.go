@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,6 +56,10 @@ type HistoryEntry struct {
 	// while the session ran must still hold once it is a transcript.
 	SnoozedUntil int64 `json:"snoozed_until,omitempty"`
 	SnoozedAt    int64 `json:"snoozed_at,omitempty"`
+	// CwdGone says the folder this session ran in no longer exists. Most such
+	// sessions are throwaway probes (a test's temp dir), and a client cannot
+	// stat a path on another machine, so the server answers it.
+	CwdGone bool `json:"cwd_gone,omitempty"`
 }
 
 // claudeRoot is the transcripts folder for a Claude config dir. An empty configDir
@@ -278,7 +284,24 @@ func scanHistory(live map[string]bool, limit int, roots []accountRoot, keep map[
 		}
 		out = head
 	}
+	markGoneCwds(out)
 	return out
+}
+
+// markGoneCwds sets CwdGone with one stat per distinct folder, after the list
+// is cut to its limit, so the cost is bounded by what is returned.
+func markGoneCwds(out []HistoryEntry) {
+	gone := map[string]bool{}
+	for i := range out {
+		c := out[i].Cwd
+		g, ok := gone[c]
+		if !ok {
+			_, err := os.Stat(c)
+			g = errors.Is(err, fs.ErrNotExist)
+			gone[c] = g
+		}
+		out[i].CwdGone = g
+	}
 }
 
 // projectDir reports the codebase a session belongs to, which is not always the
@@ -730,11 +753,27 @@ func parseSeedTurns(data []byte) []session.SeedTurn {
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
+			// A message sent into a running turn (Send now) is written as a
+			// queued_command attachment where the agent read it, not as a user
+			// record, so without this a resumed session lost it.
+			Attachment *struct {
+				Type        string `json:"type"`
+				Prompt      any    `json:"prompt"`
+				CommandMode string `json:"commandMode"`
+			} `json:"attachment"`
 		}
 		if json.Unmarshal(sc.Bytes(), &v) != nil {
 			continue
 		}
 		switch v.Type {
+		case "attachment":
+			if a := v.Attachment; a != nil && a.Type == "queued_command" && a.CommandMode == "prompt" {
+				if t, ok := a.Prompt.(string); ok {
+					if t = strings.TrimSpace(t); t != "" && !strings.HasPrefix(t, "<") {
+						turns = append(turns, session.SeedTurn{Role: "user", Text: t})
+					}
+				}
+			}
 		case "system":
 			// Mark where the conversation was summarised, so a resumed session shows
 			// the same boundary a live one does — and never the summary itself.

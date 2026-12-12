@@ -2,7 +2,7 @@
 // the UI thread, from a background thread or GPUI's background executor.
 
 use super::wire::{
-    Attachment, Checkpoint, CreateSession, HistoryEntry, Meta, OlderTurns, RevertPreview, RevertResult, Stats, Usage,
+    Attachment, Checkpoint, CreateSession, Elsewhere, HistoryEntry, Meta, OlderTurns, RevertPreview, RevertResult, Stats, Usage,
 };
 use anyhow::{Context as _, Result};
 use serde::de::DeserializeOwned;
@@ -83,9 +83,22 @@ impl Client {
     /// POST /api/sessions. Returns at once with the session `starting`; the
     /// CLI boots on the server in the background.
     pub fn create_session(&self, body: &CreateSession) -> Result<Meta> {
-        let url = format!("{}/api/sessions", self.base);
-        let mut res = self.agent.post(&url).send_json(body).with_context(|| format!("POST {url}"))?;
-        res.body_mut().read_json().context("decode created session")
+        // Through `call`, so a refusal reads as the server's sentence ("Claude
+        // Code is not installed...") rather than "http status: 409".
+        self.post_json("/api/sessions", Some(&serde_json::to_value(body)?))
+    }
+
+    /// POST /api/sessions/{id}/elsewhere/dismiss: carry on here although the
+    /// conversation is also open elsewhere; what the session held runs now.
+    pub fn dismiss_elsewhere(&self, id: &str) -> Result<()> {
+        self.call::<serde_json::Value>("POST", &format!("/api/sessions/{id}/elsewhere/dismiss"), None).map(|_| ())
+    }
+
+    /// POST /api/sessions/{id}/fork: continue the session as a copy under a
+    /// NEW id (the returned Meta's); the old one closes, and what it held
+    /// moves to the copy.
+    pub fn fork_session(&self, id: &str) -> Result<Meta> {
+        self.post_json(&format!("/api/sessions/{id}/fork"), None)
     }
 
     /// GET a JSON answer. A refusal comes back as the server's own sentence
@@ -122,7 +135,16 @@ impl Client {
         let mut res = sent.with_context(|| format!("{method} {url}"))?;
         let status = res.status();
         let text = res.body_mut().with_config().limit(64 << 20).read_to_string().with_context(|| format!("read {url}"))?;
+        if is_older_server(status.as_u16(), &text) {
+            return Err(anyhow::Error::new(OlderServer { path: path.split('?').next().unwrap_or(path).to_string() }));
+        }
         if !status.is_success() {
+            // A resume refused because the conversation is open in another
+            // process carries what is needed to offer the choice, so it is
+            // handed back typed rather than flattened to its sentence.
+            if let Some(e) = open_elsewhere(status.as_u16(), &text) {
+                return Err(anyhow::Error::new(e));
+            }
             anyhow::bail!("{}", refusal(status.as_u16(), &text));
         }
         let text = if text.trim().is_empty() { "null" } else { text.as_str() };
@@ -255,6 +277,74 @@ pub fn refusal(status: u16, body: &str) -> String {
 }
 
 
+/// A machine whose kunai predates the route asked for. An older server answers
+/// an /api path it does not know with the web app's page (its catch-all route
+/// serves the PWA), or with a bare 404; a route that exists answers JSON, even
+/// when it refuses. Reporting that as "did not answer" sends somebody looking
+/// for a network problem on a machine that answered at once and only needs
+/// updating, so it is a kind of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OlderServer {
+    pub path: String,
+}
+
+impl std::fmt::Display for OlderServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "This kunai is older than the app and has no {}. Update it in Settings.", self.path)
+    }
+}
+
+impl std::error::Error for OlderServer {}
+
+/// Whether an answer is an older server not knowing the route: a page where
+/// JSON was asked for, or a 404 that is not a JSON refusal.
+pub fn is_older_server(status: u16, body: &str) -> bool {
+    let t = body.trim_start();
+    if t.starts_with('<') {
+        return true;
+    }
+    status == 404 && serde_json::from_str::<serde_json::Value>(t).map(|v| v.get("error").is_none()).unwrap_or(true)
+}
+
+/// Whether a failed request failed because the machine runs an older kunai.
+pub fn is_older(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<OlderServer>().is_some()
+}
+
+/// A resume the server refused because the conversation is open in another
+/// `claude` process right now. Nothing was started; the caller offers a copy,
+/// "open anyway", or cancel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenElsewhere {
+    /// The server's sentence, for anywhere that shows only the error.
+    pub message: String,
+    pub elsewhere: Elsewhere,
+}
+
+impl std::fmt::Display for OpenElsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OpenElsewhere {}
+
+/// Reads a 409 whose body names an `elsewhere`; any other refusal is None and
+/// keeps its ordinary path.
+pub fn open_elsewhere(status: u16, body: &str) -> Option<OpenElsewhere> {
+    if status != 409 {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Body {
+        #[serde(default)]
+        error: String,
+        elsewhere: Option<Elsewhere>,
+    }
+    let b: Body = serde_json::from_str(body).ok()?;
+    Some(OpenElsewhere { message: b.error, elsewhere: b.elsewhere? })
+}
+
 /// A JSON answer, or the server's own sentence for why not.
 fn answer<T: DeserializeOwned>(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<T, String> {
     let mut res = res.map_err(|e| format!("could not reach kunai: {e}"))?;
@@ -292,6 +382,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_older_server_is_told_apart_from_a_refusal() {
+        // The catch-all page an older kunai serves for an /api path it lacks.
+        assert!(is_older_server(200, "<!doctype html><html>..."));
+        assert!(is_older_server(200, "\n  <html>"));
+        assert!(is_older_server(404, "404 page not found\n"));
+        // A route that exists and refuses keeps its own sentence.
+        assert!(!is_older_server(404, r#"{"error":"session not found"}"#));
+        assert!(!is_older_server(200, r#"{"days":[]}"#));
+        assert!(!is_older_server(500, "boom"));
+    }
+
+    #[test]
+    fn an_older_server_reaches_the_caller_typed() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let _h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            let page = "<!doctype html><title>kunai</title>";
+            let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let e = Client::new(&base).get_json::<serde_json::Value>("/api/xray?days=7").unwrap_err();
+        assert!(is_older(&e), "{e:#}");
+        assert_eq!(e.to_string(), "This kunai is older than the app and has no /api/xray. Update it in Settings.");
+    }
+
+    #[test]
     fn socket_url_follows_the_scheme() {
         assert_eq!(Client::new("http://127.0.0.1:8443/").socket_url("x", 3), "ws://127.0.0.1:8443/ws/app/x?since=3");
         assert_eq!(Client::new("https://h.ts.net:8443").socket_url("x", 0), "wss://h.ts.net:8443/ws/app/x?since=0");
@@ -301,6 +420,19 @@ mod tests {
     fn a_refusal_reads_the_servers_sentence() {
         assert_eq!(refusal(409, r#"{"error":"this review has already been posted"}"#), "this review has already been posted");
         assert_eq!(refusal(502, "<html>"), "HTTP 502");
+    }
+
+    #[test]
+    fn a_resume_refused_as_open_elsewhere_is_typed() {
+        let e = open_elsewhere(409, r#"{"error":"This conversation is open in a terminal. Close it there, or open a copy.","elsewhere":{"terminal":true,"pid":4242,"ago_ms":12000}}"#).unwrap();
+        assert_eq!(e.elsewhere, Elsewhere { terminal: true, pid: 4242, ago_ms: 12000 });
+        assert!(e.to_string().contains("open in a terminal"));
+        // Fields are optional on the wire.
+        assert_eq!(open_elsewhere(409, r#"{"error":"x","elsewhere":{}}"#).unwrap().elsewhere, Elsewhere::default());
+        // Any other refusal keeps the ordinary path.
+        assert!(open_elsewhere(409, r#"{"error":"Claude Code is not installed"}"#).is_none());
+        assert!(open_elsewhere(400, r#"{"error":"x","elsewhere":{}}"#).is_none());
+        assert!(open_elsewhere(409, "<html>").is_none());
     }
 
     #[test]

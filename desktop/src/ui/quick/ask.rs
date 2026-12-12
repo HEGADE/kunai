@@ -44,8 +44,8 @@ fn answer_button(id: &'static str, label: &'static str, keys: String, tone: Tone
         .font_weight(FontWeight::MEDIUM)
         .active(|s| s.opacity(motion::press::DIM))
         .map(|d| match tone {
-            Tone::Primary => d.bg(glass::ink()).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.88)),
-            Tone::Secondary => d.bg(rgb(0xffffff)).shadow(glass::field_edge()).text_color(glass::ink()).hover(|s| s.bg(glass::chip())),
+            Tone::Primary => d.bg(glass::ink()).text_color(crate::theme::pick(0xffffff, 0x000000)).hover(|s| s.opacity(0.88)),
+            Tone::Secondary => d.bg(crate::theme::pick(0xffffff, 0x161616)).shadow(glass::field_edge()).text_color(glass::ink()).hover(|s| s.bg(glass::chip())),
         })
         .child(label)
         .child(
@@ -60,7 +60,7 @@ fn answer_button(id: &'static str, label: &'static str, keys: String, tone: Tone
                 .text_size(px(10.5))
                 .font_weight(FontWeight::NORMAL)
                 .map(|d| match tone {
-                    Tone::Primary => d.bg(rgba(0xffffff26)).text_color(rgba(0xffffffcc)),
+                    Tone::Primary => d.bg(crate::theme::pick_a(0xffffff26, 0x00000026)).text_color(crate::theme::pick_a(0xffffffcc, 0x000000cc)),
                     Tone::Secondary => d.bg(glass::chip()).text_color(glass::t3()),
                 })
                 .child(keys),
@@ -114,7 +114,7 @@ impl QuickPanel {
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(8.))
-                        .bg(rgba(0x3c32280f))
+                        .bg(crate::theme::pick_a(0x3c32280f, 0xffffff0f))
                         .overflow_hidden()
                         .font_family(theme::MONO)
                         .text_size(px(12.5))

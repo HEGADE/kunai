@@ -7,7 +7,7 @@ use crate::ui::shell::{Options, Shell};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use std::borrow::Cow;
 
-actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss, ToggleQuick, ToggleSettings]);
+actions!(kunai, [ToggleSidebar, NewSession, Search, Quit, Dismiss, ToggleQuick, ToggleSettings, OpenAccounts]);
 
 /// The server's plain-HTTP loopback listener: every install serves one.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8443";
@@ -18,6 +18,7 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --session ID      open this live session at start
   --sidebar closed  start with the sidebar closed
   --fixture         show the reference screen without a server
+  --appearance X    light, dark or system for this run (not saved)
   --onboarding      show the welcome cards first, as a first run does
   --self-update     check this app's channel for a newer build of the app,
                     install it if there is one, and exit
@@ -33,6 +34,32 @@ const USAGE: &str = "usage: kunai-desktop [--server URL] [--session ID] [--sideb
   --stop-after N    then press Stop N seconds later
   --drive SCRIPT    after 3s, click and type through the window's own input
                     dispatch (see src/drive.rs): \"click:40,115 wait:500 t:hello enter\"";
+
+/// The window's size when the screen has room for it.
+const DEFAULT_WINDOW: (f32, f32) = (1280., 820.);
+/// The smallest the window may be made: the sidebar beside a conversation
+/// whose composer still fits on one line.
+const MIN_WINDOW: (f32, f32) = (900., 600.);
+/// How much of the screen's usable area a first window takes.
+const SCREEN_SHARE: f32 = 0.9;
+
+/// The first window's size on a screen whose usable area (without the menu
+/// bar, dock or taskbar) is `visible`: the default, unless that would not
+/// leave a margin, in which case 90% of the area. Never below the minimum,
+/// and never larger than the area itself.
+fn default_window_size(visible: Option<(f32, f32)>) -> (f32, f32) {
+    let Some((vw, vh)) = visible.filter(|(w, h)| *w > 0. && *h > 0.) else { return DEFAULT_WINDOW };
+    let fit = |default: f32, min: f32, area: f32| (area * SCREEN_SHARE).min(default).max(min).min(area).round();
+    (fit(DEFAULT_WINDOW.0, MIN_WINDOW.0, vw), fit(DEFAULT_WINDOW.1, MIN_WINDOW.1, vh))
+}
+
+/// KUNAI_DESKTOP_WINDOW=WxH: an exact first size, for screenshots on a
+/// virtual display the window has to fill (scripts/shot.sh).
+fn window_size_override() -> Option<(f32, f32)> {
+    let v = std::env::var("KUNAI_DESKTOP_WINDOW").ok()?;
+    let (w, h) = v.split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
 
 /// The --drive script, if any (kept out of Options: it is about the window,
 /// not the shell).
@@ -82,6 +109,7 @@ fn parse_args() -> Options {
             "--session" => opts.session = Some(value("--session")),
             "--sidebar" => opts.collapsed = value("--sidebar") == "closed",
             "--fixture" => opts.fixture = true,
+            "--appearance" => crate::ui::appearance::force(crate::ui::appearance::Choice::parse(&value("--appearance"))),
             "--onboarding" => ONBOARDING.store(true, std::sync::atomic::Ordering::Relaxed),
             "--server-check" => {
                 match crate::local::paths() {
@@ -142,6 +170,7 @@ pub fn run() {
             eprintln!("kunai: could not load the bundled fonts: {e:#}");
         }
         crate::ui::motion::init(cx);
+        crate::ui::appearance::init(cx);
         // Cmd on macOS, Ctrl elsewhere. (KeyBinding::new cannot resolve
         // "secondary" without an OS, so it is spelled out.)
         let keys: [&'static str; 4] = if cfg!(target_os = "macos") {
@@ -164,11 +193,14 @@ pub fn run() {
             KeyBinding::new("escape", Dismiss, Some("Shell")),
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let visible = cx.primary_display().map(|d| d.visible_bounds().size).map(|s| (f32::from(s.width), f32::from(s.height)));
+        let (w, h) = window_size_override().unwrap_or_else(|| default_window_size(visible));
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let deck = welcome_at_start(&opts);
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 // The app draws its own top edge: on a Mac the system bar is
                 // see-through and its three buttons sit in the sidebar header.
                 titlebar: Some(TitlebarOptions {
@@ -196,6 +228,10 @@ pub fn run() {
             cx.bind_keys([KeyBinding::new(ks, ToggleQuick, None)]);
         }
         keep_on_close(window, cx);
+        // Match system: follow the computer when it turns dark at dusk.
+        let _ = window.update(cx, |_, window, cx| {
+            cx.observe_window_appearance(window, |_, window, cx| crate::ui::appearance::system_changed(window.appearance(), cx)).detach();
+        });
         MAIN_WINDOW.with(|m| m.set(Some(window.into())));
         let main = window;
         let installed = crate::hotkey::install(
@@ -256,6 +292,9 @@ pub fn run() {
         if !opts_fixture || std::env::var_os("KUNAI_DESKTOP_UPDATE_PREVIEW").is_some() {
             crate::update::start(cx);
         }
+        // The menu bar, last: it reads each item's shortcut from the keymap,
+        // so every key above has to be bound first.
+        crate::menus::install(cx);
         if let Some(script) = DRIVE.get() {
             crate::drive::drive(window.into(), script.clone(), std::time::Duration::from_secs(3), cx);
         }
@@ -322,9 +361,37 @@ thread_local! {
 }
 
 /// Brings kunai to the front with its main window showing.
-fn show_main_window(cx: &mut App) {
+pub fn show_main_window(cx: &mut App) {
     cx.activate(true);
     if let Some(w) = MAIN_WINDOW.with(|m| m.get()) {
         let _ = w.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// Runs `f` on the main window's shell (the menu bar's way in). Not from
+/// inside that window's own update: see `show_welcome`.
+pub fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>)) {
+    let Some(w) = MAIN_WINDOW.with(|m| m.get()).and_then(|w| w.downcast::<Main>()) else { return };
+    if let Err(e) = w.update(cx, |root, window, cx| root.shell.update(cx, |shell, cx| f(shell, window, cx))) {
+        eprintln!("kunai: the menu could not reach the main window: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        // A big screen: the default, untouched.
+        assert_eq!(default_window_size(Some((1920., 1055.))), (1280., 820.));
+        // A 1280x800 laptop, menu bar and dock taken off: 90%, with a margin.
+        assert_eq!(default_window_size(Some((1280., 775.))), (1152., 698.));
+        // A tiny screen: the minimum where it fits, never past the screen.
+        assert_eq!(default_window_size(Some((1000., 640.))), (900., 600.));
+        assert_eq!(default_window_size(Some((800., 500.))), (800., 500.));
+        // No display to ask: the default.
+        assert_eq!(default_window_size(None), DEFAULT_WINDOW);
+        assert_eq!(default_window_size(Some((0., 0.))), DEFAULT_WINDOW);
     }
 }

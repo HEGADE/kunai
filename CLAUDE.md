@@ -477,6 +477,57 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   at first paint and **zero** over the next 40 idle seconds, a hover held for six
   seconds without the chart being rebuilt under it, and no refetch at all on
   leave-and-return inside the window.
+- **X-ray** (`internal/usagestats/walk.go`, `xray.go`, `xraysession.go`,
+  `internal/server/xraypage.go`, the desktop Usage screen's X-ray tab): where an
+  agent's tokens went, as findings ranked by dollars, each with evidence and a
+  fix. It is NOT a second transcript walker: `walk.go` is the one walker, and
+  the usage scan feeds every line through it, so the usage rows and X-ray's
+  per-session summary (`XState`: carried tool results, re-read files, per-tool
+  totals, cache misses, the first call's context as overhead, compactions)
+  come out of one pass and persist in the same `usage-index.json`. Two facts
+  shape it. A model call is a MESSAGE ID, not a line: the CLI writes a line per
+  content block and repeats the usage on each, which over-counted the usage
+  page 1.9x on a real session, so the last few ids are kept across scans. And a
+  tool result is paid for again by every later call until a compaction drops
+  it, so "carried cost" is its tokens times the later calls, at the cache-read
+  rate, kept exactly in O(1) per call as the tokens live in the segment.
+  Subagent transcripts (`<id>/subagents/agent-*.jsonl`) are read with their
+  session, from the copy that won the de-duplication; their spend was missing
+  from the usage page before. Disk rules, from the owner: the transcripts are
+  the database; the index is written only when a scan changed it, at most once
+  a minute, by temp file and rename (`minSaveGap`, `Flush` on shutdown); per
+  session it keeps top-N bounded lists (~600 bytes a session, ~210KB for the
+  whole 3.4GB corpus here). Measured: cold 5.7-8.8s over 3.4GB with the scan
+  parallel per file, warm 5-12ms. The summary (`GET /api/xray?days=N`) never
+  scans in a request; dated waste (carried, cache-miss premium, context past
+  150k) rides on the (day, model) rows so a window counts only its own days,
+  and a finding that is a whole-session fact says "whole session, since ...".
+  The drill-down (`GET /api/xray/session/{id}`) reads that one transcript on
+  demand and keeps nothing (the last one is cached in memory).
+- **X-ray export** (`internal/xrayexport`, `internal/server/xrayexport.go`):
+  opt-in, off by default, per-call METADATA to the user's own PostHog. `Build`
+  is the only place an event is made, field by field from structured values,
+  so a prompt, reply, file content, command argument, path, branch, title or
+  error text has no field to travel in; `Allowed` lists every key and a fuzz
+  test plants secrets in every free-text spot of a transcript and fails on any
+  that surfaces. Identifying values are HMAC-SHA256 under a per-install secret
+  (never sent), 16 hex chars; `command_name` is the first word's base name
+  only and must look like a program (lower case, short), because a token that
+  lands first through a typo is not a program. Sends batch to `/batch/`, gzip,
+  at most one request a minute, exponential backoff to 30 minutes, nothing
+  while the queue is empty. Events live only in memory; the persisted state is
+  `xray-export.json` (0600: choice, key, secret, a two-number cursor per
+  transcript), written when it changed and at most once a minute, never by a
+  machine that never turned export on. History is a button: the cursor's `b`
+  is the call count when export was turned on and only "Send past history"
+  sends below it, moving `b` once a transcript's history is SENT, and a uuid
+  derived from (session, call) makes a re-send after a restart harmless. New
+  calls flow through the usage scan's sink (`usagestats.CallSink`), and while
+  export is on the existing 5-minute `usagePollLoop` tick runs the warm scan so
+  they flow without the page open. The residue: live events queued but not yet
+  sent when kunai restarts are lost (a minute's worth, longer during a backoff).
+  The key is held by the server, since the server sends; it is never returned,
+  only a hint.
 - `internal/server/providers.go`, `nativeproxy.go`, `providerlogin.go`,
   `providerlogins.go`: **proxy-backed providers**, so one machine can run
   non-Claude models (Codex, Grok, GLM) without leaving the `claude` agent. The
@@ -1094,6 +1145,37 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   screen, an App installed nowhere saves with a link to install it, and an unreachable
   GitHub saves too and says so, because refusing there sends somebody to re-paste a key
   that was always correct.
+- `internal/checkpoint` (+ `internal/server/checkpoints.go`): **undo for a turn**.
+  Before the CLI sees a prompt, the session's working tree is snapshotted into a
+  commit on a shadow ref (`refs/kunai/checkpoints/<sid>/<seq>`) through a
+  throwaway index seeded from HEAD and `git add -A`, so the user's index, tree and
+  HEAD are never touched. That runs on EVERY turn, on whatever folder the session
+  is in, with nobody watching, and it once took the machine down: the kunai
+  checkout held ~90GB of untracked, un-ignored `desktop/target-*` build output, so
+  every turn hashed it, `.git` grew to 16GB, the git children took all 15GB of RAM
+  and the kernel OOM-killed inside `kunai.service` four times in an hour, taking
+  every session with it each time. Three rules close it, and each covers a hole
+  the others leave. **A capture is measured before anything is hashed**
+  (`size.go`): `ls-files -m` plus `ls-files --others --exclude-standard`, sized
+  by `Lstat`, stopping (and killing the listing) the moment it passes
+  `MaxCaptureBytes` (256MB) or `MaxCaptureFiles` (20k), since a turn's real work
+  is kilobytes and anything past that is output somebody forgot to gitignore.
+  Both caps are needed: bytes catch one huge file, the count a node_modules-shaped
+  tree whose bytes look harmless. The turn then goes on with no checkpoint, and
+  ONE log line per session names the biggest directories (`Survey`, a full
+  list-and-stat pass, off the turn path) so the owner knows what to ignore; the
+  refusal alone names only the first offender in path order. **Every git child is
+  bounded** (`run.go`): a context deadline that KILLS it, its own process group so
+  the helpers it forks die too, and nice 19 plus the idle IO class on Linux. The
+  old code stopped WAITING after 20 seconds and logged "proceeding without
+  waiting", which read as a timeout and was not one: the git kept running in the
+  background, and the next turn started another. **One capture per session at a
+  time**: a turn that starts while the last capture is still running is skipped,
+  never stacked. A skipped turn is recorded with its reason, and the revert
+  endpoints answer "no checkpoint for that turn: <why>" rather than the bare
+  fact, so undo that is off says so and says what to do about it. `Restore`
+  captures a safety snapshot first, so an oversized tree also refuses the revert:
+  a hard reset with no way back is not one to make on somebody's behalf.
 - `internal/project`: reads a directory into the description a session hands a model
   (`Scan` -> `Info`, `Info.Brief()`): layout, language mix, git head from `.git`,
   the files that name it. It never opens the code, and the walk skips `.git`,
@@ -1430,7 +1512,7 @@ Contracts that must stay in sync manually:
   `AppEvent` is one flat struct shared by every event tag, so a new field means
   editing both files and saying which tag it belongs to: `tool_result`, the token
   split on `result`, `context_tokens`, `attachments`, `queued`/`unqueued`,
-  `project`, `compact`, `loop`, and `mode` all live there.
+  `project`, `compact`, `loop`, `mode` and `elsewhere` all live there.
 - Session state strings (`starting|idle|running|awaiting_permission`) appear in
   both, plus status maps in `Chat.svelte`/`Sidebar.svelte`.
 - `MachineInfo` (`machines.go`) mirrors `web/src/lib/types.ts`, and `/api/stats`
@@ -1462,6 +1544,46 @@ Behavioral invariants that were bugs before (do not regress):
   The URL is also written straight to `/dev/tty`, because the CLI captures the
   command's stdout and the link has to survive that exit. `--fork-session` was
   rejected as the default: a fork diverges silently, and the ask is to continue.
+- **One conversation, two writers, is warned about and never forced**
+  (`internal/dualwrite` for the signals, `internal/server/elsewhere.go` for the
+  wire, `internal/session/elsewhere.go` for the hold). Measured on CLI 2.1.345: a
+  terminal `claude --resume <id>` and kunai resuming the same id both append to
+  the one transcript and neither refuses, so the two contexts diverge in silence.
+  The signals are chosen for having no false positives, because a false "busy"
+  costs more than the warning buys. The primary one is the CLI's own process
+  registry, `<configDir>/sessions/<pid>.json` (pid, the session id it holds NOW,
+  entrypoint, start time): portable, and it follows a `claude -c` or an
+  in-terminal `/resume` that no command line shows. Its files outlive a killed
+  process, so an entry counts only once its pid is alive AND is the same process
+  (Linux: `/proc/<pid>/stat` start ticks equal the entry's `procStart`; elsewhere
+  `ps` lstart no later than `startedAt`), and kunai's own children never count.
+  The fallback is transcript lines stamped `"entrypoint":"cli"` appended past
+  kunai's own offset in the last ten minutes: an interactive terminal writes
+  `cli`, while kunai's driver and any `claude -p` write `sdk-cli`; it is skipped
+  when kunai's own environment would stamp `cli` too. Rejected: an open fd on the
+  transcript (the CLI opens, appends, closes) and the command line. Two cases.
+  Resuming one that is open elsewhere is refused with a 409 carrying `elsewhere`,
+  but ONLY when the client sends `check_elsewhere`, so an older app is never
+  refused; the card offers a copy (`fork`, i.e. `--fork-session` under a new id,
+  which measurably leaves the original's bytes untouched), open anyway
+  (`ignore_elsewhere`, which also ignores that process from then on) or cancel.
+  A terminal opening one kunai is driving is found by a 15s sweep plus a check at
+  every turn boundary (before a queued prompt or a loop iteration is sent), and
+  the session then HOLDS: prompts queue as they do mid-turn, Send now leaves them
+  queued, a loop pauses, the running turn finishes, nothing is killed. Dismiss
+  releases it; Continue as a copy (`POST /api/sessions/{id}/fork`) forks from
+  kunai's OWN last message (`--resume-session-at`, since the file's newest
+  message may be the terminal's) and moves the held prompts across; and the hold
+  lets itself go once the other process exits, so a client too old to show the
+  banner is never stuck behind it. A `/kunai` handoff records itself, and for two
+  minutes that conversation is not reported: the terminal handing it over is
+  still alive, and still writing its reply, when the link opens. The `elsewhere`
+  event is live-only and never replayed (like `agents`); hello carries the state.
+  Proven end to end against a real terminal `claude` and a local kunai: the 409,
+  a copy that answered from the full history while the original's md5 did not
+  move, the hold with the prompt unsent for half a minute, dismiss, the copy
+  carrying the held prompt, and the auto-release fifteen seconds after the
+  terminal closed. The Mac identity check (`ps`) is unverified on a real Mac.
 - `GET /api/sessions/{id}/file` (`sessionfile.go`) serves an image the agent made,
   so a screenshot appears in the conversation instead of as a path only the
   machine can open. It is **owner-only at every tier and must never be registered
@@ -1510,10 +1632,41 @@ Behavioral invariants that were bugs before (do not regress):
   rather than repairs, deliberately -- turning off somebody's Funnel is a change
   to their tailnet, made by a program that has just failed to start, on a guess
   about what a loopback target used to be.
-- The CORS wildcard is safe **only** because the tailnet is the entire auth
-  perimeter and the API uses no cookies or credentials. Do not add cookie or session
-  auth without tightening CORS first. It is **off in local mode**, where that
-  premise does not hold: see below.
+- The CORS wildcard is safe **only** because the perimeter is **the owner's
+  identity on the tailnet**, checked per request by the tailnet gate (below), and
+  the API uses no cookies or credentials. Do not add cookie or session auth
+  without tightening CORS first. It is **off in local mode**, where that premise
+  does not hold: see below.
+- **The tailnet gate** (`internal/server/tailnetgate.go`, `tailnetaccess.go`).
+  The tailnet used to be the whole perimeter, so any device on it, including one
+  whose node key was stolen (a cloud kunai, a shared server), could create a
+  session on every kunai, which is a shell. Every request on a TAILNET listener
+  (the host address via `hostGate`, each tsnet device via `nodeGate`) is now
+  identified with Tailscale's WhoIs (host: the local API, falling back to
+  `tailscale whois --json`; device: its own `LocalClient`), cached per IP for a
+  minute, and decided by `decideTailnet`, which is pure and table-tested:
+  the **owner**, anyone in `<dataDir>/tailnet-access.json` `allowed`, and this
+  machine's own tailnet address get everything; a device tagged **`tag:kunai`**
+  gets only `machineRoutes` (`GET /api/stats` for discovery, `POST
+  /api/push/relay` for push), a closed allowlist pinned by
+  `TestTailnetGatePeerRoutesArePinned`; everybody else, any other tag, and any
+  WhoIs error get a 403 that says why (logged once per source per hour). It
+  **fails closed**. Never gated: loopback (checked first, always the way back
+  in), local mode, the LAN listeners (their PIN), and the share gate (its own
+  mux). The **owner** is the person the listener's own node is signed in as
+  (plus `owner` from the file); a TAGGED node has no person, so it falls back
+  to the configured owner, then the person that node was last seen signed in as
+  (`last_owners`, per node, written by kunai), then the person kunai's other
+  node is signed in as. Only when none is known are all PERSON devices let in
+  (tags still refused) and the log says so: refusing everybody would have
+  locked the owner of an existing tagged install (this box is `tag:linux`) out
+  of their own machine on update. Settings refuses a change that would lock out
+  the device making it. The refusal carries `"kunai":"refused"`, which
+  discovery reads as "a kunai is here", since a tagged hub is now refused stats
+  by a gated peer while the phone, which talks to it directly, is not. Proven
+  live against the real tailscaled: the owner's phone, Macs and kunai device
+  resolve to the owner, the tag:linux host resolves as a tag, an unknown
+  address is "peer not found", and the CLI fallback answers the same.
 - **The loopback listener always runs** (`localAddr`/`serveLocal`). A tailnet
   install serves `127.0.0.1` on the SAME port as well as its tailnet address, so
   using kunai on the machine it runs on never goes through Tailscale. The tailnet
@@ -1616,6 +1769,21 @@ Behavioral invariants that were bugs before (do not regress):
   another server. Settings > Network shows the sign-in link, the address, the
   key expiry (a lapsed key kills the phone's link silently), and whether a
   restart is needed to adopt the address.
+  **An untagged device acts as its owner**, so under the default access rules
+  a kunai on a box somebody could break into reaches every device the owner
+  has. Settings > Network can make it join as **`tag:kunai`** instead
+  (`tailnode.WantTagged`/`SetTagged`, kept in `tsnet.json` beside the switch,
+  applied as tsnet's `AdvertiseTags`; off by default). A signed-in device keeps
+  the tags it registered with, so a mismatch asks once for a fresh sign-in
+  (`reauth`). Turning it on needs `owner` in `tailnet-access.json`, because the
+  gate has no person to match on a tagged device, and the owner cannot be
+  cleared while tagged. A refused tag becomes "add it to tagOwners first"
+  (`TagRefusal`). `tailnetPolicySnippet` is the policy to paste, in grants
+  syntax checked against Tailscale's policy-syntax and grants pages: the owner
+  owns the tag, the owner reaches `tag:kunai` on 443 and kunai's port, and
+  `tag:kunai` reaches `tag:kunai` only on kunai's port; a test parses it as
+  HuJSON. The tag path is unit-tested only: tagging a real device needs the
+  owner to edit their tailnet policy first.
   **It is a switch, not a flag.** It shipped as `-tsnet` only, so the panel told
   you to edit a service file: a setting that sends you to a terminal is not a
   setting. `tailnode.Wanted`/`SetWanted` keep the choice in `<dataDir>/tsnet.json`
@@ -1773,6 +1941,24 @@ Behavioral invariants that were bugs before (do not regress):
 - A prompt sent while a turn runs is **queued in the session**, not the client: the
   phone may be gone. `Prompt` claims the turn under the same lock that tested for it,
   or a second prompt races into the CLI mid-stream. Stop clears the queue.
+- **Send now steers the running turn** (`internal/session/steer.go`). A prompt
+  sent mid-turn still QUEUES by default (nothing changed for anyone); Send now on
+  a queued row, or Ctrl/Cmd+Enter (`prompt` with `now`), writes it to the CLI at
+  once. Measured against CLI 2.1.345: a user message written to stdin mid-turn
+  with no `priority` (the default, `next`) is folded into the running turn at the
+  next tool boundary ("The user sent a new message while you were working"), the
+  agent acts on it one step later, same turn. `now` instead ENDS the turn at that
+  boundary and starts a new one; `later` waits for the turn to end; so neither is
+  used. The hard case is a steer that lands after the last tool call: the turn
+  ends without reading it and the CLI starts a turn of its own for it. Only the
+  steer's uuid can tell those apart, via `command_lifecycle` frames (`started`
+  before the result = read mid-turn, after = its own turn), so a result with a
+  steer outstanding does not idle the session and that `started` opens the next
+  turn like a sent prompt. Gated on the `msg_lifecycle_v1` init capability: a CLI
+  without it refuses Send now rather than start turns kunai cannot see. A steer
+  is the CLI's once sent, so cancel no longer applies and Stop withdraws it with
+  `cancel_queued:true` on the interrupt. A resumed transcript records it as a
+  `queued_command` attachment, which `parseSeedTurns` seeds as a user turn.
 - The scheduler **reserves an occurrence and saves it before firing**. Marking a
   job fired afterwards meant a restart mid-fire re-ran it, which duplicated a
   session. At-most-once is the deliberate choice: a missed run beats two agents.
@@ -2642,6 +2828,26 @@ workspace and is not part of the Go build or the release workflow yet.
   (`window_name`, `pct_label`, `trouble_of`), so a window is called by its
   length there too and a dead login reads as its state, not "Quota
   unavailable". The PWA's Home still calls the long slot "weekly".
+- **The menu bar** (`src/menus.rs`): kunai, File, Edit, View, Window, Help,
+  set last in startup because a Mac menu reads each item's shortcut from the
+  keymap. Every item sends an action the app already answers. The Edit items
+  are menu actions every text box also answers, bound with no context, so a
+  box's own binding for the same key still wins and an item greys out where
+  nothing can take it. Shell items have a global fallback so they work with
+  the quick panel in front. `set_menus` draws nothing on Linux or Windows.
+- **Settings is a place, not a panel** (`ui/settings/`): opening it swaps
+  the sidebar for a tree and the screen for the page picked in it; Back to
+  sessions or Escape swaps them back, and up and down move through the tree.
+  The tree is This app (Appearance, Voice, Quick panel, Updates) and then
+  every machine with its five pages. Only the machine the window is pointed
+  at is open and every other one is folded to one row; a fold set by hand
+  holds for the session, and picking another machine's page opens it and
+  folds the one it replaced (`tree.rs`, pure and tested). Its guides are
+  the session sidebar's own code (`ui/treeguide.rs`). Every row is 52px: a
+  16px outline icon (`assets/icons/line-*.svg`), the label, and one fixed
+  240px column every value, drop-down, switch and link sits in (`look.rs`
+  holds the numbers). Flows stay inline in their group, never in a dialog.
+  `--fixture` seeds a three-machine fleet so it can be shot without a server.
 - **The app's own settings** (`src/config.rs`) live on this computer, not on a
   kunai server: `Library/Application Support/kunai-desktop/config.json` on a
   Mac, `~/.config/kunai-desktop/config.json` on Linux. A file that does not

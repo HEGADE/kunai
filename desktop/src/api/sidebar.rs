@@ -119,8 +119,44 @@ impl LiveRow<'_> {
     }
 }
 
+/// The folder that holds sessions with no codebase of their own.
+pub const OTHER: &str = "Other";
+
+/// A folder that holds codebases rather than being one: a home directory or
+/// a temporary one. A session started there is not grouped under it.
+pub fn is_container(path: &str) -> bool {
+    let p = path.trim_end_matches('/');
+    if p.is_empty() || p == "/root" || p == "/tmp" || p == "/private/tmp" {
+        return true;
+    }
+    if p.starts_with("/tmp/") || p.starts_with("/private/tmp/") || p.starts_with("/var/folders/") {
+        return true;
+    }
+    // /Users/<u> and /home/<u>, exactly: one segment under them.
+    ["/Users/", "/home/"].iter().any(|h| p.strip_prefix(h).is_some_and(|rest| !rest.is_empty() && !rest.contains('/')))
+}
+
+/// Whether a session belongs in Other: nobody named its workspace, and it
+/// has no codebase (the server found no checkout and no clear child folder),
+/// or what it has is a container.
+fn is_other(workspace: &str, repo: &str, project: &str, cwd: &str) -> bool {
+    if !workspace.trim().is_empty() {
+        return false;
+    }
+    if repo.trim().is_empty() && project.trim().is_empty() {
+        return true;
+    }
+    is_container(&folder_of(repo, project, cwd))
+}
+
 pub struct Group {
     pub label: String,
+    /// The Other folder, which always sits last.
+    pub other: bool,
+    /// Holds a session running, waiting on you, or with agents at work.
+    pub working: bool,
+    /// When anything in it last happened (unix ms), 0 when unknown.
+    pub touched_ms: i64,
     /// The folder the group stands for, where a new session in it starts:
     /// its first session's codebase or working directory.
     pub path: String,
@@ -289,43 +325,85 @@ pub fn build(live: &[LiveRow], history: &[HistoryEntry], machine: &str, now_ms: 
         out.pinned.push(recent_row(h, machine, now_ms));
     }
 
-    // Grouped items: (label, named, row, live), live ones first so the folders
-    // with something live in them float to the top.
-    let mut items: Vec<(String, bool, SessionSummary, bool, String)> = Vec::new();
-    for l in live.iter().filter(|l| !l.meta.pinned) {
-        if l.working() {
-            out.working.push(l.row.clone());
-            continue;
-        }
-        let m = l.meta;
-        let mut row = l.row.clone();
-        if row.note.is_none() {
-            row.note = mtime_of(&m.id).map(|t| short_ago(now_ms - t)).filter(|s| !s.is_empty());
-        }
-        items.push((group_label(&m.workspace, &m.repo, &m.project, &m.cwd), !m.workspace.trim().is_empty(), row, true, folder_of(&m.repo, &m.project, &m.cwd)));
+    // Grouped items, live ones first so the folders with something live in
+    // them float to the top. A working session is in `working` (what the nav
+    // and a folded machine count) AND in its folder, where it is shown.
+    struct Item {
+        label: String,
+        named: bool,
+        other: bool,
+        row: SessionSummary,
+        live: bool,
+        working: bool,
+        touched: i64,
+        path: String,
     }
-    let past: Vec<&HistoryEntry> = history.iter().filter(|h| !h.pinned && !is_live(&h.id)).collect();
+    let mut items: Vec<Item> = Vec::new();
+    for l in live.iter().filter(|l| !l.meta.pinned) {
+        let m = l.meta;
+        let working = l.working();
+        if working {
+            out.working.push(l.row.clone());
+        }
+        let mut row = l.row.clone();
+        let mtime = mtime_of(&m.id);
+        if row.note.is_none() {
+            row.note = mtime.map(|t| short_ago(now_ms - t)).filter(|s| !s.is_empty());
+        }
+        let other = is_other(&m.workspace, &m.repo, &m.project, &m.cwd);
+        items.push(Item {
+            label: if other { OTHER.into() } else { group_label(&m.workspace, &m.repo, &m.project, &m.cwd) },
+            named: !m.workspace.trim().is_empty(),
+            other,
+            row,
+            live: true,
+            working,
+            // A live session is being touched now.
+            touched: now_ms,
+            path: if other { String::new() } else { folder_of(&m.repo, &m.project, &m.cwd) },
+        });
+    }
+    // A session whose folder is gone was a probe (a test's temp dir); a pin
+    // is somebody's choice and stays.
+    let past: Vec<&HistoryEntry> = history.iter().filter(|h| !h.pinned && !is_live(&h.id) && !h.cwd_gone).collect();
     out.more = past.len() > RECENT_MAX;
     for h in past.into_iter().take(RECENT_MAX) {
-        items.push((
-            group_label(&h.workspace, &h.repo, &h.project, &h.cwd),
-            !h.workspace.trim().is_empty(),
-            recent_row(h, machine, now_ms),
-            false,
-            folder_of(&h.repo, &h.project, &h.cwd),
-        ));
+        let other = is_other(&h.workspace, &h.repo, &h.project, &h.cwd);
+        items.push(Item {
+            label: if other { OTHER.into() } else { group_label(&h.workspace, &h.repo, &h.project, &h.cwd) },
+            named: !h.workspace.trim().is_empty(),
+            other,
+            row: recent_row(h, machine, now_ms),
+            live: false,
+            working: false,
+            touched: parse_time_ms(&h.mtime).unwrap_or(0),
+            path: if other { String::new() } else { folder_of(&h.repo, &h.project, &h.cwd) },
+        });
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (label, named, row, live, path) in items {
-        match groups.iter_mut().find(|g| g.label == label) {
+    for it in items {
+        match groups.iter_mut().find(|g| g.label == it.label && g.other == it.other) {
             Some(g) => {
-                g.rows.push(row);
-                g.named |= named;
-                g.live |= live;
+                g.rows.push(it.row);
+                g.named |= it.named;
+                g.live |= it.live;
+                g.working |= it.working;
+                g.touched_ms = g.touched_ms.max(it.touched);
             }
-            None => groups.push(Group { label, named, rows: vec![row], live, path }),
+            None => groups.push(Group {
+                label: it.label,
+                named: it.named,
+                other: it.other,
+                working: it.working,
+                touched_ms: it.touched,
+                rows: vec![it.row],
+                live: it.live,
+                path: it.path,
+            }),
         }
     }
+    // Other last, whatever it holds.
+    groups.sort_by_key(|g| g.other);
     out.groups = groups;
     out
 }
@@ -400,11 +478,11 @@ mod tests {
     use super::*;
 
     fn live(id: &str, state: &str, cwd: &str) -> Meta {
-        Meta { id: id.into(), cwd: cwd.into(), state: state.into(), ..Default::default() }
+        Meta { id: id.into(), cwd: cwd.into(), project: cwd.into(), state: state.into(), ..Default::default() }
     }
 
     fn past(id: &str, cwd: &str) -> HistoryEntry {
-        HistoryEntry { id: id.into(), cwd: cwd.into(), title: id.into(), ..Default::default() }
+        HistoryEntry { id: id.into(), cwd: cwd.into(), project: cwd.into(), title: id.into(), ..Default::default() }
     }
 
     fn rows<'a>(metas: &'a [Meta]) -> Vec<LiveRow<'a>> {
@@ -440,8 +518,11 @@ mod tests {
         let sb = build(&lr, &[], "linux", 0);
         let ids: Vec<&str> = sb.working.iter().map(|r| &*r.id).collect();
         assert_eq!(ids, ["run", "ask", "idle", "bg"]);
+        // Working sessions also sit in their folder, where they are shown.
         assert_eq!(sb.groups.len(), 1);
-        assert_eq!(&*sb.groups[0].rows[0].id, "resumed");
+        let grouped: Vec<&str> = sb.groups[0].rows.iter().map(|r| &*r.id).collect();
+        assert_eq!(grouped, ["run", "ask", "resumed", "idle", "bg"]);
+        assert!(sb.groups[0].working);
     }
 
     #[test]
@@ -467,6 +548,25 @@ mod tests {
         let labels: Vec<&str> = sb.groups.iter().map(|g| g.label.as_str()).collect();
         assert_eq!(labels, ["z", "a", "b", "c", "d", "e"]);
         assert_eq!(sb.hidden_groups, 0);
+    }
+
+    #[test]
+    fn containers_go_to_other_last_and_gone_folders_are_hidden() {
+        let mut hist = vec![
+            past("home", "/Users/me"),
+            past("tmp", "/tmp/x/y"),
+            past("bare", "/home/me/coding"),
+            past("k", "/home/me/coding/kunai"),
+            past("gone", "/home/me/coding/old"),
+        ];
+        hist[2].project = String::new(); // no checkout: a container
+        hist[4].cwd_gone = true;
+        let sb = build(&[], &hist, "linux", 0);
+        let labels: Vec<(&str, usize)> = sb.groups.iter().map(|g| (g.label.as_str(), g.rows.len())).collect();
+        assert_eq!(labels, [("kunai", 1), (OTHER, 3)]);
+        assert!(sb.groups[1].other && sb.groups[1].path.is_empty());
+        assert!(is_container("/home/me") && is_container("/root") && is_container("/private/tmp/a"));
+        assert!(!is_container("/home/me/kunai") && !is_container("/Users/me/code/x"));
     }
 
     #[test]

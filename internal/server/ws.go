@@ -95,7 +95,11 @@ func (s *Server) dispatch(sess *session.Session, cmd session.Command) {
 		if len(cmd.Attachments) > 0 {
 			content = s.buildContent(sess.Cwd, cmd.Text, cmd.Attachments)
 		}
-		err = sess.Prompt(cmd.Text, content, cmd.Attachments)
+		if cmd.Now {
+			err = sess.PromptNow(cmd.Text, content, cmd.Attachments)
+		} else {
+			err = sess.Prompt(cmd.Text, content, cmd.Attachments)
+		}
 	case session.CmdPermission:
 		err = sess.ResolvePermission(cmd.RequestID, cmd.Behavior, cmd.Always, cmd.Answers)
 	case session.CmdInterrupt:
@@ -106,6 +110,8 @@ func (s *Server) dispatch(sess *session.Session, cmd session.Command) {
 		err = s.setMode(sess, cmd.Mode)
 	case session.CmdCancelQueued:
 		sess.CancelQueued(cmd.QueueID)
+	case session.CmdSendNow:
+		err = sess.SendNow(cmd.QueueID)
 	case session.CmdAddProject:
 		err = s.addProject(sess, cmd.Path)
 	case session.CmdStartLoop:

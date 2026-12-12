@@ -15,6 +15,7 @@ pub mod config;
 pub mod drive;
 pub mod hotkey;
 pub mod local;
+pub mod menus;
 pub mod model;
 pub mod perf;
 pub mod privacy;

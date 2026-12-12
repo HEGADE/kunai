@@ -18,7 +18,6 @@
 use super::look;
 use super::rows::{self, Dot};
 use super::SettingsView;
-use super::voicetab::value_col;
 use crate::ui::onboarding::facts::{self, Grant};
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
@@ -187,15 +186,15 @@ impl SettingsView {
     pub(super) fn render_permissions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.perms.perms?;
         let mut group = rows::group();
-        let items = [(Which::Mic, "Microphone"), (Which::Screen, "Screen Recording"), (Which::Access, "Accessibility")];
-        for (i, (which, name)) in items.into_iter().enumerate() {
+        let items = [(Which::Mic, "Microphone", "line-mic"), (Which::Screen, "Screen Recording", "line-monitor"), (Which::Access, "Accessibility", "line-pointer")];
+        for (i, (which, name, icon)) in items.into_iter().enumerate() {
             let s = row_says(which, p);
             let status = rows::status(if s.on { Dot::On } else { Dot::Warn }, s.word);
             let allow = s.allow.then(|| {
                 let id = gpui::SharedString::from(format!("perm-allow-{i}"));
                 rows::link(id, "Allow", cx.listener(move |this, _, _, cx| this.allow(which, cx)))
             });
-            let mut row = rows::row(i == 0);
+            let mut row = rows::irow(i == 0, icon);
             let label = match s.line {
                 // The name over its grey line: the row grows to hold both.
                 Some(line) => {
@@ -218,7 +217,7 @@ impl SettingsView {
                 }
                 None => rows::label(name),
             };
-            group = group.child(row.child(label).child(value_col().child(status).children(allow)));
+            group = group.child(row.child(label).child(rows::col().child(status).children(allow)));
         }
         let note = rows::note("Only needed for a one-key shortcut, like Right \u{2325}.", None);
         Some(rows::section("macOS permissions", None, div().flex().flex_col().child(group).child(note)).into_any_element())

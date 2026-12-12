@@ -385,6 +385,31 @@ impl TextInput {
         (!self.selected.is_empty() && !self.secret).then(|| self.content[self.selected.clone()].to_string())
     }
 
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.content.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.replace(self.selected.clone(), &text, cx);
+        }
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(s));
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(s));
+            self.replace(self.selected.clone(), "", cx);
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.selecting = true;
@@ -460,31 +485,19 @@ impl Render for TextInput {
             .on_action(cx.listener(|this, _: &WordRight, _, cx| this.move_to(this.next_word(this.cursor()), cx)))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.select_to(this.prev(this.cursor()), cx)))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.select_to(this.next(this.cursor()), cx)))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                this.selected = 0..this.content.len();
-                this.reversed = false;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &Home, _, cx| this.move_to(0, cx)))
             .on_action(cx.listener(|this, _: &End, _, cx| this.move_to(this.content.len(), cx)))
             .on_action(cx.listener(|this, _: &SelectHome, _, cx| this.select_to(0, cx)))
             .on_action(cx.listener(|this, _: &SelectEnd, _, cx| this.select_to(this.content.len(), cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    this.replace(this.selected.clone(), &text, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                if let Some(s) = this.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(s));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Cut, _, cx| {
-                if let Some(s) = this.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(s));
-                    this.replace(this.selected.clone(), "", cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.cut(cx)))
+            // The menu bar's Edit items.
+            .on_action(cx.listener(|this, _: &crate::menus::SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Cut, _, cx| this.cut(cx)))
             // Enter while an IME is composing confirms the composition.
             .on_action(cx.listener(|this, _: &Submit, _, cx| {
                 if this.marked.is_none() {

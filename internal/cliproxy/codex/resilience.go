@@ -143,7 +143,15 @@ func GuardContextWindow(baseModel string, inbound []byte) (tooLong bool, status 
 // tools, and the single latest turn cannot fit -- the one case nothing can save,
 // where the caller returns the clean prompt-too-long.
 func FitContextToWindow(baseModel string, inbound []byte) (out []byte, dropped int, ok bool) {
-	win := ModelWindow(baseModel)
+	return FitContextToBudget(ModelWindow(baseModel), inbound)
+}
+
+// FitContextToBudget applies a resolved per-model budget without changing the
+// legacy family policy used by Grok and callers without catalog metadata.
+func FitContextToBudget(win int, inbound []byte) (out []byte, dropped int, ok bool) {
+	if win <= 0 {
+		return inbound, 0, false
+	}
 	if EstimateTokens(inbound) <= win {
 		return inbound, 0, true
 	}

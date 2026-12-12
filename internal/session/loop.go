@@ -348,6 +348,14 @@ func (s *Session) SetLoopPersister(fn func(LoopPersist)) {
 // advanceLoop runs the next iteration, if the loop is still entitled to one.
 func (s *Session) advanceLoop() {
 	s.mu.Lock()
+	running := !s.closed && s.loop != nil && s.loop.state == LoopRunning
+	s.mu.Unlock()
+	// A loop is the one sender nobody is watching, so it pauses (not stops)
+	// while the conversation is open elsewhere; DismissElsewhere resumes it.
+	if running && s.heldAtBoundary() {
+		return
+	}
+	s.mu.Lock()
 	l := s.loop
 	if s.closed || l == nil || l.state != LoopRunning {
 		s.mu.Unlock()

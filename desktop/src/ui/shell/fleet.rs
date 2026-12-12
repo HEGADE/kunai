@@ -287,7 +287,7 @@ impl Shell {
     }
 
     pub(super) fn machine_label(&self, key: &str) -> String {
-        self.machine_labels().into_iter().find(|(k, _)| k == key).map(|(_, l)| l).unwrap_or_default()
+        self.machine_entries().into_iter().find(|(k, _, _)| k == key).map(|(_, l, _)| l).unwrap_or_default()
     }
 
     /// Whether a machine could not be reached on its last round.

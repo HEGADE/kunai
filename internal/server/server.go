@@ -25,6 +25,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/hegade/kunai/internal/awake"
 	"github.com/hegade/kunai/internal/cliproxy/codex"
+	"github.com/hegade/kunai/internal/dualwrite"
 	"github.com/hegade/kunai/internal/fsbrowse"
 	"github.com/hegade/kunai/internal/ghapp"
 	"github.com/hegade/kunai/internal/lanauth"
@@ -36,6 +37,7 @@ import (
 	"github.com/hegade/kunai/internal/telegram"
 	"github.com/hegade/kunai/internal/usagestats"
 	"github.com/hegade/kunai/internal/webui"
+	"github.com/hegade/kunai/internal/xrayexport"
 )
 
 // When neither the request nor the machine config names one, every session
@@ -93,6 +95,9 @@ type Config struct {
 type Server struct {
 	// moves serialises the account moves of each session; see moveSession.
 	moves session.IDLocks
+	// dual watches for a conversation also open in another `claude` process
+	// (elsewhere.go). Usable at its zero value.
+	dual dualWatch
 	// funnelStatusFn reads the current Funnel config. A field so the bind-conflict
 	// diagnosis can be tested without a tailnet; nil means ask tailscale for real.
 	funnelStatusFn func(gatePort int) funnelState
@@ -133,6 +138,7 @@ type Server struct {
 	worktrees   *worktreeStore           // git worktrees, so several agents share one repo safely
 	fleet       *fleetHub                // pushes the session list to clients instead of them polling for it
 	usageStats  *usagestats.Collector    // what every session cost, read back out of the transcripts
+	xrayExport  *xrayexport.Exporter     // opt-in: X-ray call metadata to the user's own PostHog
 	// Pull-request review. gh is built lazily from the credentials on disk, and
 	// prReviews binds a review session to the pull request and COMMIT it is a
 	// review of, which the transcript cannot say and posting cannot do without.
@@ -167,7 +173,11 @@ type Server struct {
 	node *tailnode.Node
 	// nodes is the Settings switch's runtime half: a node turned on after boot,
 	// and whether the booted one was turned off. See tailnetnode.go.
-	nodes      nodeState
+	nodes nodeState
+	// access and gates are the tailnet's perimeter: who, by their Tailscale
+	// identity, may use this machine over the tailnet. See tailnetgate.go.
+	access     *tailnetAccess
+	gates      tailnetGates
 	gate       *shareGate
 	funnelOurs *funnelOurs // the public ports this machine funnelled; see funnelours.go
 	funnelMu   sync.Mutex
@@ -210,6 +220,10 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	// Spend, read back out of the transcripts. The index persists in the data dir,
 	// so the expensive first pass happens once per machine rather than per boot.
 	s.usageStats = usagestats.New(cfg.DataDir, s.usageRoots)
+	s.initXRayExport()
+	// Who may drive this machine over the tailnet besides its owner. See
+	// tailnetgate.go.
+	s.access = loadTailnetAccess(cfg.DataDir)
 	// Anything that changes the session list wakes every connected client. Wired
 	// before the first session can exist.
 	s.fleet = newFleetHub()
@@ -248,6 +262,7 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	s.failover = newFailoverController(s)
 	s.failover.load()            // re-apply the persisted opt-in on boot (default off)
 	go s.discoverModelVersions() // warm the model-version cache off the request path
+	go claudeVersion()           // and the CLI version, which the first stats request would otherwise shell for
 	s.sched = schedule.New(filepath.Join(cfg.DataDir, "schedule.json"), s.fireJob)
 	// Sharing needs somewhere to persist links, so like the other stores it is
 	// only available with a data dir. The gate is constructed either way and simply
@@ -291,6 +306,7 @@ func (s *Server) armSession(sess *session.Session) {
 		sess.SetRateLimitHandler(s.sched.NoteReset)
 	}
 	sess.SetLoopPersister(s.loopPersister()) // save a running loop so it survives a restart
+	s.watchSession(sess, nil)                // hold prompts if a terminal opens this conversation too
 	if s.checkpoints != nil {
 		sess.SetCheckpointHook(func(seq uint64) { s.checkpoints.capture(sess.ID, sess.Cwd, seq) })
 	}
@@ -317,28 +333,37 @@ func (s *Server) SetPush(p *push.Manager) { s.push = p }
 
 // Handler is the app as served on the machine's main address.
 func (s *Server) Handler() http.Handler {
-	return s.wrap(s.routes(), loopbackBind(s.cfg.Addr))
+	if loopbackBind(s.cfg.Addr) {
+		return s.wrap(s.routes(), nil)
+	}
+	return s.wrap(s.routes(), s.hostGate())
 }
 
 // tailnetHandler is the app as served on kunai's own tailnet device. The
 // tailnet's perimeter, whatever the main address is: a node install usually
 // binds loopback, and handing the node that listener's guard would refuse every
-// request for not arriving on a loopback name.
-func (s *Server) tailnetHandler() http.Handler { return s.wrap(s.routes(), false) }
+// request for not arriving on a loopback name. src is the node itself, which is
+// the one that can say who a connection to it came from.
+func (s *Server) tailnetHandler(src func() tailnetSource) http.Handler {
+	return s.wrap(s.routes(), s.nodeGate(src))
+}
 
 // localHandler is the same app served to this machine only, over the loopback
 // listener that runs alongside a tailnet one. Always guarded, and never handed
 // the cross-machine CORS wildcard, whatever the main address is.
-func (s *Server) localHandler() http.Handler { return s.wrap(s.routes(), true) }
+func (s *Server) localHandler() http.Handler { return s.wrap(s.routes(), nil) }
 
-// wrap puts the perimeter on. local swaps the tailnet's rules for loopback's:
-// no wildcard origin, and the Host/Origin guard outside everything (websockets
-// included) so no route can be added that skips it.
-func (s *Server) wrap(mux http.Handler, local bool) http.Handler {
-	if local {
+// wrap puts the perimeter on. With no tailnet gate it is loopback's: no
+// wildcard origin, and the Host/Origin guard outside everything (websockets
+// included) so no route can be added that skips it. With one it is the
+// tailnet's: every request is identified with WhoIs and only the owner's
+// devices get the app (tailnetgate.go). The gate sits inside cors so a refusal
+// still carries the header that lets the app read why.
+func (s *Server) wrap(mux http.Handler, gate *tailnetGate) http.Handler {
+	if gate == nil {
 		return localGuard(cors(logRequests(mux), false))
 	}
-	return cors(logRequests(mux), true)
+	return cors(gate.wrap(logRequests(mux)), true)
 }
 
 // routes builds the route mux.
@@ -350,6 +375,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.handleUpdateSessionMeta)
 	mux.HandleFunc("POST /api/sessions/{id}/effort", s.handleSetEffort)
 	mux.HandleFunc("POST /api/sessions/{id}/account", s.handleSetAccount)
+	mux.HandleFunc("POST /api/sessions/{id}/elsewhere/dismiss", s.handleDismissElsewhere)
+	mux.HandleFunc("POST /api/sessions/{id}/fork", s.handleForkSession)
 	mux.HandleFunc("GET /api/sessions/{id}/history", s.handleOlderTurns)
 	// An image the agent made, so a screenshot shows in the conversation. Owner
 	// side only: this must never be registered on the share gate. See
@@ -456,6 +483,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/shares/{token}", s.handleRevokeShare)
 	mux.HandleFunc("GET /api/tailnet-node", s.handleTailnetNode)
 	mux.HandleFunc("POST /api/tailnet-node", s.handleSetTailnetNode)
+	mux.HandleFunc("GET /api/tailnet-access", s.handleTailnetAccess)
+	mux.HandleFunc("POST /api/tailnet-access", s.handleSetTailnetAccess)
+	mux.HandleFunc("POST /api/tailnet-node/tag", s.handleSetTailnetTag)
 	mux.HandleFunc("POST /api/restart", s.handleRestart)
 	mux.HandleFunc("GET /api/funnel", s.handleFunnelStatus)
 	mux.HandleFunc("POST /api/funnel", s.handleFunnelOn)
@@ -469,6 +499,8 @@ func (s *Server) routes() *http.ServeMux {
 	s.previewRoutes(mux)
 	// What every session cost, priced from the transcripts.
 	s.usageRoutes(mux)
+	s.xrayRoutes(mux)
+	s.xrayExportRoutes(mux)
 	// The network listener's lock: signing in, and (owner side) managing it.
 	s.lanAuthRoutes(mux)
 	s.lanAdminRoutes(mux)
@@ -509,7 +541,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// kernel knows nothing about, so a port opened anywhere else is unreachable.
 	if s.node != nil {
 		s.previews = newNodePreviewForwarder(ctx, s.node)
-		go s.node.Serve(ctx, s.tailnetHandler())
+		node := s.node
+		go s.node.Serve(ctx, s.tailnetHandler(func() tailnetSource { return node }))
 	}
 	// Bring the share listener back up when links survived the restart. Without
 	// this a share persists in shares.json, looks live in the app, and answers 404
@@ -535,16 +568,21 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.usagePollLoop(ctx)  // feed real window reset times to the scheduler, so reset jobs fire
 	go s.loginSweepLoop(ctx) // kill abandoned account-login flows so they don't linger
 	go s.discover(true)      // warm peer discovery so the first client load sees the fleet
+	go s.elsewhereLoop(ctx)  // notice a terminal opening a conversation kunai is driving
 	// Warm the spend index too. The first pass over a large corpus takes seconds,
 	// and doing it here means the Usage page has an answer before anyone opens it
 	// rather than showing a spinner on its first visit after every upgrade.
 	go s.usageStats.Refresh()
+	if s.xrayExport != nil {
+		go s.xrayExport.Run(ctx) // sends only while something is queued
+	}
 	s.startReviewSweeper() // throw away the checkouts of reviews nobody is reading
 	s.startTelegram(ctx)   // opt-in: drive a session from a Telegram chat
 	go func() {
 		<-ctx.Done()
 		_ = s.awake.Set(false) // release the keep-awake hold on graceful shutdown
 		_ = s.lid.Set(false)   // and drop the sticky lid hold, so nothing is stranded
+		s.usageStats.Flush()   // a scan held back by the write limit is not lost
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
@@ -668,9 +706,24 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		// before the process starts. Ignored for a Claude account, which has no
 		// such mapping.
 		ProviderModel string `json:"provider_model"`
+		// CheckElsewhere asks the server to refuse a resume, with a 409 that
+		// says why, when the conversation is open in another `claude` process
+		// right now (elsewhere.go). Opt-in, so an app that does not know to
+		// offer the choice is never refused.
+		CheckElsewhere bool `json:"check_elsewhere"`
+		// IgnoreElsewhere is "open anyway": resume even though another process
+		// has it, and do not raise the in-session warning for that process.
+		IgnoreElsewhere bool `json:"ignore_elsewhere"`
+		// Fork continues the Resume conversation as a copy under a new id, so
+		// the original transcript is never written by this session.
+		Fork bool `json:"fork"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Fork && req.Resume == "" {
+		writeErr(w, http.StatusBadRequest, "a copy needs a conversation to copy")
 		return
 	}
 	if req.Model == "" {
@@ -700,7 +753,16 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			s.pinProviderModel(p, m)
 		}
 	}
-	cli := s.resolveCLI(req.CLI)
+	cli := s.prepareCodexProfile(ctx, s.resolveCLI(req.CLI))
+	// A CLI that is not there is refused here, while the person is still
+	// looking at the box they typed into. Spawned anyway, it fails in the
+	// background before any client has attached, the session ends, and the
+	// app opens onto an empty conversation marked Ended with nothing saying
+	// why: exactly what a first run on a machine without Claude Code saw.
+	if why := missingCLI(cli.Bin); why != "" {
+		writeErr(w, http.StatusConflict, why)
+		return
+	}
 	opts := session.CreateOptions{
 		Cwd: req.Cwd, Title: req.Title, Model: req.Model, Effort: req.Effort, Resume: req.Resume,
 		CLIName: cli.Name, Bin: cli.Bin, Env: cli.effectiveEnv(),
@@ -735,13 +797,49 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		opts.Seed, opts.HistBefore = loadTranscriptSeed(dir, req.Resume)
 		opts.ContextTokens, opts.Overhead = loadTranscriptContextTokens(dir, req.Resume)
 	}
+	var ignore []dualwrite.Holder
+	switch {
+	case req.Fork:
+		// A copy branches from the newest message, which is the other
+		// process's side: that is the conversation the person was looking at.
+		// HistBefore is dropped because it is a byte offset into the ORIGINAL
+		// file, and older pages are read by the copy's own id.
+		opts.ForkFrom, opts.Resume, opts.HistBefore = req.Resume, "", 0
+	case req.Resume != "" && (req.CheckElsewhere || req.IgnoreElsewhere):
+		if _, live := s.mgr.Get(req.Resume); !live {
+			e, at, hs := s.openElsewhere(cli.configDir(), req.Resume)
+			if e != nil && req.CheckElsewhere && !req.IgnoreElsewhere {
+				if !at.IsZero() {
+					e.AgoMS = time.Since(at).Milliseconds()
+				}
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":     elsewhereSentence(e),
+					"elsewhere": e,
+				})
+				return
+			}
+			ignore = hs
+		}
+	}
 	sess, err := s.mgr.Create(ctx, opts)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.armSession(sess)
+	if len(ignore) > 0 {
+		s.watchSession(sess, ignore)
+	}
 	writeJSON(w, http.StatusCreated, sess.Meta())
+}
+
+// elsewhereSentence is the refusal as a person reads it, for a client that
+// shows the error text and nothing else.
+func elsewhereSentence(e *session.Elsewhere) string {
+	if e.Terminal {
+		return "This conversation is open in a terminal. Close it there, or open a copy."
+	}
+	return "This conversation is open in another Claude Code process. Close it there, or open a copy."
 }
 
 func (s *Server) handlePushKey(w http.ResponseWriter, r *http.Request) {
@@ -785,6 +883,14 @@ func (s *Server) handlePushUnsubscribe(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mgr.Close(id)
+	s.forgetSession(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// forgetSession drops what the server keeps beside a session that has ended:
+// its checkpoint tracking, its forwarded ports and its share link. Shared by
+// closing a session and by continuing one as a copy, which ends the original.
+func (s *Server) forgetSession(id string) {
 	if s.checkpoints != nil {
 		s.checkpoints.forget(id) // the shadow refs remain for git GC; drop the tracking
 	}
@@ -800,7 +906,6 @@ func (s *Server) handleCloseSession(w http.ResponseWriter, r *http.Request) {
 			logShare("session %s ended, so its link was revoked", id)
 		}
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleSetEffort relaunches a live session at a new reasoning effort. Effort is

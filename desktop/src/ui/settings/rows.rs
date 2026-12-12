@@ -1,27 +1,20 @@
-// The pieces every tab of the Settings panel is built from, in the panel's
-// neutral look (look.rs). A tab is a stack of SECTIONS: a small label, then a
-// white rounded GROUP of 44px ROWS. A row is an optional icon column, a label
-// that never wraps, and its right-hand CLUSTER (`col`).
+// The pieces every Settings page is built from, in its neutral look
+// (look.rs). A page is a stack of SECTIONS: a small label (and "+ Add" at its
+// right), then a white rounded GROUP of 52px ROWS. A row is a 16px outline
+// icon, a label that never wraps, and the fixed right-hand column (`col`)
+// every control lives in: a value or a status starts on the column's left
+// edge, a drop-down or a segmented choice fills it, and the one action a row
+// offers (a link, a switch, the overflow) ends on its right edge, which is
+// the row inset. So every label starts on one x, every value on another,
+// and every action ends on a third, on every page. A row with more to offer
+// than one action puts the rest behind `more` (a menu).
 //
-// The cluster is the one layout rule every row follows: what the row shows
-// (a value or a status) and AT MOST ONE action beside it, right-aligned as one
-// unit that ends on the row inset, the action always last and ACTION_GAP from
-// the value. A fixed-width column was tried first and failed both ways at the
-// panel's 400pt: too narrow for a value plus its action (the action was
-// pushed past the edge or the value cut to make room), too wide for a lone
-// status (a machine's name was cut while the column beside it sat half
-// empty). The cluster takes what it needs and the label keeps the rest; when
-// both are long they give way together, the label never below LABEL_MIN, and
-// the value ellipsizes, never the action. A row with more to offer than one
-// action puts the rest behind `more` (a menu), and a longer action is a
-// `secondary` button with its explanation in the note under the group.
-//
-// A FLOW (adding an account, setting a PIN, a new schedule) happens inside its
-// group as extra rows at the same scale: `flow_row` is the light row an input
-// or a wait sits in.
+// A FLOW (adding an account, setting a PIN, a new schedule) happens inside
+// its group as extra rows at the same scale, never in a dialog: `flow_row`
+// is the row an input or a wait sits in, a breath of blue behind it.
 
 use super::look::{self, look};
-pub use super::rowactions::{danger_link, idle_link, keycap, link, more, secondary};
+pub use super::rowactions::{danger_link, idle_link, keycap, link, more, secondary, segmented, segmented_icons};
 use crate::assets::icon;
 use crate::theme;
 use crate::ui::motion;
@@ -44,8 +37,8 @@ pub fn section(label: impl Into<SharedString>, action: Option<AnyElement>, body:
         .flex_col()
         .child(
             div()
-                .h(px(16.))
-                .mb(px(7.))
+                .h(px(22.))
+                .mb(px(8.))
                 .px(px(look::INSET))
                 .flex()
                 .items_center()
@@ -60,19 +53,52 @@ pub fn section(label: impl Into<SharedString>, action: Option<AnyElement>, body:
 
 /// The "+ Add" at a section label's right.
 pub fn add_action(id: impl Into<ElementId>, text: &str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
-    link(id, format!("+ {text}"), on_click).text_size(px(look::LABEL)).into_any_element()
+    let l = look();
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .whitespace_nowrap()
+        .text_size(px(look::LABEL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(l.accent)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.75))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(ico("line-plus", 13., l.accent))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// A row's 16px outline icon, by its name in assets/icons ("line-user").
+pub fn line_icon(name: &str) -> gpui::Svg {
+    ico(name, look::ICON, look().icon)
 }
 
 /// A white rounded group of rows.
 pub fn group() -> Div {
     let l = look();
-    div().flex().flex_col().bg(l.group).rounded(px(look::RADIUS)).border(px(0.5)).border_color(l.group_border)
+    div()
+        .flex()
+        .flex_col()
+        .bg(l.group)
+        .rounded(px(look::RADIUS))
+        .border(px(if crate::theme::is_dark() { 1. } else { 0.5 }))
+        .border_color(l.group_border)
 }
 
-/// One 40px row; rows after the first have a hairline above.
+/// The hairline above a row, from where its label starts to the group's edge.
+fn rule() -> Div {
+    div().absolute().top_0().right_0().left(px(look::INSET + look::ICON_W)).h(px(1.)).bg(look().hairline)
+}
+
+/// One 52px row; rows after the first have a hairline above.
 pub fn row(first: bool) -> Div {
     let l = look();
     div()
+        .relative()
         .h(px(look::ROW_H))
         .flex_none()
         .px(px(look::INSET))
@@ -81,22 +107,30 @@ pub fn row(first: bool) -> Div {
         .text_size(px(look::TEXT))
         .text_color(l.text)
         .whitespace_nowrap()
-        .when(!first, |d| d.border_t(px(0.5)).border_color(l.hairline))
+        .when(!first, |d| d.child(rule()))
+}
+
+/// A row with its outline icon: what almost every row is.
+pub fn irow(first: bool, icon: &str) -> Div {
+    row(first).child(icon_cell(line_icon(icon)))
 }
 
 /// A row whose label is on top and whose (long) value runs under it, for an
 /// address that cannot fit the column.
-pub fn row2(first: bool, label: impl Into<SharedString>, value: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
+pub fn row2(first: bool, icon: &str, label: impl Into<SharedString>, value: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
     let l = look();
     div()
-        .px(px(look::INSET))
+        .pl(px(look::INSET + look::ICON_W))
+        .pr(px(look::INSET))
+        .child(div().absolute().left(px(look::INSET)).top(px(12.)).child(line_icon(icon)))
         .py(px(10.))
         .flex()
         .flex_col()
         .gap(px(4.))
         .text_size(px(look::TEXT))
         .text_color(l.text)
-        .when(!first, |d| d.border_t(px(0.5)).border_color(l.hairline))
+        .relative()
+        .when(!first, |d| d.child(rule()))
         .child(label.into())
         .child(
             div()
@@ -110,7 +144,19 @@ pub fn row2(first: bool, label: impl Into<SharedString>, value: impl Into<Shared
 
 /// The icon column at a row's left.
 pub fn icon_cell(el: impl IntoElement) -> Div {
-    div().w(px(look::ICON_W)).flex_none().flex().items_center().child(el)
+    div().w(px(look::ICON_W)).h(px(20.)).flex_none().flex().items_center().child(el)
+}
+
+/// The icon of a FLOW row, in the icon column (a flow row's content already
+/// starts where labels do, icon or not).
+pub fn flow_icon(el: impl IntoElement) -> Div {
+    div().absolute().left(px(look::INSET)).top_0().bottom_0().flex().items_center().child(el)
+}
+
+/// The empty icon column, for a row in a flow that has no icon of its own,
+/// so its label still starts where every other label does.
+pub fn no_icon() -> Div {
+    div().w(px(look::ICON_W)).flex_none()
 }
 
 /// A row's label: its natural width and whatever room the cluster leaves,
@@ -125,18 +171,19 @@ pub fn label(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A row's right-hand cluster: its value, then at most one action, ending on
-/// the row inset. An action wrapped in `ml_auto` (the older spelling) lands
-/// in the same place.
+/// A row's right-hand column: COL_W wide, ending on the row inset. A value
+/// starts on its left edge; an action (each of rowactions.rs carries its own
+/// `ml_auto`) ends on its right edge.
 pub fn col() -> Div {
     div()
         .ml_auto()
-        .min_w_0()
-        .pl(px(look::LABEL_GAP))
+        .w(px(look::COL_W))
+        .flex_none()
+        .ml(px(look::LABEL_GAP))
         .flex()
         .items_center()
-        .justify_end()
         .gap(px(look::ACTION_GAP))
+        .text_size(px(look::SMALL))
         .overflow_hidden()
 }
 
@@ -189,7 +236,7 @@ pub fn quiet(text: impl Into<SharedString>) -> Div {
 /// it does not fit, since its start and its end both carry meaning: a version
 /// keeps its number and its build, a key its last four.
 pub fn mono(text: impl Into<SharedString>) -> Div {
-    value(text).font_family(theme::MONO).text_size(px(11.5)).text_ellipsis_middle()
+    value(text).font_family(theme::MONO).text_size(px(12.)).text_ellipsis_middle()
 }
 
 /// The switch: blue when on. The knob glides on a spring.
@@ -199,18 +246,19 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool, on_click: impl 
     let knob = div()
         .absolute()
         .top(px(2.))
-        .size(px(14.))
+        .size(px(18.))
         .rounded_full()
-        .bg(l.group)
+        .bg(if crate::theme::is_dark() { l.text } else { l.group })
         .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.2), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false }])
-        .with_spring(ElementId::Name(format!("{id}-knob").into()), SpringAnimation::new(motion::spring::TOGGLE).to(if on { 14. } else { 2. }), |d, x| d.left(px(x)));
+        .with_spring(ElementId::Name(format!("{id}-knob").into()), SpringAnimation::new(motion::spring::TOGGLE).to(if on { 16. } else { 2. }), |d, x| d.left(px(x)));
     let mut s = div()
         .id(id)
         .relative()
         .flex_none()
-        .w(px(30.))
-        .h(px(18.))
-        .rounded(px(9.))
+        .ml_auto()
+        .w(px(36.))
+        .h(px(22.))
+        .rounded(px(11.))
         .bg(if on { l.accent } else { l.switch_off })
         .child(knob);
     if enabled {
@@ -221,31 +269,32 @@ pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool, on_click: impl 
     s.into_any_element()
 }
 
-/// A drop-down in the cluster: COL_W wide, so every drop-down in the panel
-/// is the same size and ends on the row inset.
+/// A drop-down: it fills the column, so every drop-down is the same size,
+/// starts where a value does and ends on the row inset.
 pub fn dropdown(id: impl Into<ElementId>, value: impl Into<SharedString>, open: bool, enabled: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let l = look();
     let mut d = div()
         .id(id.into())
         .relative()
-        .ml(px(-look::COL_TEXT))
-        .w(px(look::COL_W))
-        .flex_none()
+        .w_full()
+        .min_w_0()
         .h(px(look::CONTROL_H))
         .pl(px(look::COL_TEXT))
-        .pr(px(8.))
-        .rounded(px(6.))
-        .bg(l.group)
-        .border(px(0.5))
+        .pr(px(10.))
+        .rounded(px(8.))
+        .bg(l.control)
+        .border(px(if crate::theme::is_dark() { 1. } else { 0.5 }))
         .border_color(if open { l.accent } else { l.control_border })
-        .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.06), offset: point(px(0.), px(1.)), blur_radius: px(1.), spread_radius: px(0.), inset: false }])
+        .when(!crate::theme::is_dark(), |d| {
+            d.shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.04), offset: point(px(0.), px(1.)), blur_radius: px(1.5), spread_radius: px(0.), inset: false }])
+        })
         .flex()
         .items_center()
         .gap(px(6.))
         .text_size(px(look::SMALL))
         .text_color(l.text)
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value.into()))
-        .child(ico("caret-down", 12., l.text2));
+        .child(ico("line-chev", 14., l.text3));
     if enabled {
         d = d.cursor_pointer().on_click(on_click);
     } else {
@@ -267,10 +316,6 @@ pub struct Item {
 impl Item {
     pub fn new(value: impl Into<String>, label: impl Into<String>) -> Item {
         Item { value: value.into(), label: label.into(), dot: None, danger: false, sep: false }
-    }
-    pub fn dot(mut self, d: Dot) -> Item {
-        self.dot = Some(d);
-        self
     }
     pub fn danger(mut self) -> Item {
         self.danger = true;
@@ -350,13 +395,13 @@ pub fn menu(
 pub fn note(text: impl Into<SharedString>, action: Option<AnyElement>) -> Div {
     let l = look();
     div()
-        .pt(px(6.))
+        .pt(px(8.))
         .px(px(look::INSET))
         .flex()
         .items_start()
         .gap(px(12.))
-        .text_size(px(look::LABEL))
-        .line_height(px(16.))
+        .text_size(px(look::NOTE))
+        .line_height(px(17.))
         .text_color(l.text3)
         .child(div().flex_1().min_w_0().child(text.into()))
         .children(action)
@@ -376,15 +421,16 @@ pub fn warn_note(text: impl Into<SharedString>) -> Div {
 pub fn flow_row() -> Div {
     let l = look();
     div()
-        .min_h(px(look::ROW_H + 4.))
-        .px(px(look::INSET))
-        .py(px(8.))
+        .relative()
+        .min_h(px(look::ROW_H))
+        .pl(px(look::INSET + look::ICON_W))
+        .pr(px(look::INSET))
+        .py(px(10.))
         .flex()
         .items_center()
         .gap(px(8.))
         .bg(l.flow_bg)
-        .border_t(px(0.5))
-        .border_color(l.hairline)
+        .child(rule())
         .text_size(px(look::SMALL))
         .text_color(l.text)
         .whitespace_nowrap()
@@ -393,7 +439,7 @@ pub fn flow_row() -> Div {
 /// A row inside a flow: a label, and its control in the column.
 pub fn field_row(label: &str, control: impl IntoElement) -> Div {
     let l = look();
-    row(false).bg(l.flow_bg).child(self::label(label.to_string()).text_color(l.text2)).child(col().child(control))
+    row(false).bg(l.flow_bg).child(no_icon()).child(self::label(label.to_string()).text_color(l.text2)).child(col().child(control))
 }
 
 /// The box a one-line input sits in: 28px, its focus shown as a soft ring.
@@ -401,22 +447,23 @@ pub fn input_box(input: impl IntoElement, focused: bool, mono_text: bool) -> Div
     let l = look();
     div()
         .h(px(look::INPUT_H))
-        .px(px(9.))
-        .rounded(px(7.))
-        .bg(l.group)
-        .border(px(0.5))
+        .px(px(12.))
+        .rounded(px(8.))
+        .bg(l.control)
+        .border_1()
         .border_color(if focused { l.accent } else { rgba_border() })
-        .when(focused, |d| d.shadow(vec![BoxShadow { color: l.ring.into(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.5), inset: false }]))
+        .when(focused, |d| d.shadow(vec![BoxShadow { color: l.ring.into(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
         .flex()
         .items_center()
         .overflow_hidden()
         .text_size(px(if mono_text { 12. } else { look::SMALL }))
+        .min_w_0()
         .text_color(l.text)
         .child(input)
 }
 
 fn rgba_border() -> Rgba {
-    gpui::rgba(0x00000033)
+    crate::theme::pick_a(0x00000033, 0xffffff33)
 }
 
 /// The small blue button a flow ends on.
@@ -426,8 +473,8 @@ pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, enabled: 
         .id(id.into())
         .flex_none()
         .h(px(look::INPUT_H))
-        .px(px(12.))
-        .rounded(px(7.))
+        .px(px(14.))
+        .rounded(px(8.))
         .flex()
         .items_center()
         .whitespace_nowrap()
@@ -461,44 +508,6 @@ pub fn cancel(id: impl Into<ElementId>, on_click: impl Fn(&ClickEvent, &mut Wind
         .child("Cancel")
 }
 
-/// A small segmented choice inside a flow row.
-pub fn segmented(id: &str, options: &[(&str, &str)], current: &str, pick: impl Fn(String, &mut Window, &mut App) + Clone + 'static) -> Div {
-    let l = look();
-    let mut bar = div().flex().p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(l.tab_bg);
-    for (value, text) in options {
-        let on = *value == current;
-        let value = value.to_string();
-        let pick = pick.clone();
-        bar = bar.child(
-            div()
-                .id(SharedString::from(format!("{id}-{value}")))
-                .flex_1()
-                .h(px(22.))
-                .px(px(9.))
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .whitespace_nowrap()
-                .text_size(px(12.))
-                .text_color(if on { l.text } else { l.text2 })
-                .when(on, |d| {
-                    d.bg(l.group).font_weight(FontWeight::MEDIUM).shadow(vec![BoxShadow {
-                        color: hsla(0., 0., 0., 0.13),
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(2.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                })
-                .cursor_pointer()
-                .child(text.to_string())
-                .on_click(move |_, w, cx| pick(value.clone(), w, cx)),
-        );
-    }
-    bar
-}
-
 /// The row under something being signed in: a spinner, what it waits for
 /// (pressing it opens the page again), a copy of the link to send to
 /// whoever owns the account, a box for a pasted code, and Cancel.
@@ -514,7 +523,7 @@ pub fn wait_row(
     let l = look();
     let reopen = url.clone();
     flow_row()
-        .child(spinner(SharedString::from(format!("{id}-spin"))))
+        .child(flow_icon(spinner(SharedString::from(format!("{id}-spin")))))
         .child(
             div()
                 .id(SharedString::from(format!("{id}-reopen")))

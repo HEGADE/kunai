@@ -126,7 +126,7 @@ impl SettingsView {
         if s.keep_awake_supported {
             let on = s.keep_awake;
             group = group.child(
-                rows::row(first)
+                rows::irow(first, "line-sun")
                     .child(rows::label("Stay awake while locked"))
                     .child(rows::switch_col(rows::switch("keep-awake", on, !self.unatt.awake_busy, cx.listener(move |this, _, _, cx| this.toggle_awake(!on, cx))))),
             );
@@ -136,7 +136,7 @@ impl SettingsView {
             let on = s.keep_lid;
             needs_admin |= !s.thermal_privileged;
             group = group.child(
-                rows::row(first)
+                rows::irow(first, "line-laptop")
                     .child(rows::label("Keep working with the lid closed"))
                     .child(rows::switch_col(rows::switch("keep-lid", on, !self.unatt.lid_busy, cx.listener(move |this, _, _, cx| this.toggle_lid(!on, cx))))),
             );
@@ -145,7 +145,7 @@ impl SettingsView {
         let cfg = ThermalConfig::of(&s);
         let guard = cfg.enabled;
         group = group.child(
-            rows::row(first)
+            rows::irow(first, "line-thermo")
                 .child(rows::label("Stop everything if it overheats"))
                 .child(rows::switch_col(rows::switch("thermal-guard", guard, !busy, cx.listener(move |this, _, _, cx| this.change_thermal(|c| c.enabled = !guard, cx))))),
         );
@@ -153,15 +153,15 @@ impl SettingsView {
         if guard {
             if has_temp {
                 let pick = self.limit("thermal-soft", choices(&SOFT, cfg.soft_c), cfg.soft_c, degrees, cx, |c, n| c.soft_c = n);
-                group = group.child(rows::row(false).child(rows::label("Stop at temperature")).child(rows::col().child(pick)));
+                group = group.child(rows::irow(false, "line-thermo").child(rows::label("Stop at temperature")).child(rows::col().child(pick)));
             }
             let pick = self.limit("thermal-hours", choices(&AWAKE, cfg.max_hours), cfg.max_hours, hours, cx, |c, n| c.max_hours = n);
-            group = group.child(rows::row(false).child(rows::label("Stop after awake for")).child(rows::col().child(pick)));
+            group = group.child(rows::irow(false, "line-timer").child(rows::label("Stop after awake for")).child(rows::col().child(pick)));
             if has_temp || !s.thermal_pressure.is_empty() {
                 let poweroff = cfg.action == "poweroff";
                 needs_admin |= !s.thermal_privileged;
                 group = group.child(
-                    rows::row(false).child(rows::label("Power off if it keeps climbing")).child(rows::switch_col(rows::switch(
+                    rows::irow(false, "line-power").child(rows::label("Power off if it keeps climbing")).child(rows::switch_col(rows::switch(
                         "poweroff",
                         poweroff,
                         !busy,
@@ -179,7 +179,7 @@ impl SettingsView {
                 if poweroff && has_temp {
                     let hard = if cfg.hard_c > 0. { cfg.hard_c } else { 100. };
                     let pick = self.limit("thermal-hard", choices(&HARD, hard), hard, degrees, cx, |c, n| c.hard_c = n);
-                    group = group.child(rows::row(false).child(rows::label("Power off at")).child(rows::col().child(pick)));
+                    group = group.child(rows::irow(false, "line-thermo").child(rows::label("Power off at")).child(rows::col().child(pick)));
                 }
             }
         }

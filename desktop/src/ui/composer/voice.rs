@@ -92,6 +92,8 @@ impl Composer {
         self.voice_settle();
         self.focus(window, cx);
         let f = &mut self.field;
+        // Undo takes back a whole dictation.
+        f.record(super::field::EditKind::Other);
         let at = f.selected.end;
         f.move_to(at);
         self.voice = Mic {
@@ -240,9 +242,15 @@ impl Composer {
         if !down {
             return self.voice_release(By::Key, cx);
         }
-        if window.is_window_active() && gpui::Focusable::focus_handle(self, cx).contains_focused(window, cx) {
+        if window.is_window_active() && self.has_keyboard(window, cx) {
+            self.voice_release(By::Key, cx);
             self.voice_press(By::Key, window, cx);
         }
+    }
+
+    /// Whether this box has the keyboard.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        gpui::Focusable::focus_handle(self, cx).contains_focused(window, cx)
     }
 
     /// The hold key's press and release, and Escape, on the text field.
@@ -252,6 +260,11 @@ impl Composer {
                 if this.bare.is_none() && voice::is_hold_key(&ev.keystroke, false) {
                     cx.stop_propagation();
                     if !ev.is_held {
+                        // A fresh press while the last is still "held": its
+                        // release went to another window and was never seen.
+                        // End that hold and start this one, rather than
+                        // ignoring the press.
+                        this.voice_release(By::Key, cx);
                         this.voice_press(By::Key, window, cx);
                     }
                 }
@@ -277,9 +290,9 @@ impl Composer {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(rgb(if listening { CLAY } else { MIC_REST_BG }))
+            .bg(if listening { rgb(CLAY) } else { theme::pick(MIC_REST_BG, 0x161616) })
             .when(!listening, |d| d.hover(|s| s.bg(theme::calm().line)))
-            .child(svg().path(icon("microphone")).size(px(16.)).text_color(if listening { rgb(0xffffff) } else { theme::calm().text2 }));
+            .child(svg().path(icon("microphone")).size(px(16.)).text_color(if listening { theme::calm().on_accent } else { theme::calm().text2 }));
         let mic = if has_key {
             mic.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
@@ -328,7 +341,7 @@ impl Composer {
     pub(super) fn voice_ring(&self) -> Option<(gpui::Rgba, BoxShadow)> {
         self.voice.held.then(|| {
             (
-                rgb(RING_LINE),
+                theme::pick(RING_LINE, 0x6a321c),
                 BoxShadow { color: rgba(0xc9644214).into(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false },
             )
         })
@@ -349,7 +362,7 @@ impl Composer {
             .h(px(20.))
             .px(px(6.))
             .rounded(px(5.))
-            .bg(rgb(KBD_BG))
+            .bg(theme::pick(KBD_BG, 0x161616))
             .font_family(theme::MONO)
             .text_size(px(11.))
             .text_color(t.text2)

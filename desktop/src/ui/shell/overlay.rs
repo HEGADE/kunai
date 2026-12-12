@@ -20,7 +20,7 @@ use crate::theme;
 use crate::ui::motion;
 use gpui::{
     Anchor, AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement, MouseButton, Pixels,
-    Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, div, point, prelude::*, px, rgb,
+    Point, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, div, point, prelude::*, px,
 };
 
 pub enum Overlay {
@@ -35,7 +35,8 @@ pub enum Overlay {
     Loop(forms::LoopForm),
     Schedule(forms::ScheduleForm),
     /// What a subagent did, by the Agent call that started it.
-    Agent { tool_use_id: String },
+    /// A subagent's trace; `all` once "Show all" has opened every step.
+    Agent { tool_use_id: String, all: bool },
 }
 
 pub struct Palette {
@@ -200,7 +201,7 @@ pub(super) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .font_weight(FontWeight::MEDIUM)
         // The main action is clay, as Send and Allow are: one colour for "do it"
         // across the app, not black in dialogs and clay in the conversation.
-        .when(primary && enabled, |d| d.bg(t.accent).text_color(rgb(0xffffff)))
+        .when(primary && enabled, |d| d.bg(t.accent).text_color(t.on_accent))
         .when(primary && !enabled, |d| d.bg(t.sunk).text_color(t.text3))
         .when(!primary, |d| d.border_1().border_color(t.line_strong).bg(t.box_bg).text_color(if enabled { t.text } else { t.text3 }))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)).active(|s| s.opacity(crate::ui::motion::press::DIM)))
@@ -247,7 +248,7 @@ impl Shell {
             Overlay::Browse(b) => dialog(self.render_browse(b, cx)),
             Overlay::Loop(l) => dialog(self.render_loop(l, cx)),
             Overlay::Schedule(s) => dialog(self.render_schedule(s, cx)),
-            Overlay::Agent { tool_use_id } => dialog(self.render_agent_trace(tool_use_id, cx)),
+            Overlay::Agent { tool_use_id, all } => dialog(self.render_agent_trace(tool_use_id, *all, cx)),
         };
         let _ = window;
         Some(
@@ -615,8 +616,11 @@ impl Shell {
         self.set_overlay(Overlay::Account { at: point(px(x), px(h - 64.)) }, cx);
         // Each account's quota, read now (the server caches them a minute).
         self.refresh_quotas(None, cx);
-        // The fleet may have grown since start.
-        self.refresh_machines(cx);
+        // The fleet may have grown since start. Not in fixture mode, whose
+        // fleet is made up: asking a real server replaced it.
+        if self.fixture_rows.is_none() {
+            self.refresh_machines(cx);
+        }
     }
 
     /// "Add a machine", from the machine picker. Once it is added, a session

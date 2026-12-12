@@ -12,7 +12,27 @@ use super::{Shell, browse, toast};
 use crate::api::chat::project_name;
 use crate::model::SessionState;
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, SharedString, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, FontWeight, IntoElement, Pixels, Point, SharedString, Window, canvas, div, point, prelude::*, px};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// How far below its pill a menu hangs.
+const MENU_DROP: f32 = 6.;
+
+thread_local! {
+    // Where each pill was last painted, by its id, so its menu can hang from
+    // the pill itself rather than from wherever on it the click landed.
+    static PILLS: RefCell<HashMap<&'static str, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+}
+
+/// A menu's top-left corner: under the pill's left edge, a little below it.
+/// Falls back to the click when the pill has not been painted yet.
+fn menu_at(pill: Option<Bounds<Pixels>>, click: Point<Pixels>) -> Point<Pixels> {
+    match pill {
+        Some(b) => point(b.origin.x, b.origin.y + b.size.height + px(MENU_DROP)),
+        None => point(click.x - px(40.), click.y + px(20.)),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pick {
@@ -81,6 +101,9 @@ impl Shell {
                 div()
                     .w_full()
                     .max_w(px(680.))
+                    // A resume refused because the conversation is open in a
+                    // terminal asks here when it was started from home.
+                    .children(self.render_resume_ask(cx))
                     .child(self.home_composer.clone())
                     .child(pills)
                     .children(repo.then(|| self.render_wt_setup_note()).flatten())
@@ -94,6 +117,7 @@ impl Shell {
         let on = open == Some(which);
         div()
             .id(id)
+            .relative()
             .h(px(30.))
             .pl(px(10.))
             .pr(px(9.))
@@ -112,9 +136,15 @@ impl Shell {
             // Capped, so one long host name cannot push the row onto two lines.
             .child(div().max_w(px(170.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(t.text).child(value))
             .child(ico("caret-down", 14., t.text3))
+            .child(
+                canvas(move |b, _, _| PILLS.with(|p| p.borrow_mut().insert(id, b)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                let p = ev.position();
-                let at = point(p.x - px(40.), p.y + px(20.));
+                let at = menu_at(PILLS.with(|p| p.borrow().get(id).copied()), ev.position());
                 this.open_pick(which, at, cx);
                 if which == Pick::Worktree {
                     this.focus_wt_name(window, cx);
@@ -223,7 +253,8 @@ impl Shell {
             let working = matches!(crate::api::sidebar::state_of(&m.state), SessionState::Running | SessionState::AwaitingPermission);
             ([m.repo.as_str(), m.project.as_str(), m.cwd.as_str()], working as usize, m.branch.as_str())
         });
-        let recent = self.history.iter().filter(|h| h.machine == self.target).map(|h| ([h.repo.as_str(), h.project.as_str(), h.cwd.as_str()], 0, h.branch.as_str()));
+        // Not a folder that has gone (project_choices says why).
+        let recent = self.history.iter().filter(|h| h.machine == self.target && !h.cwd_gone).map(|h| ([h.repo.as_str(), h.project.as_str(), h.cwd.as_str()], 0, h.branch.as_str()));
         for (paths, working, branch) in live.chain(recent) {
             let Some(path) = paths.into_iter().find(|p| !p.is_empty()) else { continue };
             match cards.iter_mut().find(|c| c.1 == path) {
@@ -288,5 +319,21 @@ impl Shell {
             );
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn a_menu_hangs_from_its_pill_not_from_the_click() {
+        let pill = Bounds::new(point(px(464.), px(498.)), size(px(141.), px(30.)));
+        // Clicked near the pill's right end: the menu still starts at its left edge.
+        let at = menu_at(Some(pill), point(px(590.), px(512.)));
+        assert_eq!(at, point(px(464.), px(498. + 30. + MENU_DROP)));
+        // Not painted yet: under the click, as before.
+        assert_eq!(menu_at(None, point(px(100.), px(100.))), point(px(60.), px(120.)));
     }
 }

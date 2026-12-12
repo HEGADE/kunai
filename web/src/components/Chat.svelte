@@ -18,6 +18,7 @@
   import AgentStrip from './AgentStrip.svelte'
   import Previews from './Previews.svelte'
   import FileChips from './FileChips.svelte'
+  import { foldUser } from '../lib/userFold'
   import ProjectCard from './ProjectCard.svelte'
   import CompactDivider from './CompactDivider.svelte'
   import LoopCard from './LoopCard.svelte'
@@ -37,6 +38,7 @@
   import TurnChanges from './TurnChanges.svelte'
   import ShareDialog from './ShareDialog.svelte'
   import Hint from './Hint.svelte'
+  import ElsewhereChoice from './ElsewhereChoice.svelte'
 
   let { chat }: { chat: ChatConnection } = $props()
 
@@ -81,6 +83,21 @@
   let firstVisible = $state(0)
   const turns = $derived(allTurns.slice(firstVisible))
 
+  // Long messages the reader opened in full, by their text (lib/userFold.ts).
+  let openUser = $state(new Set<string>())
+  async function toggleUser(text: string, ev: MouseEvent) {
+    const next = new Set(openUser)
+    const opening = !next.delete(text)
+    if (opening) next.add(text)
+    openUser = next
+    // Folding a message whose top has scrolled away puts its top back in view,
+    // rather than leaving the reader in whatever fills the space it gave up.
+    if (!opening) {
+      const bubble = (ev.currentTarget as HTMLElement | null)?.closest('.turn')
+      await tick()
+      bubble?.scrollIntoView({ block: 'nearest' })
+    }
+  }
 
   let draft = $state('')
   // A finding picked in the review view arrives here as the start of a message,
@@ -429,10 +446,12 @@
   function removeAttachment(id: string) {
     attachments = attachments.filter((a) => a.id !== id)
   }
-  function send() {
+  // now: while a turn runs, hand the message to that turn (it reads it at its
+  // next step) rather than queueing it for after. Ctrl/Cmd+Enter.
+  function send(now = false) {
     const t = draft.trim()
     if ((!t && attachments.length === 0) || chat.status !== 'online') return
-    chat.sendPrompt(t, attachments)
+    chat.sendPrompt(t, attachments, now && running)
     draft = ''
     attachments = []
     if (textarea) textarea.style.height = 'auto'
@@ -452,7 +471,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !isTouch) {
       e.preventDefault()
-      send()
+      send(e.ctrlKey || e.metaKey)
     }
   }
   function grow() {
@@ -651,7 +670,18 @@
                 {#if turn.userFiles?.length}
                   <FileChips files={turn.userFiles} />
                 {/if}
-                {#if turn.user}<span class="utext">{turn.user}</span>{/if}
+                {#if turn.user}
+                  {@const fold = foldUser(turn.user)}
+                  {#if fold && !openUser.has(turn.user)}
+                    <span class="utext folded">{fold.preview}</span>
+                    <button type="button" class="ufold" onclick={(e) => toggleUser(turn.user ?? '', e)}>Show all · {fold.size}</button>
+                  {:else}
+                    <span class="utext">{turn.user}</span>
+                    {#if fold}
+                      <button type="button" class="ufold" onclick={(e) => toggleUser(turn.user ?? '', e)}>Show less</button>
+                    {/if}
+                  {/if}
+                {/if}
               </div>
             </div>
           {/if}
@@ -805,6 +835,17 @@
         <span class="etext">{app.actionError}</span>
         <button class="ex" onclick={() => (app.actionError = '')} aria-label="Dismiss">✕</button>
       </div>
+    {/if}
+
+    <!-- The conversation is open in a terminal too. Either this session is
+         holding its prompts because of it (live), or a resume asked from here
+         is waiting on the choice (resume). Inline, beside the composer whose
+         sending it is about. -->
+    {#if chat.elsewhere && chat.status !== 'gone'}
+      <ElsewhereChoice mode="live" {chat} />
+    {/if}
+    {#if app.resumeChoice}
+      <ElsewhereChoice mode="resume" />
     {/if}
 
     <LoopBar {chat} />
@@ -986,6 +1027,7 @@
         <Context
           tokens={chat.contextTokens}
           model={providerModel || chat.model}
+          reportedWindow={providerModel ? app.machines.find((m) => m.id === app.activeMachineId)?.stats?.provider_context_windows?.[chat.cli] : undefined}
           onCompact={() => chat.sendPrompt('/compact')}
         />
         <!-- While a turn runs you can still send: it queues behind it. Stop stays
@@ -996,10 +1038,10 @@
         <button
           class="send"
           class:ready={draft.trim() || attachments.length}
-          onclick={send}
+          onclick={() => send()}
           disabled={(!draft.trim() && attachments.length === 0) || chat.status !== 'online'}
           aria-label={running ? 'Queue message' : 'Send'}
-          title={running ? 'Queue this for when the current turn finishes' : 'Send'}>↑</button>
+          title={running ? 'Queue this for when the current turn finishes (Ctrl+Enter sends it to the running turn now)' : 'Send'}>↑</button>
       </div>
       {/if}
     </div>
@@ -1273,6 +1315,26 @@
   .utext {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  /* A folded long message fades out at its foot, so the last lines shown read
+     as "there is more" rather than as the end of it. */
+  .utext.folded {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+  }
+  .ufold {
+    align-self: flex-start;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .ufold:hover {
+    color: var(--text);
   }
   .assistant {
     display: flex;

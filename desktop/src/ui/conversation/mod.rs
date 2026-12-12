@@ -12,7 +12,7 @@
 pub mod markdown;
 mod mdrender;
 mod links;
-mod media;
+pub(crate) mod media;
 mod older;
 mod agentpill;
 mod parts;
@@ -20,6 +20,8 @@ mod question;
 pub mod select;
 pub mod spinner;
 mod tools;
+mod scrollbox;
+use scrollbox::scroll_box;
 mod rows;
 mod steps;
 mod diffcard;
@@ -28,6 +30,7 @@ mod footer;
 mod cards;
 mod sheet;
 mod pointer;
+mod userfold;
 use rows::*;
 use cards::*;
 
@@ -38,7 +41,7 @@ use crate::ui::motion;
 use gpui::{
     AnimationExt as _, AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyBinding, ListAlignment, ListHorizontalSizingBehavior, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Render, SharedString, Window, actions, div, list, prelude::*, px, rgb, uniform_list,
+    MouseMoveEvent, Pixels, Render, SharedString, Window, actions, div, list, prelude::*, px, uniform_list,
 };
 use markdown::{MdBlock, MdCx};
 use media::Pics;
@@ -54,6 +57,8 @@ use std::time::{Duration, Instant};
 
 pub enum ConversationEvent {
     EditQueued(Id),
+    /// Hand a queued prompt to the running turn now.
+    SendNowQueued(Id),
     RemoveQueued(Id),
     /// An answer to a permission ask; `always` allows that tool for the session.
     Answer { id: Id, allow: bool, always: bool },
@@ -67,6 +72,9 @@ pub enum ConversationEvent {
     /// server sent, a save that failed. The shell shows it as a toast.
     /// A title and an optional quieter detail line.
     Error(String, Option<String>),
+    /// The session's account has no login (the server's sentence): an
+    /// error whose fix is in Settings > Accounts, one click away.
+    SignedOut(String),
     /// Something that went right and is worth a line ("Saved", the path).
     Notice(String, Option<String>),
     /// A subagent on the agents card was clicked: show what it did (its
@@ -117,12 +125,12 @@ pub struct ConversationView {
     all_steps_open: bool,
     /// Single steps opened to their detail, by (turn key, block, step).
     open_step: HashSet<(u64, usize, usize)>,
-    /// Outputs shown in full rather than clamped.
-    full_output: HashSet<(u64, usize, usize)>,
     /// Changed-file cards the reader folded or opened, by (turn key, path).
     diff_open: HashMap<(u64, u64), diffcard::Fold>,
     /// Turns whose changed-files list shows every file, by turn key.
     changes_all: HashSet<u64>,
+    /// Long messages the reader opened in full, by turn key (userfold.rs).
+    user_open: HashSet<u64>,
     /// The changed-file row under the pointer, which shows its actions.
     file_hover: Option<(u64, u64)>,
     /// When the current conversation arrived, so running clocks can tick
@@ -180,9 +188,9 @@ impl ConversationView {
             open_steps: HashSet::new(),
             all_steps_open: false,
             open_step: HashSet::new(),
-            full_output: HashSet::new(),
             diff_open: HashMap::new(),
             changes_all: HashSet::new(),
+            user_open: HashSet::new(),
             file_hover: None,
             received: Instant::now(),
             sel: Rc::new(RefCell::new(Selection::default())),
@@ -218,15 +226,18 @@ impl ConversationView {
             && conversation.turns.last().map(|t| t.key) != self.conversation.turns.last().map(|t| t.key);
         let rows = build_rows(&conversation);
         // An error the server sent is raised once, as an event the shell shows.
-        if let Some((n, msg)) = &conversation.error
+        if let Some((n, msg, fix)) = &conversation.error
             && *n > self.error_seen
         {
             self.error_seen = *n;
-            let msg = msg.clone();
+            let ev = match fix.as_str() {
+                "accounts" => ConversationEvent::SignedOut(msg.clone()),
+                _ => ConversationEvent::Error(msg.clone(), None),
+            };
             // Emitted after this update, not inside it: the shell is mid-update
             // of this view when it hands the conversation over.
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |_, cx| cx.emit(ConversationEvent::Error(msg, None)));
+                let _ = this.update(cx, |_, cx| cx.emit(ev));
             })
             .detach();
         }
@@ -244,9 +255,9 @@ impl ConversationView {
             self.shown += 1;
             self.open_steps.clear();
             self.open_step.clear();
-            self.full_output.clear();
             self.diff_open.clear();
             self.changes_all.clear();
+            self.user_open.clear();
             self.file_hover = None;
             self.checkpoints.clear();
             self.checkpoints_for = None;
@@ -468,6 +479,7 @@ impl ConversationView {
         let Some(row) = self.rows.get(ix).copied() else {
             return div().into_any_element();
         };
+        let brand = self.conversation.brand;
         let body: AnyElement = match row.kind {
             RowKind::Older => self.render_older(cx),
             RowKind::Empty => {
@@ -490,25 +502,22 @@ impl ConversationView {
                 },
                 None => div().into_any_element(),
             },
-            RowKind::User(ti) => match self.conversation.turns.get(ti).and_then(|t| t.user.as_ref()) {
-                Some(u) => parts::user_bubble(u, &self.sel, ix, &t),
-                None => div().into_any_element(),
-            },
+            RowKind::User(ti) => self.render_user(ix, ti, &t, cx),
             RowKind::Block { turn, block, first } => {
                 let el = self.render_block(ix, turn, block, &t, window, cx);
-                with_gutter(first, el, &t)
+                with_gutter(first.then_some(brand), el, &t)
             }
             RowKind::Changes { turn, from, to, first } => {
                 let el = self.render_changes(ix, turn, from..to, &t, window, cx);
-                with_gutter(first, el, &t)
+                with_gutter(first.then_some(brand), el, &t)
             }
             RowKind::Footer(ti) => {
                 let el = self.render_footer(ix, ti, &t, cx);
-                with_gutter(false, el, &t)
+                with_gutter(None, el, &t)
             }
             RowKind::Thinking => match &self.conversation.thinking {
                 Some(th) => with_gutter(
-                    self.conversation.turns.last().is_none_or(|t| t.blocks.is_empty()),
+                    self.conversation.turns.last().is_none_or(|t| t.blocks.is_empty()).then_some(brand),
                     thinking(th, &self.sel, ix, &t),
                     &t,
                 ),
@@ -517,7 +526,7 @@ impl ConversationView {
             RowKind::Live { avatar } => match &self.conversation.live {
                 Some(live) => {
                     let ms = live.elapsed_ms + self.running_extra_ms();
-                    with_gutter(avatar && self.conversation.thinking.is_none(), parts::live_line(live, ms, &t), &t)
+                    with_gutter((avatar && self.conversation.thinking.is_none()).then_some(brand), parts::live_line(live, ms, &t), &t)
                 }
                 None => div().into_any_element(),
             },
@@ -608,9 +617,11 @@ impl Render for ConversationView {
             .flex_col()
             .text_color(t.text)
             .font_family(theme::SANS)
+            .font_features(theme::no_ligatures())
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::copy_selection))
+            .on_action(cx.listener(|this, _: &crate::menus::Copy, w, cx| this.copy_selection(&CopySelection, w, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

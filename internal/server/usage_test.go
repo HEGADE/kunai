@@ -500,3 +500,29 @@ func doUsage(t *testing.T, s *Server, cli string) Usage {
 	}
 	return u
 }
+
+// CLI 2.1.345 put how far into the window you are between the fill and the
+// reset. The old match wanted the reset straight after "used", read neither
+// line, and every Claude account said "Unreadable" over numbers it had printed.
+func TestParseUsageWithWindowProgress(t *testing.T) {
+	out := "You are currently using your subscription to power your Claude Code usage\n\n" +
+		"Current session: 8% used · 38m of 5h · resets Dec 12, 6am (Asia/Kolkata)\n" +
+		"Current week (all models): 2% used · day 7 of 7 · resets Dec 12, 2:30pm (Asia/Kolkata)\n" +
+		"Current week (Fable): 0% used · resets Dec 12, 2:30pm (Asia/Kolkata)\n"
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	u := parseUsage(out, now)
+	if u == nil || u.Session == nil || u.Session.Percent != 8 {
+		t.Fatalf("session = %+v", u)
+	}
+	if u.Weekly == nil || u.Weekly.Percent != 2 {
+		t.Fatalf("weekly = %+v, want 2%%", u.Weekly)
+	}
+	if u.Session.ResetsAt == 0 || u.Weekly.ResetsAt == 0 {
+		t.Errorf("resets not read: session %d, weekly %d", u.Session.ResetsAt, u.Weekly.ResetsAt)
+	}
+	// A progress segment with no reset still reads the fill.
+	u = parseUsage("Current session: 3% used · 2m of 5h\n", now)
+	if u == nil || u.Session == nil || u.Session.Percent != 3 || u.Session.ResetsAt != 0 {
+		t.Fatalf("no-reset progress = %+v", u)
+	}
+}

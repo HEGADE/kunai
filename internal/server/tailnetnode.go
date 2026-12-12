@@ -73,6 +73,10 @@ type lateNode interface {
 	Serve(ctx context.Context, h http.Handler)
 	Status() tailnode.Status
 	Close() error
+	SetTags(tags []string)
+	// The node is also what says who a connection to it came from, for the
+	// tailnet gate.
+	tailnetSource
 }
 
 func (s *Server) tailnetStatus() tailnode.Status {
@@ -160,11 +164,14 @@ func (s *Server) nodeOn() error {
 		ctx = context.Background()
 	}
 	n := newLateNode(tailnode.Dir(s.cfg.DataDir), host)
+	if tailnode.WantTagged(s.cfg.DataDir) {
+		n.SetTags([]string{tailnode.Tag})
+	}
 	if err := n.Start(ctx); err != nil {
 		return err
 	}
 	n.Adopt(s.cfg.PublicURL)
-	go n.Serve(ctx, s.tailnetHandler())
+	go n.Serve(ctx, s.tailnetHandler(func() tailnetSource { return n }))
 	s.nodes.late = n
 	return nil
 }

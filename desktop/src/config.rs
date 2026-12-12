@@ -13,6 +13,9 @@ pub struct Config {
     pub quick_shortcut: String,
     /// Sidebar sections the person closed: "m:<machine>" and "f:<machine>/<folder>".
     pub collapsed: Vec<String>,
+    /// Sidebar sections the person opened by hand, against a default that
+    /// would close them (a folder untouched for a week). Same keys.
+    pub expanded: Vec<String>,
     /// The keys held to talk into the box, spelled like the shortcut. Empty
     /// turns holding a key off (the mic button still works).
     pub voice_hold_key: String,
@@ -39,6 +42,12 @@ pub struct Config {
     /// The welcome card to come back to after the deck restarts the app
     /// (a Screen Recording grant needs one). 0 once it is finished.
     pub onboarding_card: usize,
+    /// "light", "dark", or "system" to follow the computer's own setting.
+    /// Light unless the person picked something: the app never opens dark
+    /// because the computer is dark. The key used to be `appearance` with a
+    /// "system" default, and every config saved by that build carries the
+    /// default rather than a choice, so it is deliberately not read.
+    pub theme: String,
 }
 
 impl Default for Config {
@@ -46,6 +55,7 @@ impl Default for Config {
         Config {
             quick_shortcut: default_shortcut().to_string(),
             collapsed: Vec::new(),
+            expanded: Vec::new(),
             voice_hold_key: crate::voice::default_hold_key().to_string(),
             voice_key_end: String::new(),
             capture_shortcut: default_capture_shortcut().to_string(),
@@ -54,6 +64,7 @@ impl Default for Config {
             onboarded: true,
             sounds: true,
             onboarding_card: 0,
+            theme: "light".into(),
         }
     }
 }
@@ -144,5 +155,21 @@ mod tests {
         assert!(c.onboarded && c.sounds);
         let c: Config = serde_json::from_str(r#"{"onboarded":false}"#).unwrap();
         assert!(!c.onboarded);
+    }
+
+    #[test]
+    fn the_app_opens_light_until_somebody_picks_dark() {
+        use crate::ui::appearance::Choice;
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(Choice::parse(&c.theme), Choice::Light, "a new install opens light");
+        // The build that shipped dark mode saved its "system" default under
+        // `appearance`; that was never a choice, so it must not turn a dark
+        // Mac's kunai dark after the update.
+        let c: Config = serde_json::from_str(r#"{"appearance":"system"}"#).unwrap();
+        assert_eq!(Choice::parse(&c.theme), Choice::Light);
+        let c: Config = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(Choice::parse(&c.theme), Choice::Dark);
+        let c: Config = serde_json::from_str(r#"{"theme":"system"}"#).unwrap();
+        assert_eq!(Choice::parse(&c.theme), Choice::System);
     }
 }

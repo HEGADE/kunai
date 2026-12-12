@@ -1,5 +1,5 @@
 import type { UsageReport } from './usage'
-import type { AccountInfo, ChannelInfo, Attachment, CLIProfile, FunnelState, HistoryEntry, Job, Listing, MachineInfo, Meta, OlderTurns, PermissionMode, Provider, ProviderKindInfo, Share, ShareTier, Stats, ThermalConfig, Usage } from './types'
+import type { AccountInfo, ChannelInfo, Attachment, CLIProfile, Elsewhere, FunnelState, HistoryEntry, Job, Listing, MachineInfo, Meta, OlderTurns, PermissionMode, Provider, ProviderKindInfo, Share, ShareTier, Stats, ThermalConfig, Usage } from './types'
 
 // Every call takes a `base` origin so the client can reach any machine directly
 // over the tailnet. base === '' means the current origin (the hub), so the hub's
@@ -61,13 +61,54 @@ export function createSession(
     // this one is baked into the spawn env, so it has to be known before the
     // process starts.
     provider_model?: string
+    // check_elsewhere asks the server to refuse a resume (409) when the
+    // conversation is open in another claude process right now, so the person
+    // can choose; ignore_elsewhere is "open anyway"; fork opens a copy under a
+    // new id that never writes the original. See internal/server/elsewhere.go.
+    check_elsewhere?: boolean
+    ignore_elsewhere?: boolean
+    fork?: boolean
   },
 ): Promise<Meta> {
   return fetch(at(base, '/api/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  }).then((r) => json<Meta>(r))
+  }).then(async (r) => {
+    if (r.status === 409) {
+      // Read from a clone so the ordinary path below can still read the body.
+      const b = await r
+        .clone()
+        .json()
+        .catch(() => null)
+      if (b?.elsewhere) throw new ElsewhereError(b.error || 'This conversation is open elsewhere.', b.elsewhere)
+    }
+    return json<Meta>(r)
+  })
+}
+
+// ElsewhereError is a resume refused because the conversation is open in
+// another claude process. It carries who has it, so the caller can offer a
+// copy, open anyway, or cancel instead of showing an error.
+export class ElsewhereError extends Error {
+  elsewhere: Elsewhere
+  constructor(message: string, elsewhere: Elsewhere) {
+    super(message)
+    this.elsewhere = elsewhere
+  }
+}
+
+// dismissElsewhere is "carry on here": the session stops holding its prompts.
+export function dismissElsewhere(base: string, id: string): Promise<void> {
+  return fetch(at(base, `/api/sessions/${id}/elsewhere/dismiss`), { method: 'POST' }).then((r) => {
+    if (!r.ok) return json<unknown>(r).then(() => undefined)
+  })
+}
+
+// forkSession continues a live session as a copy under a new id, leaving the
+// original conversation to whatever else has it open. Returns the copy.
+export function forkSession(base: string, id: string): Promise<Meta> {
+  return fetch(at(base, `/api/sessions/${id}/fork`), { method: 'POST' }).then((r) => json<Meta>(r))
 }
 
 export function closeSession(base: string, id: string): Promise<void> {
@@ -324,6 +365,9 @@ export interface TailnetNodeStatus {
   // The HTTPS certificate is in hand. False for about a minute after the first
   // sign-in, while it comes from Let's Encrypt.
   cert_ready?: boolean
+  // The tags the device carries; empty when it acts as the person who signed
+  // it in.
+  tags?: string[]
 }
 
 export function getTailnetNode(base: string): Promise<TailnetNodeStatus> {
@@ -337,6 +381,47 @@ export function setTailnetNode(base: string, enabled: boolean): Promise<TailnetN
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled }),
   }).then((r) => json<TailnetNodeStatus>(r))
+}
+
+// Who may use this machine over the tailnet (internal/server/tailnetaccess.go).
+// The owner's own devices always may; this is the owner for a tagged device,
+// and anybody else allowed in.
+export interface TailnetAccess {
+  owner: string
+  allowed: string[]
+  last_owner?: string
+  // Who the gate treats as the owner right now. any_user: nobody is known, so
+  // every person's device is let in until an owner is set.
+  owners: string[]
+  any_user: boolean
+  // The person this request came from over the tailnet, empty on the machine.
+  you?: string
+  // kunai's own device joins as `tag` when tag_device is on; tag_active says
+  // the running device carries it. snippet is the policy to paste first.
+  tag_device: boolean
+  tag: string
+  tag_active: boolean
+  snippet: string
+}
+
+export function getTailnetAccess(base: string): Promise<TailnetAccess> {
+  return fetch(at(base, '/api/tailnet-access')).then((r) => json<TailnetAccess>(r))
+}
+
+export function setTailnetAccess(base: string, owner: string, allowed: string[]): Promise<TailnetAccess> {
+  return fetch(at(base, '/api/tailnet-access'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, allowed }),
+  }).then((r) => json<TailnetAccess>(r))
+}
+
+export function setTailnetTag(base: string, tagged: boolean): Promise<TailnetAccess> {
+  return fetch(at(base, '/api/tailnet-node/tag'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tagged }),
+  }).then((r) => json<TailnetAccess>(r))
 }
 
 // Restarts kunai: it exits and the service manager brings it straight back.

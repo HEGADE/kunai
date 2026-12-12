@@ -41,11 +41,14 @@ impl Brand {
     }
 
     pub fn color(self) -> Rgba {
+        // The black marks turn white on a black page: the mark is the
+        // identity, not its ink.
+        let dark = crate::theme::is_dark();
         rgb(match self {
             Brand::Claude => 0xd97757,
-            Brand::OpenAi | Brand::Xai => 0x000000,
-            Brand::Zai => 0x2d2d2d,
-            Brand::Other => 0x77736b,
+            Brand::OpenAi | Brand::Xai => if dark { 0xf2f2f2 } else { 0x000000 },
+            Brand::Zai => if dark { 0xd9d9d9 } else { 0x2d2d2d },
+            Brand::Other => if dark { 0x8c8c8c } else { 0x77736b },
         })
     }
 
@@ -105,7 +108,13 @@ pub fn brand_of(name: &str, kind: Option<&str>, model: Option<&str>) -> Brand {
 
 /// The mark at a size, in its own colour.
 pub fn mark(brand: Brand, size: f32) -> impl IntoElement {
-    svg().flex_none().path(icon(brand.asset())).size(px(size)).text_color(brand.color())
+    mark_in(brand, size, brand.color())
+}
+
+/// The mark at a size in a colour of the caller's choosing: the black marks
+/// take the text colour where they sit on a tint.
+pub fn mark_in(brand: Brand, size: f32, color: Rgba) -> impl IntoElement {
+    svg().flex_none().path(icon(brand.asset())).size(px(size)).text_color(color)
 }
 
 #[cfg(test)]

@@ -30,6 +30,22 @@ pub struct Toast {
     pub at: Instant,
     /// Bumped when an identical toast is raised again, so its hairline restarts.
     pub generation: u64,
+    /// The one thing it offers to do, when the fix is a click away.
+    pub action: Option<Action>,
+}
+
+/// A toast's button: its label, and what pressing it does. The toast goes
+/// once it has been pressed.
+#[derive(Clone)]
+pub struct Action {
+    pub label: String,
+    pub run: alert::Handler,
+}
+
+impl std::fmt::Debug for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Action").field("label", &self.label).finish_non_exhaustive()
+    }
 }
 
 /// How long a toast that is not an error stays.
@@ -46,7 +62,7 @@ pub struct Toasts {
 impl Global for Toasts {}
 
 impl Toasts {
-    fn add(&mut self, kind: Kind, title: String, detail: Option<String>) {
+    fn add(&mut self, kind: Kind, title: String, detail: Option<String>, action: Option<Action>) {
         let detail = detail.filter(|d| !d.trim().is_empty());
         self.next += 1;
         // Pressing a failing button three times is one problem, not three.
@@ -56,7 +72,7 @@ impl Toasts {
             return;
         }
         let id = self.next;
-        self.items.push(Toast { id, kind, title, detail, at: Instant::now(), generation: id });
+        self.items.push(Toast { id, kind, title, detail, at: Instant::now(), generation: id, action });
         while self.items.len() > MAX {
             self.items.remove(0);
         }
@@ -70,7 +86,12 @@ impl Toasts {
 }
 
 pub fn push(cx: &mut App, kind: Kind, title: impl Into<String>, detail: Option<String>) {
-    cx.default_global::<Toasts>().add(kind, title.into(), detail);
+    cx.default_global::<Toasts>().add(kind, title.into(), detail, None);
+}
+
+/// An error whose fix is one click away: the toast carries that button.
+pub fn error_with(cx: &mut App, title: impl Into<String>, detail: Option<String>, action: Action) {
+    cx.default_global::<Toasts>().add(Kind::Error, title.into(), detail, Some(action));
 }
 
 pub fn info(cx: &mut App, title: impl Into<String>, detail: Option<String>) {
@@ -110,7 +131,7 @@ pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
     let fonts = alert::Fonts(cx);
     let alerts: Vec<Alert> = items
         .iter()
-        .map(|t| Alert { kind: t.kind, title: t.title.clone(), detail: t.detail.clone(), action: None, closable: t.kind == Kind::Error })
+        .map(|t| Alert { kind: t.kind, title: t.title.clone(), detail: t.detail.clone(), action: t.action.as_ref().map(|a| a.label.clone()), closable: t.kind == Kind::Error })
         .collect();
     // One width for the whole stack: the widest one's.
     let width = alerts.iter().map(|a| alert::layout(a, &fonts).width).fold(0., f32::max);
@@ -124,7 +145,14 @@ pub fn render(cx: &App, top: f32) -> Option<gpui::AnyElement> {
         // ON the border, inset from the corners: a stray grey line across the
         // foot of every toast. The fade over its last moment already says it
         // is leaving.
-        let card = alert::card(&a, &l, format!("toast-{id}"), Surface::Floating, None, Some(close));
+        let act: Option<alert::Handler> = toast.action.clone().map(|a| {
+            let run = a.run;
+            Rc::new(move |window: &mut gpui::Window, cx: &mut App| {
+                dismiss(cx, id);
+                run(window, cx);
+            }) as alert::Handler
+        });
+        let card = alert::card(&a, &l, format!("toast-{id}"), Surface::Floating, act, Some(close));
         // It drops in from above (toasts live at the top), and one that
         // leaves on its own fades out over its last moment rather than
         // vanishing. An error stays until dismissed, so it only arrives.
@@ -148,9 +176,9 @@ mod tests {
     #[test]
     fn identical_toasts_collapse_and_errors_stay() {
         let mut q = Toasts::default();
-        q.add(Kind::Error, "Could not close".into(), Some("gone".into()));
-        q.add(Kind::Error, "Could not close".into(), Some("gone".into()));
-        q.add(Kind::Info, "Copied".into(), None);
+        q.add(Kind::Error, "Could not close".into(), Some("gone".into()), None);
+        q.add(Kind::Error, "Could not close".into(), Some("gone".into()), None);
+        q.add(Kind::Info, "Copied".into(), None, None);
         assert_eq!(q.items.len(), 2);
         for t in &mut q.items {
             t.at -= Duration::from_secs(10);

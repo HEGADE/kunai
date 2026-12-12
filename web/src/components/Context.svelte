@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { contextUsage } from '../lib/context'
+  import { contextUsage, type ReportedContextWindow } from '../lib/context'
 
   // tokens/model come straight from the chat store, so the meter updates live on
   // every result event — no polling or manual refresh. tokens is 0 until the
@@ -9,11 +9,12 @@
   let {
     tokens,
     model,
+    reportedWindow,
     onCompact,
-  }: { tokens: number; model: string; onCompact?: () => void } = $props()
+  }: { tokens: number; model: string; reportedWindow?: ReportedContextWindow; onCompact?: () => void } = $props()
 
   let open = $state(false)
-  const u = $derived(contextUsage(tokens, model))
+  const u = $derived(contextUsage(tokens, model, reportedWindow))
   const empty = $derived(tokens <= 0)
 
   // Trigger ring geometry: a track circle plus a used-arc drawn from the top.

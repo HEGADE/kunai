@@ -13,71 +13,77 @@
 // Everything on the glass is drawn in translucent warm black and white rather
 // than fixed greys, so a selection or a hairline reads the same over anything.
 
+use crate::theme::{pick, pick_a};
 use gpui::{BoxShadow, IntoElement, Rgba, div, hsla, point, prelude::*, px, rgb, rgba};
 
 /// Titles and typed text.
 pub(super) fn ink() -> Rgba {
-    rgb(0x1d1c1a)
+    pick(0x1d1c1a, 0xf2f2f2)
 }
 
 /// A session's second line, the quote of what you asked, the back caret.
 pub(super) fn t2() -> Rgba {
-    rgb(0x4a4741)
+    pick(0x4a4741, 0xc4c4c4)
 }
 
 /// Projects, times, section names, the footer's words, the magnifier.
 pub(super) fn t3() -> Rgba {
-    rgb(0x6f6a62)
+    pick(0x6f6a62, 0x8c8c8c)
 }
 
 /// Placeholders.
 pub(super) fn ph() -> Rgba {
-    rgb(0x7e786f)
+    pick(0x7e786f, 0x7c7c7c)
 }
 
 /// Clay: what needs you, the caret, "Read the rest in kunai".
 pub(super) fn clay() -> Rgba {
-    rgb(0xc96442)
+    pick(0xc96442, 0xe5683c)
 }
 
 /// Blue: what is working.
 pub(super) fn blue() -> Rgba {
-    rgb(0x2f6fdb)
+    pick(0x2f6fdb, 0x4f9dff)
 }
 
 /// Green: a session at rest, in the session view's header.
 pub(super) fn green() -> Rgba {
-    rgb(0x3d8a52)
+    pick(0x3d8a52, 0x4fdc86)
 }
 
 /// The card: the tint over the Mac's blur, or the same colour solid.
 pub(super) fn card(glass: bool) -> Rgba {
-    if glass { rgba(0xf6f3eebd) } else { rgb(0xf6f3ee) }
+    match (crate::theme::is_dark(), glass) {
+        (true, true) => rgba(0x0a0a0ad9),
+        (true, false) => rgb(0x0a0a0a),
+        (false, true) => rgba(0xf6f3eebd),
+        (false, false) => rgb(0xf6f3ee),
+    }
 }
 
 /// The 0.5px edge round the card.
 pub(super) fn rim() -> Rgba {
-    rgba(0x00000024)
+    pick_a(0x00000024, 0xffffff26)
 }
 
 /// The soft white highlight just inside the edge.
 pub(super) fn highlight() -> Rgba {
-    rgba(0xffffff99)
+    pick_a(0xffffff99, 0xffffff0f)
 }
 
 /// The hairline under the search and the header, and over the footer.
 pub(super) fn hairline() -> Rgba {
-    rgba(0x3c32281a)
+    pick_a(0x3c32281a, 0xffffff1a)
 }
 
 /// The chips the keys are written on.
 pub(super) fn chip() -> Rgba {
-    rgba(0xffffff8c)
+    pick_a(0xffffff8c, 0xffffff14)
 }
 
 /// The selected row: a soft white fill.
 pub(super) fn sel() -> Rgba {
-    rgba(0xffffff9e)
+    pick_a(0xffffff9e, 0xffffff12)
 }
 
 /// The selected row's shadow, barely there: enough to seat it on the glass.
@@ -87,12 +93,12 @@ pub(super) fn sel_shadow() -> Vec<BoxShadow> {
 
 /// A past session's small dot.
 pub(super) fn dot() -> Rgba {
-    rgba(0x3c322840)
+    pick_a(0x3c322840, 0xffffff40)
 }
 
 /// The reply field and the ask's card.
 pub(super) fn field() -> Rgba {
-    rgba(0xffffffb3)
+    pick_a(0xffffffb3, 0xffffff0d)
 }
 
 /// The field's half-pixel edge, drawn as a shadow so it adds no size.

@@ -3,13 +3,9 @@
 
 use super::*;
 
-/// The ask's warm amber wash and edge, quieter than the status colour itself.
-pub(super) const ASK_BG: u32 = 0xfdf3e6;
-
-pub(super) const ASK_LINE: u32 = 0xf1d6b0;
-
+/// The ask: a warm amber wash and edge, quieter than the status colour itself.
 pub(super) fn ask_card() -> gpui::Div {
-    div().flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(16.)).bg(rgb(ASK_BG)).border_1().border_color(rgb(ASK_LINE))
+    div().flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(16.)).bg(theme::calm().ask_bg).border_1().border_color(theme::calm().ask_line)
 }
 
 pub(super) fn ask_head(label: &'static str, tool: Option<String>, more: usize, t: &Theme) -> gpui::Div {
@@ -42,7 +38,7 @@ pub(super) fn ask_button(id: impl Into<ElementId>, label: impl Into<SharedString
         .cursor_pointer()
         .text_size(px(13.5))
         .font_weight(FontWeight::MEDIUM)
-        .when(primary, |d| d.bg(t.accent).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.9)))
+        .when(primary, |d| d.bg(t.accent).text_color(t.on_accent).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.bg(t.box_bg).border_1().border_color(t.line_strong).text_color(t.text).hover(|s| s.bg(theme::calm().sunk)))
         .child(label.into())
         .active(|s| s.opacity(motion::press::DIM))
@@ -70,11 +66,14 @@ pub(super) fn thinking(text: &str, sel: &SelHandle, row: usize, t: &Theme) -> An
 }
 
 /// A reply row: the avatar column (or its empty space) and the content.
-pub(super) fn with_gutter(avatar: bool, el: AnyElement, t: &Theme) -> AnyElement {
+pub(super) fn with_gutter(avatar: Option<crate::ui::brand::Brand>, el: AnyElement, t: &Theme) -> AnyElement {
     div()
         .flex()
         .gap(px(14.))
-        .child(if avatar { parts::avatar(t) } else { div().flex_none().w(px(28.)).into_any_element() })
+        .child(match avatar {
+            Some(brand) => parts::avatar(brand, t),
+            None => div().flex_none().w(px(28.)).into_any_element(),
+        })
         .child(div().flex_1().min_w_0().child(el))
         .into_any_element()
 }
@@ -83,6 +82,8 @@ impl ConversationView {
     pub(super) fn render_queued(&self, qi: usize, q: crate::model::Queued, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let id = q.id.clone();
         let edit_id = id.clone();
+        let now_id = id.clone();
+        let steer = q.steer;
         let action = |eid: ElementId, name: &'static str| {
             div()
                 .id(eid)
@@ -111,7 +112,7 @@ impl ConversationView {
                     .max_w(px(560.))
                     .border(px(1.5))
                     .border_dashed()
-                    .border_color(rgb(parts::QUEUED_LINE))
+                    .border_color(theme::calm().queued_line)
                     .rounded(px(16.))
                     .px(px(16.))
                     .py(px(10.))
@@ -127,13 +128,25 @@ impl ConversationView {
                     .gap(px(6.))
                     .text_size(px(12.5))
                     .text_color(t.text3)
-                    .child(ic("hourglass-medium", 14., t.text3))
-                    .child("Queued \u{b7} sends when this turn ends")
-                    .child(
+                    .child(ic(if steer { "paper-plane-tilt" } else { "hourglass-medium" }, 14., t.text3))
+                    .child(if steer {
+                        "Sent \u{b7} the agent reads it at its next step"
+                    } else {
+                        "Queued \u{b7} sends when this turn ends"
+                    })
+                    // Once sent the CLI holds it, so there is nothing to edit or cancel.
+                    .when(!steer, |d| d.child(
                         div()
                             .flex()
                             .gap(px(2.))
                             .ml(px(4.))
+                            .child(
+                                action(ElementId::NamedInteger("q-now".into(), qi as u64), "paper-plane-tilt")
+                                    .tooltip(|_, cx| crate::ui::tip::tip("Send now", Some("The running turn reads it at its next step".into()), cx))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ConversationEvent::SendNowQueued(now_id.clone()))
+                                    })),
+                            )
                             .child(action(ElementId::NamedInteger("q-edit".into(), qi as u64), "pencil-simple").on_click(
                                 cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::EditQueued(edit_id.clone()))),
                             ))
@@ -141,7 +154,7 @@ impl ConversationView {
                                 action(ElementId::NamedInteger("q-remove".into(), qi as u64), "x")
                                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::RemoveQueued(id.clone())))),
                             ),
-                    ),
+                    )),
             )
             .into_any_element()
     }
@@ -184,7 +197,7 @@ impl ConversationView {
                         .rounded(px(10.))
                         .bg(t.box_bg)
                         .border_1()
-                        .border_color(rgb(ASK_LINE))
+                        .border_color(theme::calm().ask_line)
                         .font_family(theme::MONO)
                         .text_size(px(12.5))
                         .line_height(px(19.))

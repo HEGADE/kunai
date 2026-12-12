@@ -8,14 +8,9 @@ use super::spinner::Spinner;
 use crate::assets::icon;
 use crate::model::{Divider, FileChip, LiveActivity, Step, StepKind, UserMessage};
 use crate::theme::{self, Theme};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, rgb, svg};
-
-// Colours the mockup uses that are not shared tokens.
-pub const DEL_BG: u32 = 0xf8ebe6;
-pub const DEL_T: u32 = 0x8e3420;
-pub const OK_BG: u32 = 0xebf3ea;
-pub const OK_T: u32 = 0x2c6a3c;
-pub const QUEUED_LINE: u32 = 0xd8d2c5;
+use crate::ui::brand::Brand;
+use crate::ui::shell::tint::Tint;
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div, prelude::*, px, svg};
 
 /// Width of the avatar column plus its gap: replies and the live line
 /// start here.
@@ -42,7 +37,22 @@ pub fn clock(ms: u64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme) -> AnyElement {
+/// A long message's fold (userfold.rs): the text to show in place of the
+/// whole, whether it fades out at the foot, and the control under it.
+pub struct BubbleFold {
+    pub text: String,
+    pub faded: bool,
+    pub control: AnyElement,
+}
+
+pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme, fold: Option<BubbleFold>) -> AnyElement {
+    let (text, fade, control) = match fold {
+        Some(f) => (f.text, f.faded, Some(f.control)),
+        None => (msg.text.clone(), false, None),
+    };
+    // The fade runs from clear to the bubble's own fill, so the last lines
+    // shown read as "there is more" rather than as the end of the message.
+    let fill: gpui::Hsla = t.me_bg.into();
     div()
         .flex()
         .flex_col()
@@ -56,12 +66,25 @@ pub fn user_bubble(msg: &UserMessage, sel: &SelHandle, row: usize, t: &Theme) ->
                 div()
                     .max_w(px(560.))
                     .bg(t.me_bg)
+                    .border_1()
+                    .border_color(t.me_line)
                     .rounded(px(16.))
                     .px(px(16.))
                     .py(px(11.))
                     .text_size(px(15.))
                     .line_height(px(24.))
-                    .child(selectable_text(sel, (row, 0), msg.text.clone(), None)),
+                    .child(
+                        div().relative().child(selectable_text(sel, (row, 0), text, None)).when(fade, |d| {
+                            d.child(
+                                div().absolute().left_0().right_0().bottom_0().h(px(56.)).bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(fill.opacity(0.), 0.),
+                                    gpui::linear_color_stop(fill, 1.),
+                                )),
+                            )
+                        }),
+                    )
+                    .children(control),
             )
         })
         .into_any_element()
@@ -209,17 +232,30 @@ fn card(eyebrow: &str, right: Option<String>, body: Vec<AnyElement>, t: &Theme) 
         .into_any_element()
 }
 
-/// The clay circle beside a reply (the final kunai mark comes later).
-pub fn avatar(t: &Theme) -> AnyElement {
+/// The mark beside a reply: the account's own brand in a 22px tinted square,
+/// like the sidebar's, so it says which account is answering. Claude's clay
+/// asterisk sits on the peach tint; every other mark on the neutral one, in
+/// the text colour. It keeps the old 28px column, nudged down to centre on
+/// the header row, so nothing beside it moves.
+pub fn avatar(brand: Brand, t: &Theme) -> AnyElement {
+    let (fill, glyph) = match brand {
+        Brand::Claude => (Tint::Peach.colors().0, brand.color()),
+        _ => (Tint::Grey.colors().0, t.text),
+    };
     div()
         .flex_none()
-        .size(px(28.))
-        .rounded_full()
-        .bg(t.accent)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(ic("sparkle-fill", 16., rgb(0xffffff)))
+        .w(px(28.))
+        .child(
+            div()
+                .mt(px(3.))
+                .size(px(22.))
+                .rounded(px(6.))
+                .bg(fill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::brand::mark_in(brand, 14., glyph)),
+        )
         .into_any_element()
 }
 

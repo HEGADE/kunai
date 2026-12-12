@@ -8,7 +8,7 @@
 // it's is shown on the Voice tab (voicetab.rs), with the rest of voice.
 
 use super::rows;
-use super::SettingsView;
+use super::{SettingsView, Tab};
 use super::keyrec::{self, Pressed};
 use gpui::{AnyElement, Context, FocusHandle, KeyDownEvent, ModifiersChangedEvent, Window, div, prelude::*};
 
@@ -123,16 +123,25 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn render_app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![
-            self.render_shortcut(Which::Quick, window, cx),
-            self.render_server(window, cx),
-            self.render_fleet(window, cx),
-        ];
-        out.extend(render_background(cx));
-        out.push(self.render_welcome(cx));
-        out.push(self.render_about(cx));
-        out
+    /// One of the app's pages. "This app" itself is every one of them on one
+    /// page, so nothing the app offers is ever more than one click away.
+    pub(super) fn render_app_page(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match tab {
+            Tab::Appearance => vec![render_appearance()],
+            Tab::Quick => vec![self.render_shortcut(Which::Quick, window, cx)],
+            Tab::Voice => self.render_voice_tab(window, cx),
+            Tab::Updates => vec![self.render_about(cx), self.render_fleet(window, cx)],
+            _ => {
+                let mut out = vec![render_appearance(), self.render_shortcut(Which::Quick, window, cx)];
+                out.extend(self.render_voice_tab(window, cx));
+                out.push(self.render_fleet(window, cx));
+                out.push(self.render_server(window, cx));
+                out.extend(render_background(cx));
+                out.push(self.render_welcome(cx));
+                out.push(self.render_about(cx));
+                out
+            }
+        }
     }
 
     /// One of the app's own shortcuts: what it is (set by pressing it rather
@@ -163,7 +172,7 @@ impl SettingsView {
         } else {
             rows::link(id("shortcut-change"), "Change", cx.listener(move |this, _, _, cx| this.start_recording(which, cx)))
         };
-        let shortcut_row = rows::row(true)
+        let shortcut_row = rows::irow(true, "line-kbd")
             .id(id("shortcut-row"))
             .track_focus(&focus)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
@@ -196,13 +205,13 @@ impl SettingsView {
             .child(rows::label("Shortcut"))
             // On the Voice tab every value starts on one x (voicetab.rs);
             // the App tab's rows keep the panel's right-aligned cluster.
-            .child(if which == Which::Capture { super::voicetab::value_col() } else { rows::col() }.child(keycap).child(action));
+            .child(rows::col().child(keycap).child(action));
         let default = which.default();
         let switch_label = match which {
             Which::Quick => "Open from anywhere",
             Which::Capture => "Point from anywhere",
         };
-        let switch_row = rows::row(false).child(rows::label(switch_label)).child(rows::switch_col(rows::switch(
+        let switch_row = rows::irow(false, "line-layers").child(rows::label(switch_label)).child(rows::switch_col(rows::switch(
             id("shortcut-on"),
             on,
             !recording,
@@ -261,16 +270,35 @@ fn render_background(cx: &gpui::App) -> Option<AnyElement> {
             "It is off in System Settings > General > Login Items, so nothing runs your sessions.",
         ),
     };
-    let first = rows::row(true).child(rows::label("Runs from")).child(rows::col().child(rows::status(dot, word)).children(action));
+    let first = rows::irow(true, "line-server").child(rows::label("Runs from")).child(rows::col().child(rows::status(dot, word)).children(action));
     let mut group = rows::group().child(first);
     // The way back is a row of its own, named for what it brings back, with a
     // short button: the sentence that explains it is the note's.
     if matches!(runs, RunsFrom::App { kept: Some(_) }) {
         group = group.child(
-            rows::row(false)
+            rows::irow(false, "line-update")
                 .child(rows::label("Terminal install"))
                 .child(rows::col().child(rows::quiet("Kept")).child(rows::secondary("bg-move-back", "Move back", |_, _, cx| ss::confirm_back(cx)))),
         );
     }
     Some(rows::section("Background service", None, div().flex().flex_col().child(group).child(rows::note(note, None))).into_any_element())
+}
+
+/// Light, Dark, or whatever the computer is set to. The moon and sun in the
+/// top bar choose Light or Dark too; this is where Match system lives.
+fn render_appearance() -> AnyElement {
+    use crate::ui::appearance::{self, Choice};
+    let current = appearance::choice();
+    // "System" rather than the choice's own "Match system": three words with
+    // their icons have to share the column.
+    let options = [
+        (Choice::Light.as_str(), "Light", "line-sun"),
+        (Choice::Dark.as_str(), "Dark", "line-moon"),
+        (Choice::System.as_str(), "System", "line-monitor"),
+    ];
+    let control = rows::segmented_icons("appearance", &options, current.as_str(), |value, _, cx| {
+        appearance::set_choice(Choice::parse(&value), cx);
+    });
+    let row = rows::irow(true, "line-theme").child(rows::label("Theme")).child(rows::col().child(control));
+    rows::section("Appearance", None, rows::group().child(row)).into_any_element()
 }

@@ -88,9 +88,14 @@ var usageRun = func(ctx context.Context, bin string, env []string, dir string, a
 // is a middle dot, and the reset half is absent on a window nobody has used yet
 // ("Current session: 0% used"). Matched loosely (case, indent, separator) so a
 // cosmetic change to the prose does not blank every meter.
+//
+// Anything may sit between "used" and the reset: CLI 2.1.345 added how far into
+// the window you are ("8% used · 38m of 5h · resets Dec 12, 6am"), and a match
+// that wanted the reset straight after "used" read no line at all, so every
+// Claude account reported "Unreadable" with its numbers printed right there.
 var (
-	reSession = regexp.MustCompile(`(?mi)^\s*Current session:\s*([\d.]+)%\s*used(?:\s*[·,;|-]?\s*resets?\s+(.+?))?\s*$`)
-	reWeekly  = regexp.MustCompile(`(?mi)^\s*Current week \(all models\):\s*([\d.]+)%\s*used(?:\s*[·,;|-]?\s*resets?\s+(.+?))?\s*$`)
+	reSession = regexp.MustCompile(`(?mi)^[ \t]*Current session:\s*([\d.]+)%\s*used(?:[^\n]*?\bresets?[ \t]+([^\n]+?)|[^\n]*?)[ \t\r]*$`)
+	reWeekly  = regexp.MustCompile(`(?mi)^[ \t]*Current week \(all models\):\s*([\d.]+)%\s*used(?:[^\n]*?\bresets?[ \t]+([^\n]+?)|[^\n]*?)[ \t\r]*$`)
 )
 
 // parseResetAt reads the CLI's reset, "Jul 17, 10:29pm (Asia/Kolkata)". Returns
@@ -394,6 +399,12 @@ func (s *Server) usagePollLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 		s.feedSchedulerResets(ctx)
+		// While X-ray events are being sent, the same tick reads what the
+		// transcripts gained, so new calls flow without the Usage page open.
+		// A warm scan reads only new bytes and writes nothing when idle.
+		if s.xrayExport != nil && s.xrayExport.Wants() && s.usageStats.Stale(usageMaxAge) {
+			s.usageStats.Refresh()
+		}
 		timer.Reset(5 * time.Minute)
 	}
 }

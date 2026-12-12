@@ -4,11 +4,12 @@
 
 use super::links::style_links;
 use super::markdown::{Inline, MdBlock, PROSE_LINE, PROSE_SIZE};
+use super::scrollbox::scroll_box;
 use super::select::{SelHandle, SelKey, Selectable};
 use crate::theme::{self, Theme};
 use gpui::{
     AnyElement, App, ElementId, Font, FontStyle, FontWeight, InteractiveText, IntoElement, ParentElement, SharedString,
-    StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle, Window, div, font, prelude::*, px,
+    StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle, Window, div, font, px,
 };
 use std::ops::Range;
 
@@ -38,6 +39,9 @@ fn runs_for(inline: &Inline, family: &'static str, weight: FontWeight, t: &Theme
             let mut f = font(if s.code { theme::MONO } else { family });
             f.weight = if s.bold { FontWeight::SEMIBOLD } else if s.code { FontWeight::NORMAL } else { weight };
             f.style = if s.italic && !s.code { FontStyle::Italic } else { FontStyle::Normal };
+            if s.code {
+                f.features = theme::no_ligatures();
+            }
             let mut r = run(s.len, f, if s.link { t.run.into() } else { color });
             if s.code || s.pad {
                 r.background_color = Some(t.sunk.into());
@@ -107,7 +111,7 @@ fn code_text(cx: &MdCx, k: usize, text: &str, links: &[(Range<usize>, String)], 
     if links.is_empty() {
         return selectable_text(cx.sel, (cx.scope, k), text.to_string(), None);
     }
-    let runs = vec![run(text.len(), font(theme::MONO), t.text.into())];
+    let runs = vec![run(text.len(), Font { features: theme::no_ligatures(), ..font(theme::MONO) }, t.text.into())];
     let id = ElementId::NamedInteger(SharedString::new_static("md-code-links"), (cx.scope * 10_000 + k) as u64);
     linked_text(cx.sel, (cx.scope, k), id, text.to_string(), runs, links, t)
 }
@@ -127,7 +131,7 @@ pub fn render_sized(blocks: &[MdBlock], cx: &MdCx, size: f32, line: f32) -> AnyE
         .flex()
         .flex_col()
         .gap(px((size * 0.7).round()))
-        .font_family(theme::SERIF)
+        .font_family(theme::reply_font())
         .text_size(px(size))
         .line_height(px(line))
         .text_color(t.text)
@@ -144,7 +148,7 @@ fn render_block(b: &MdBlock, t: &Theme, cx: &MdCx, n: &mut usize, color: gpui::H
     match b {
         MdBlock::Para(inline) => {
             let k = next(n);
-            div().child(inline_element(cx, k, inline, theme::SERIF, FontWeight::NORMAL, t, color)).into_any_element()
+            div().child(inline_element(cx, k, inline, theme::reply_font(), FontWeight::NORMAL, t, color)).into_any_element()
         }
         MdBlock::Heading(level, inline) => {
             let (size, line, top) = match level {
@@ -158,12 +162,12 @@ fn render_block(b: &MdBlock, t: &Theme, cx: &MdCx, n: &mut usize, color: gpui::H
                 .pt(px(top))
                 .text_size(px(size))
                 .line_height(px(line))
-                .child(inline_element(cx, k, inline, theme::SERIF, FontWeight::MEDIUM, t, color))
+                .child(inline_element(cx, k, inline, theme::reply_font(), FontWeight::MEDIUM, t, color))
                 .into_any_element()
         }
         MdBlock::Code { lang, text, links } => {
             let k = next(n);
-            let id = ElementId::NamedInteger(SharedString::new_static("md-code"), (cx.scope * 10_000 + k) as u64);
+            let id = format!("md-code-{}", cx.scope * 10_000 + k);
             let copy_id = ElementId::NamedInteger(SharedString::new_static("md-copy"), (cx.scope * 10_000 + k) as u64);
             div()
                 .relative()
@@ -184,17 +188,12 @@ fn render_block(b: &MdBlock, t: &Theme, cx: &MdCx, n: &mut usize, color: gpui::H
                         .child((cx.copy)(copy_id, text.clone())),
                 )
                 .child(
-                    div()
-                        .id(id)
+                    scroll_box(id, None, div().px(px(14.)).pb(px(11.)).whitespace_nowrap().child(code_text(cx, k, text, links, t)))
                         .w_full()
-                        .overflow_x_scroll()
-                        .px(px(14.))
-                        .pb(px(11.))
                         .font_family(theme::MONO)
                         .text_size(px(13.))
                         .line_height(px(21.))
-                        .text_color(t.text)
-                        .child(div().whitespace_nowrap().child(code_text(cx, k, text, links, t))),
+                        .text_color(t.text),
                 )
                 .into_any_element()
         }

@@ -11,12 +11,11 @@ use super::super::sidebar::ico;
 use super::plan::{self, Problem};
 use super::{Browse, Purpose, Row};
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, KeyDownEvent, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, KeyDownEvent, SharedString, Stateful, div, prelude::*, px};
 
 /// How tall the list is: room for about nine folders before it scrolls.
 const LIST_H: f32 = 344.;
 /// A row a step lighter than selected, on the dialog's white.
-const HOVER: u32 = 0xf6f4f0;
 
 impl Shell {
     pub(in crate::ui::shell) fn render_browse(&self, b: &Browse, cx: &mut Context<Self>) -> impl IntoElement {
@@ -207,7 +206,7 @@ impl Shell {
             .rounded(px(8.))
             .cursor_pointer()
             .when(on, |d| d.bg(t.sunk))
-            .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .when(!on, |d| d.hover(|s| s.bg(theme::calm().hov)))
             .child(ico(if on { "folder-simple-fill" } else { "folder-simple" }, 16., if on { t.text2 } else { t.text3 }))
             .child(div().flex_none().text_size(px(13.5)).whitespace_nowrap().child(row.name))
             .child(

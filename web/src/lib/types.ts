@@ -35,6 +35,7 @@ export interface Stats {
   rate_resets?: Record<string, number> // window -> unix seconds it resets
   clis?: string[] // Claude accounts a new session can pick (first is the default)
   provider_models?: Record<string, string> // provider name -> real model, to label a provider session truthfully
+  provider_context_windows?: Record<string, { model: string; window: number }> // model-tagged effective capacity
   provider_kinds?: Record<string, string> // provider name -> "codex" | "grok" | "glm" | "kimi"
   model_versions?: Record<string, string> // Claude family -> newest version the CLI can serve (opus -> "5")
 }
@@ -237,6 +238,8 @@ export interface AgentInfo {
   tokens?: number
   // Measured on the server when sent; the client adds only time since receipt.
   elapsed_ms: number
+  // When the board first heard of it (unix ms, the server's clock).
+  started_at?: number
   running: boolean
   status?: string
 }
@@ -265,6 +268,7 @@ export interface AppEvent {
     | 'rate_limit'
     | 'failover'
     | 'account_pending'
+    | 'elsewhere'
   // hello
   id?: string
   // hello: identifies the process behind id, and changes on every respawn (an
@@ -296,9 +300,14 @@ export interface AppEvent {
   loop?: LoopStatus
   // queued / unqueued: a prompt parked until the running turn ends
   queue_id?: string
+  // queued: re-announced with steer once Send now has handed it to the running
+  // turn (it can no longer be cancelled). user: that message, read mid-turn.
+  steer?: boolean
   // delta / thinking / user / error
   text?: string
   message?: string
+  // error: where the fix lives ('accounts' is the account list)
+  fix?: string
   // user / queued / permission: set to 'guest' when somebody holding a share link
   // caused this, and absent when the owner did. It matters most on a permission
   // ask, where the owner is deciding whether to approve a tool call and has
@@ -338,6 +347,10 @@ export interface AppEvent {
   // finished what it is doing; absent when no move waits. Moving respawns the
   // process, which would cut the running turn off, so a mid-turn switch waits.
   pending_cli?: string
+  // elsewhere (and hello): the conversation is also open in another claude
+  // process, so the session holds its prompts. Absent on an 'elsewhere' event
+  // means the hold was released. Mirrors session.Elsewhere.
+  elsewhere?: Elsewhere
   is_error?: boolean
   duration_ms?: number
   tokens?: number
@@ -354,6 +367,9 @@ export interface AppEvent {
   // of the Agent tool call that spawned it, so its work renders under that card
   // instead of looking like the main agent's own.
   parent_tool_use_id?: string
+  // nested assistant: when it arrived (unix ms, the server's clock), measured
+  // against AgentInfo.started_at. Its context_tokens is the subagent's window.
+  at?: number
   // agents (and hello): the whole subagent board. Absent on an "agents" event
   // means the board is empty. Never replayed, so hello is the only way a client
   // attaching mid-run learns it.
@@ -403,7 +419,8 @@ export interface Attachment {
 export type PermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypassPermissions'
 
 export type Command =
-  | { t: 'prompt'; text: string; attachments?: Attachment[] }
+  // now: while a turn runs, hand it to that turn instead of queueing behind it
+  | { t: 'prompt'; text: string; attachments?: Attachment[]; now?: boolean }
   | {
       t: 'permission'
       request_id: string
@@ -415,6 +432,7 @@ export type Command =
   | { t: 'set_model'; model: string }
   | { t: 'set_mode'; mode: PermissionMode }
   | { t: 'cancel_queued'; queue_id: string }
+  | { t: 'send_now'; queue_id: string }
   | { t: 'add_project'; path: string }
   | { t: 'start_loop'; loop: LoopConfig }
   | { t: 'stop_loop' }
@@ -436,6 +454,7 @@ export interface HistoryEntry {
   review?: boolean // a past pull-request review, which reopens on its findings
   snoozed_until?: number // parked on the snoozed shelf until this time (unix ms)
   snoozed_at?: number // when the snooze was set
+  cwd_gone?: boolean // the folder it ran in no longer exists (a probe's temp dir, usually)
 }
 
 // --- multi-machine ---
@@ -560,4 +579,13 @@ export interface FunnelState {
   free: number[] | null // funnel ports not already serving something else
   in_use?: Record<string, string> // taken port -> what it currently points at
   error?: string
+}
+
+// Elsewhere is another `claude` process with the same conversation open
+// (internal/session/elsewhere.go). ago_ms is measured on the server when it was
+// sent, so a client adds only the time since it received it.
+export interface Elsewhere {
+  terminal?: boolean
+  pid?: number
+  ago_ms?: number
 }

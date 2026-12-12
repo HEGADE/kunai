@@ -1,6 +1,5 @@
 <script lang="ts">
   import { app, type StartSpec } from '../lib/app.svelte'
-  import { createSession } from '../lib/api'
   import { enablePush, pushState } from '../lib/push'
   import type { TaggedHistoryEntry, TaggedMeta } from '../lib/types'
   import { groupSessions, groupStartTarget, visibleGroups } from '../lib/grouping'
@@ -423,14 +422,16 @@
     }
     resuming = h.id
     try {
-      const meta = await createSession(app.baseForMachine(h.machineId), {
-        cwd: h.cwd,
-        resume: h.id,
-        title: h.title,
-        cli: h.cli, // reopen on the account it belongs to
-      })
-      app.open(h.machineId, meta.id)
-      app.refresh()
+      // Asks first when the conversation is open in a terminal right now; the
+      // choice renders where the composer is (see ElsewhereChoice).
+      await app.resumeChecked(
+        h.machineId,
+        { cwd: h.cwd, resume: h.id, title: h.title, cli: h.cli }, // reopen on the account it belongs to
+        (meta) => {
+          app.open(h.machineId, meta.id)
+          app.refresh()
+        },
+      )
     } catch (e) {
       notifHint = (e as Error).message
       setTimeout(() => (notifHint = ''), 5000)

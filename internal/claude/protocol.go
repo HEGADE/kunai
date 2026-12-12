@@ -46,7 +46,21 @@ const (
 	TypeResult          = "result"
 	TypeKeepAlive       = "keep_alive"
 	TypeRateLimit       = "rate_limit_event"
+
+	// TypeCommandLifecycle reports what became of a uuid-stamped user message:
+	// "queued" the moment it is read off stdin, "started" when a turn takes it
+	// (mid-turn, folded in at the next tool boundary, or as a turn of its own
+	// once the running one ended first), then "completed" or "cancelled".
+	// Undocumented as a type in the SDK; advertised as msg_lifecycle_v1 in
+	// system/init capabilities. Verified against CLI 2.1.345.
+	TypeCommandLifecycle = "command_lifecycle"
 )
+
+// CommandLifecycle is a command_lifecycle frame.
+type CommandLifecycle struct {
+	CommandUUID string `json:"command_uuid"`
+	State       string `json:"state"` // queued | started | completed | cancelled
+}
 
 // Control request subtypes.
 const (
@@ -143,6 +157,11 @@ type InitializeRequest struct {
 // InterruptRequest aborts the current turn.
 type InterruptRequest struct {
 	Subtype string `json:"subtype"` // "interrupt"
+	// CancelQueued also drops every uuid-stamped message the CLI is still
+	// holding (a steer it has not read yet), so Stop stops everything rather
+	// than leaving a steer to start a turn of its own once the abort lands.
+	// Advertised as interrupt_cancel_queued_v1; older CLIs ignore it.
+	CancelQueued bool `json:"cancel_queued,omitempty"`
 }
 
 // SetModelRequest changes the model for subsequent turns.
@@ -211,6 +230,11 @@ type UserEnvelope struct {
 	Message         UserMessage `json:"message"`
 	ParentToolUseID *string     `json:"parent_tool_use_id"`
 	SessionID       string      `json:"session_id"`
+	// UUID stamps a message so the CLI reports what became of it through
+	// command_lifecycle frames. Only a STEER sets it (a message written while a
+	// turn runs): that is the one case where kunai has to learn whether the
+	// running turn read it or the CLI is about to start another turn for it.
+	UUID string `json:"uuid,omitempty"`
 }
 
 type UserMessage struct {

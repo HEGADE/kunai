@@ -14,6 +14,7 @@ mod browse;
 mod forms;
 mod account;
 mod agenttrace;
+mod agenttrace_parts;
 mod fleet;
 mod notify;
 mod home;
@@ -30,11 +31,13 @@ mod worktree;
 mod wtstart;
 mod sessionmenu;
 mod previews;
+mod elsewhere;
 mod quick;
 mod capture;
 mod sessions;
 pub(crate) mod tint;
 mod rail;
+mod reveal;
 mod rowmotion;
 
 use crate::api::Client;
@@ -43,7 +46,7 @@ use crate::api::chat::ChatState;
 use crate::api::sidebar::LiveRow;
 use crate::api::socket::{ConnStatus, SessionSocket, SocketUpdate};
 use crate::api::wire::{Command, CreateSession, HistoryEntry, Meta, Stats, Usage};
-use crate::app::{Dismiss, NewSession, Search, ToggleSettings, ToggleSidebar};
+use crate::app::{Dismiss, NewSession, OpenAccounts, Search, ToggleSettings, ToggleSidebar};
 use crate::model::{self, Conversation, SessionState, SessionSummary};
 use crate::theme;
 use crate::ui::brand::{self, Brand};
@@ -55,7 +58,7 @@ use crate::ui::usage::UsageView;
 use futures::StreamExt;
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    Stateful, Subscription, Task, Window, div, point, prelude::*, px, rgba,
+    Stateful, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -127,7 +130,7 @@ fn short_host(host: &str) -> String {
 
 /// Room the Mac's window buttons take at the top left of the sidebar header.
 /// None in full screen, where macOS hides them, and none on other systems.
-pub(super) fn lights_inset(window: &Window) -> f32 {
+pub(crate) fn lights_inset(window: &Window) -> f32 {
     if cfg!(target_os = "macos") && !window.is_fullscreen() { 76. } else { 0. }
 }
 
@@ -175,12 +178,16 @@ pub struct Shell {
     target: String,
     /// The sidebar shows only this machine's sessions; None is all of them.
     machine_filter: Option<String>,
-    /// Sidebar machines and folders the person folded away (sessions.rs).
-    folded: std::collections::HashSet<String>,
+    /// Sidebar machines and folders the person opened or closed by hand
+    /// (sessions.rs); everything else follows the defaults (api::sidebartree).
+    folded: crate::api::sidebartree::Overrides,
     /// Folders showing all their past sessions rather than the newest few.
     expanded: std::collections::HashSet<String>,
-    /// Quota per account, read when the account menu opens.
-    quotas: HashMap<String, Usage>,
+    /// Quota per (machine, account), read when an account menu opens. Keyed
+    /// by machine because two machines give one name ("Claude") to two
+    /// different logins: keyed by name alone, the Mac's signed-out Claude was
+    /// shown against Linux's signed-in one, whichever answered last.
+    quotas: HashMap<(String, String), Usage>,
     /// The account move under way, if any (account.rs).
     account_move: Option<account::Moving>,
     move_seq: u64,
@@ -188,6 +195,8 @@ pub struct Shell {
     offline: Option<String>,
     /// Fixture mode's sidebar rows; None when talking to a server.
     fixture_rows: Option<Vec<SessionSummary>>,
+    /// The images a subagent read, for its panel's thumbnails, by path.
+    trace_pics: std::cell::RefCell<HashMap<String, crate::ui::conversation::media::Pic>>,
     open: Option<OpenSession>,
     /// The tabs, in the order they were opened (session ids). The open
     /// session is one of them; the others are parked with their sockets still
@@ -203,6 +212,11 @@ pub struct Shell {
     selected: Option<String>,
     /// The past session being resumed, so its row can say so.
     resuming: Option<String>,
+    /// A resume refused because the conversation is open in another process,
+    /// waiting for the person to choose (elsewhere.rs).
+    resume_ask: Option<elsewhere::ResumeAsk>,
+    /// The session being continued as a copy, while the server makes it.
+    forking: Option<String>,
     /// Whether the open session is shared by link: (session id, shared).
     shared: Option<(String, bool)>,
     /// The top bar's action icons: spread or not, Close armed or not.
@@ -239,6 +253,27 @@ pub fn now_ms() -> i64 {
 }
 
 impl Shell {
+    /// Cmd+\ and View > Toggle Sidebar.
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.collapsed = !self.collapsed;
+        cx.notify();
+    }
+
+    /// Cmd+N and File > New Session: home, with the box ready to type in.
+    pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_home(cx);
+        self.home_composer.update(cx, |c, cx| c.focus(window, cx));
+    }
+
+    /// Cmd+K and Edit > Search Sessions: the palette, or away again.
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some(Overlay::Palette(_))) {
+            self.close_overlay(window, cx);
+        } else {
+            self.open_palette(false, window, cx);
+        }
+    }
+
     pub fn new(opts: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let conversation = cx.new(|_| ConversationView::new(Conversation::default()));
         let composer = cx.new(|_| Composer::new());
@@ -305,13 +340,17 @@ impl Shell {
             lists: fleet::Lists::new(),
             target: String::new(),
             machine_filter: None,
-            folded: crate::config::load().collapsed.into_iter().collect(),
+            folded: {
+                let c = crate::config::load();
+                crate::api::sidebartree::Overrides { open: c.expanded.into_iter().collect(), closed: c.collapsed.into_iter().collect() }
+            },
             expanded: Default::default(),
             quotas: HashMap::new(),
             account_move: None,
             move_seq: 0,
             offline: None,
             fixture_rows: None,
+            trace_pics: Default::default(),
             open: None,
             tabs: Vec::new(),
             parked: Vec::new(),
@@ -319,6 +358,8 @@ impl Shell {
             capture: None,
             selected: None,
             resuming: None,
+            resume_ask: None,
+            forking: None,
             shared: None,
             acts: actions::Acts::default(),
             wt: worktree::WtCard::default(),
@@ -426,10 +467,16 @@ impl Shell {
         self.selected = Some("s1".into());
         self.screen = Screen::Session;
         self.stats.hostname = "linux".into();
+        // The window runs on the Mac (the hub) and is pointed at Linux, with
+        // a third machine that is not answering: the case that is hardest to
+        // read, so the account card is drawn for it.
         self.machines = vec![
-            net::Machine { id: "linux".into(), label: "linux".into(), url: String::new(), is_self: true },
-            net::Machine { id: "mac".into(), label: "mac".into(), url: "https://mac.example.ts.net:8443".into(), is_self: false },
+            net::Machine { id: "mac".into(), label: "subrahmanyas-MacBook-Pro".into(), url: String::new(), is_self: true },
+            net::Machine { id: "linux".into(), label: "linux".into(), url: "https://linux.example.ts.net:8443".into(), is_self: false },
+            net::Machine { id: "ubuntu".into(), label: "ubuntu".into(), url: "https://ubuntu.example.ts.net".into(), is_self: false },
         ];
+        self.target = "linux".into();
+        self.lists.insert("ubuntu".into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
         self.usage = Some(Usage {
             session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
             cli: "work".into(),
@@ -705,6 +752,7 @@ impl Shell {
         let moving = self.moving_to(&open_id);
         // Everything in this bar is about the session's own machine.
         let on = self.machine_of(&open_id);
+        conv.brand = self.brand_on(&on, &account);
         let mut choices = Choices {
             groups: self.model_groups(&account, &on, cx),
             brand: self.brand_on(&on, &account),
@@ -720,10 +768,12 @@ impl Shell {
         };
         // On a provider the chip reads the real upstream model (gpt-5.5), not
         // the Claude slot it was spawned under, and the menu switches it.
-        if let Some((_, current)) = self.provider_of(&open_id) {
-            // And the context meter divides by that model's window, not the
-            // slot's: a session spawned as "opus" on glm-5.4 has 200k, not 1M.
-            let window = crate::api::chat::context_window(&current);
+        if let Some((provider, current)) = self.provider_of(&open_id) {
+            // Prefer the owning server's model-tagged capacity. Older servers
+            // retain the conservative model-family fallback, not the Claude slot.
+            let window = crate::api::chat::context_window_reported(
+                &current, self.stats_on(&self.machine_of(&open_id)).provider_context_windows.get(&provider),
+            );
             conv.context_window = window;
             conv.context = (conv.context_tokens > 0).then(|| (conv.context_tokens as f32 / window as f32).clamp(0.0, 1.0));
             model_label = current.clone();
@@ -783,9 +833,11 @@ impl Shell {
     fn note_provider_model(&mut self, machine: &str, provider: &str, model: &str) {
         if machine == self.target {
             self.stats.provider_models.insert(provider.to_string(), model.to_string());
+            self.stats.provider_context_windows.remove(provider);
         }
         if let Some(s) = self.lists.get_mut(machine).and_then(|l| l.stats.as_mut()) {
             s.provider_models.insert(provider.to_string(), model.to_string());
+            s.provider_context_windows.remove(provider);
         }
     }
 
@@ -1049,6 +1101,8 @@ impl Shell {
     fn on_conversation(&mut self, ev: &ConversationEvent, cx: &mut Context<Self>) {
         match ev {
             ConversationEvent::RemoveQueued(qid) => self.unqueue(qid, cx),
+            // Not optimistic: the server re-announces it as a steer, or refuses.
+            ConversationEvent::SendNowQueued(qid) => self.send(Command::send_now(qid.to_string())),
             // Editing takes the prompt back out of the queue and into the box,
             // so what is sent next is the edited text, never both.
             ConversationEvent::EditQueued(qid) => {
@@ -1066,8 +1120,17 @@ impl Shell {
                 self.push_conversation(cx);
             }
             ConversationEvent::LoadOlder => self.load_older(cx),
-            ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string() }, cx),
+            ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string(), all: false }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
+            // In kunai's words, with the way to Accounts on the toast itself.
+            ConversationEvent::SignedOut(msg) => {
+                let (title, detail) = match msg.split_once(". ") {
+                    Some((a, b)) => (format!("{a}."), Some(b.to_string())),
+                    None => (msg.clone(), None),
+                };
+                let run: crate::ui::alert::Handler = std::rc::Rc::new(|window, cx| window.dispatch_action(Box::new(OpenAccounts), cx));
+                toast::error_with(cx, title, detail, toast::Action { label: "Open Accounts".into(), run });
+            }
             ConversationEvent::Notice(title, detail) => toast::success(cx, title.clone(), detail.clone()),
             // A question takes the keyboard only from an empty composer: a
             // half-written message keeps it, and its digits are not picks.
@@ -1105,7 +1168,14 @@ impl Shell {
         if resuming {
             self.resuming = Some(body.resume.clone());
         }
+        // Whatever was being asked about is superseded by this.
+        self.resume_ask = None;
+        // Kept to ask again from the card, if the server says the
+        // conversation is open elsewhere.
+        let retry = body.clone();
         let client = self.client_of(&on);
+        // What to put back in the box if the session cannot start.
+        let draft = prompt.as_ref().map(|p| p.text.clone()).unwrap_or_default();
         self.call_on(
             client,
             cx,
@@ -1136,8 +1206,17 @@ impl Shell {
                         }
                         this.kick();
                     }
-                    Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => this.wt_create_failed(&e, cx),
+                    Err(e) if e.downcast_ref::<crate::api::rest::OpenElsewhere>().is_some() => {
+                        if let Some(refused) = e.downcast_ref::<crate::api::rest::OpenElsewhere>() {
+                            this.ask_open_elsewhere(on, retry, refused, cx);
+                        }
+                    }
+                    Err(e) if e.downcast_ref::<wtstart::WorktreeFailed>().is_some() => {
+                        this.restore_home_draft(&draft, cx);
+                        this.wt_create_failed(&e, cx)
+                    }
                     Err(e) => {
+                        this.restore_home_draft(&draft, cx);
                         let what = if resuming { "resume" } else { "start" };
                         toast::error(cx, format!("Could not {what} the session"), Some(format!("{e:#}")));
                     }
@@ -1162,7 +1241,7 @@ impl Shell {
         };
         self.selected = Some(id.to_string());
         self.clear_snooze(id, cx);
-        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
+        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, check_elsewhere: true, ..Default::default() };
         self.create(h.machine, body, None, None, cx);
     }
 
@@ -1170,7 +1249,7 @@ impl Shell {
     fn resume_entry(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(h) = self.overlay_history().into_iter().find(|h| h.id == id) else { return };
         self.selected = Some(id.to_string());
-        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, ..Default::default() };
+        let body = CreateSession { cwd: h.cwd, title: h.title, resume: h.id, cli: h.cli, check_elsewhere: true, ..Default::default() };
         self.create(h.machine, body, None, None, cx);
     }
 
@@ -1239,7 +1318,10 @@ impl Shell {
             return;
         }
         let Some(cwd) = self.home.project.clone() else {
-            toast::error(cx, "Pick a project folder first", None);
+            // The box cleared itself on Send; give the words back, or a
+            // first prompt is lost to a folder nobody had picked yet.
+            self.restore_home_draft(&text, cx);
+            toast::error(cx, "Pick a project folder first", Some("Choose one under the box, then send again.".into()));
             return;
         };
         let worktree = self.new_worktree(&cwd, cx);
@@ -1257,6 +1339,19 @@ impl Shell {
         };
         let first = if attachments.is_empty() { Command::prompt(text) } else { Command::prompt_with(text, attachments) };
         self.create(self.target.clone(), body, Some(first), worktree, cx);
+    }
+
+    /// Puts a prompt that could not start a session back in the new-session
+    /// box, unless something has been typed there since.
+    fn restore_home_draft(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        self.home_composer.update(cx, |c, cx| {
+            if c.text().trim().is_empty() {
+                c.set_text(text, cx);
+            }
+        });
     }
 
     fn home_pick(&mut self, set: impl FnOnce(&mut HomeState), cx: &mut Context<Self>) {
@@ -1447,7 +1542,7 @@ impl Shell {
             let (working, recent): (Vec<_>, Vec<_>) = rows.iter().cloned().partition(|r| r.state != SessionState::Ended);
             return Sidebar {
                 working,
-                groups: vec![Group { label: "kunai".into(), named: false, rows: recent, live: false, path: "~/coding/kunai".into() }],
+                groups: vec![Group { label: "kunai".into(), named: false, other: false, working: false, touched_ms: 0, rows: recent, live: false, path: "~/coding/kunai".into() }],
                 more: true,
                 ..Default::default()
             };
@@ -1535,7 +1630,16 @@ impl Shell {
             .iter()
             .filter(|m| m.machine == self.target)
             .map(|m| [m.repo.as_str(), m.project.as_str(), m.cwd.as_str()])
-            .chain(self.history.iter().filter(|h| h.machine == self.target).map(|h| [h.repo.as_str(), h.project.as_str(), h.cwd.as_str()]));
+            // A folder that no longer exists is no place to start: offered
+            // (and picked by default, as the newest), the first Send failed
+            // with "not a directory". The sidebar hides these for the same
+            // reason.
+            .chain(
+                self.history
+                    .iter()
+                    .filter(|h| h.machine == self.target && !h.cwd_gone)
+                    .map(|h| [h.repo.as_str(), h.project.as_str(), h.cwd.as_str()]),
+            );
         for p in paths {
             if let Some(p) = p.into_iter().find(|p| !p.is_empty())
                 && !out.iter().any(|o| o == p)
@@ -1661,6 +1765,10 @@ impl Shell {
     fn render_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let full = |child: gpui::AnyElement| div().flex_1().min_h_0().flex().flex_col().child(child).into_any_element();
         let previews = if self.screen == Screen::Session { self.render_previews(cx) } else { None };
+        // Above the composer, before the previews: each is a decision about
+        // the conversation itself (elsewhere.rs).
+        let ask = if self.screen == Screen::Session { self.render_resume_ask(cx) } else { None };
+        let banner = if self.screen == Screen::Session { self.render_elsewhere_banner(cx) } else { None };
         match self.screen {
             Screen::Home => self.render_home(window, cx),
             Screen::Session => div()
@@ -1676,7 +1784,18 @@ impl Shell {
                         .px(px(28.))
                         .pt(px(6.))
                         .pb(px(18.))
-                        .child(div().w_full().max_w(px(760.)).mx_auto().flex().flex_col().children(previews).child(self.composer.clone())),
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(760.))
+                                .mx_auto()
+                                .flex()
+                                .flex_col()
+                                .children(ask)
+                                .children(banner)
+                                .children(previews)
+                                .child(self.composer.clone()),
+                        ),
                 )
                 .into_any_element(),
             Screen::Usage => match &self.usage_view {
@@ -1695,7 +1814,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count(crate::perf::Counter::ShellRender);
         let t = theme::calm();
-        let side_bg = gpui::rgb(SIDE_BG);
+        let side_bg = theme::calm().side;
         // Open or folded, the sidebar runs the full height (its top holds the
         // window buttons on a Mac) and the page beside it carries the top bar.
         let (sidebar, main) = if self.collapsed {
@@ -1720,13 +1839,18 @@ impl Render for Shell {
                 // The sidebar is a shade warmer than the page and the page starts at a
                 // hairline, so the two read as separate places without a heavy rule.
                 .border_l_1()
-                .border_color(gpui::rgb(SIDE_EDGE))
+                .border_color(theme::calm().side_line)
                 .child(self.render_topbar(window, cx))
                 .child(self.render_screen(window, cx));
             (Some(self.render_open_sidebar(window, cx)), page)
         };
 
-        let dock = self.render_dock(window, cx);
+        // Settings takes the whole window: its tree where the sidebar was,
+        // its page where the screen was.
+        let (sidebar, main) = match self.render_settings(window, cx) {
+            Some(settings) => (None, div().flex_1().min_w_0().h_full().child(settings)),
+            None => (sidebar, main),
+        };
         let overlay = self.render_overlay(window, cx);
         let add_machine = crate::ui::addmachine::render(cx);
         let page_left = if self.collapsed { rail::RAIL_W } else { sidebar::SIDEBAR_W };
@@ -1738,28 +1862,30 @@ impl Render for Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| this.menu_key(ev, window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.collapsed = !this.collapsed;
-                this.sidebar_set_by_hand();
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &crate::app::ToggleQuick, _, cx| this.toggle_quick(cx)))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
-                this.go_home(cx);
-                this.home_composer.update(cx, |c, cx| c.focus(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &Search, window, cx| {
-                if matches!(this.overlay, Some(Overlay::Palette(_))) {
-                    this.close_overlay(window, cx);
-                } else {
-                    this.open_palette(false, window, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
+            // A signed-out session's toast: Settings at Accounts, on the
+            // machine the session runs on.
+            .on_action(cx.listener(|this, _: &OpenAccounts, _, cx| {
+                let machine = this.open.as_ref().and_then(|o| this.live.iter().find(|m| m.id == o.id)).map(|m| m.machine.clone()).unwrap_or_default();
+                let v = this.open_settings(cx);
+                v.update(cx, |v, cx| {
+                    if machine.is_empty() {
+                        v.show(crate::ui::settings::Tab::Accounts, cx)
+                    } else {
+                        v.open_accounts_for(&machine, cx)
+                    }
+                });
+            }))
             // The mic with no voice key: Settings, at the row that takes one.
             .on_action(cx.listener(|this, _: &crate::ui::composer::OpenVoiceSettings, window, cx| {
                 let v = this.open_settings(cx);
                 v.update(cx, |v, cx| v.open_voice(window, cx));
+                // The key's field has the keyboard; Settings must not take it.
+                this.dock.focus = false;
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.overlay.is_some() {
@@ -1776,21 +1902,20 @@ impl Render for Shell {
             .font_family(theme::SANS)
             .children(sidebar)
             .child(main)
-            .children(dock)
             .children(crate::ui::wincontrols::render(window, cx))
             .children(overlay)
             .children(add_machine)
             .children(server_setup)
             .children(toasts)
+            // The theme switch's circle, over everything (reveal.rs).
+            .child(reveal::overlay())
     }
 }
 
 /// The sidebar's ground (the window behind it), a shade warmer than the page,
 /// and the hairline where the page begins.
-pub(super) const SIDE_BG: u32 = 0xf3f0ea;
-pub(super) const SIDE_EDGE: u32 = 0xe6e1d8;
 
 /// The scrim behind a dialog.
 pub(crate) fn scrim_color() -> gpui::Rgba {
-    rgba(0x1f1e1c2e)
+    theme::calm().scrim
 }

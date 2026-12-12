@@ -29,7 +29,7 @@ use crate::ui::motion::{self, lerp};
 use crate::ui::tip::Tip;
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, ElementId, FontWeight, IntoElement, Rgba, SharedString, SpringAnimation,
-    TextRun, Window, canvas, div, prelude::*, px, rgb,
+    TextRun, Window, canvas, div, prelude::*, px,
 };
 
 /// The width `text` sets at `size` in `family`, rounded up.
@@ -281,10 +281,10 @@ fn slot(
     live: bool,
 ) -> AnyElement {
     let t = theme::calm();
-    let (fill, num) = if item.running { (rgb(RUN_FILL), t.accent) } else { (t.sunk, t.text2) };
+    let (fill, num) = if item.running { (t.run_fill, t.accent) } else { (t.sunk, t.text2) };
     let status: Option<AnyElement> = (p > 0.001).then(|| {
         let glyph = if item.running {
-            Spinner::new(ElementId::Name(format!("agent-spin-{}", item.key).into()), rgb(SPIN_RING), t.accent).into_any_element()
+            Spinner::new(ElementId::Name(format!("agent-spin-{}", item.key).into()), t.spin_ring, t.accent).into_any_element()
         } else {
             ic("check", GLYPH, t.ok).into_any_element()
         };

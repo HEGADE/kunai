@@ -18,19 +18,25 @@ use crate::theme::{self, Theme};
 use crate::ui::composer::Composer;
 use gpui::{
     AnyElement, BoxShadow, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, hsla, point, prelude::*, px, rgb, transparent_black,
+    div, hsla, point, prelude::*, px, transparent_black,
 };
 
 /// A picked row: the clay accent at a whisper, and its edge a step deeper.
-const SEL_BG: u32 = 0xfbf2ed;
-const SEL_LINE: u32 = 0xefd2c4;
+fn sel_bg() -> gpui::Rgba {
+    crate::theme::pick(0xfbf2ed, 0x1f1008)
+}
+fn sel_line() -> gpui::Rgba {
+    crate::theme::pick(0xefd2c4, 0x6a321c)
+}
 /// A row under the pointer.
-const HOVER_BG: u32 = 0xf6f4ef;
+fn hover_bg() -> gpui::Rgba {
+    crate::theme::pick(0xf6f4ef, 0x0e0e0e)
+}
 
 fn shadow() -> Vec<BoxShadow> {
     vec![
-        BoxShadow { color: hsla(40. / 360., 0.33, 0.18, 0.04), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
-        BoxShadow { color: hsla(40. / 360., 0.33, 0.18, 0.06), offset: point(px(0.), px(4.)), blur_radius: px(14.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: hsla(40. / 360., 0.33, 0.18, 0.04 * crate::theme::calm().shadow), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: hsla(40. / 360., 0.33, 0.18, 0.06 * crate::theme::calm().shadow), offset: point(px(0.), px(4.)), blur_radius: px(14.), spread_radius: px(0.), inset: false },
     ]
 }
 
@@ -75,9 +81,9 @@ fn row(id: ElementId, on: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
         .py(px(8.))
         .rounded(px(10.))
         .border_1()
-        .border_color(if on { rgb(SEL_LINE) } else { transparent_black().into() })
-        .when(on, |d| d.bg(rgb(SEL_BG)))
-        .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER_BG))))
+        .border_color(if on { sel_line() } else { transparent_black().into() })
+        .when(on, |d| d.bg(sel_bg()))
+        .when(!on, |d| d.hover(|s| s.bg(hover_bg())))
         .cursor_pointer()
         .text_color(t.text)
 }
@@ -162,7 +168,7 @@ impl ConversationView {
             .text_size(px(13.5))
             .font_weight(FontWeight::MEDIUM)
             .when(answered, |d| {
-                d.bg(t.accent).text_color(rgb(0xffffff)).cursor_pointer().hover(|s| s.opacity(0.9)).on_click(
+                d.bg(t.accent).text_color(t.on_accent).cursor_pointer().hover(|s| s.opacity(0.9)).on_click(
                     cx.listener(|this, _, window, cx| this.q_primary(window, cx)),
                 )
             })
@@ -171,7 +177,7 @@ impl ConversationView {
             // The shortcut, only while it would work: Enter goes to whatever
             // has the keyboard, which is the composer until the card is used.
             .when(focused, |d| {
-                d.child(ic("arrow-elbow-down-left", 13., if answered { rgb(0xffffff) } else { t.text3 }).opacity(0.85))
+                d.child(ic("arrow-elbow-down-left", 13., if answered { t.on_accent } else { t.text3 }).opacity(0.85))
             });
         let foot = div()
             .flex()

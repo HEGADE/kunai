@@ -47,7 +47,7 @@ fn send_button() -> gpui::Stateful<gpui::Div> {
         .cursor_pointer()
         .hover(|s| s.opacity(0.88))
         .active(|s| s.opacity(motion::press::DIM))
-        .child(svg().path(icon("arrow-up")).size(px(16.)).text_color(rgb(0xffffff)))
+        .child(svg().path(icon("arrow-up")).size(px(16.)).text_color(crate::theme::pick(0xffffff, 0x000000)))
 }
 
 /// A footer hint that is also a button, for the mouse.
@@ -121,7 +121,7 @@ impl QuickPanel {
                 .gap(px(9.))
                 .text_size(px(13.))
                 .text_color(glass::t3())
-                .child(Spinner::new("quick-load", rgba(0x3c32281f), glass::t3()).sized(12.))
+                .child(Spinner::new("quick-load", crate::theme::pick_a(0x3c32281f, 0xffffff1f), glass::t3()).sized(12.))
                 .child("Opening\u{2026}");
             return (el.into_any_element(), reading::LINE);
         }

@@ -6,7 +6,7 @@
 // same way. `conversation()` turns it into a crate::model::Conversation; that
 // is the only place wire shapes meet view shapes.
 
-use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, LoopStatus, ProjectInfo};
+use super::wire::{AgentInfo, AppBlock, AppEvent, Attachment, Elsewhere, LoopStatus, ProjectInfo};
 use crate::model::{
     AgentRun, Block, Conversation, DiffKind, DiffLine, Divider, FileChip, FileDiff, Id, LiveActivity, LoopRun, PermissionAsk,
     Question, QuestionOption, Queued, Step, StepBody, StepKind, StepOutput, Todo, Turn, TurnFooter,
@@ -130,8 +130,12 @@ pub struct ChatState {
     /// `parent_tool_use_id`): its own model calls, and the words it is writing.
     nested: HashMap<String, Vec<AppBlock>>,
     nested_stream: HashMap<String, String>,
+    /// Each subagent's own context window at its newest model call.
+    nested_ctx: HashMap<String, i64>,
     /// (queue id, text, files): a queued picture with no words is still a message.
     queued: Vec<(String, String, Vec<FileChip>)>,
+    /// Queue ids handed to the running turn (Send now): the CLI holds them.
+    steering: std::collections::HashSet<String>,
     pub state: String,
     /// Whether a state has actually been heard (hello or a state frame), as
     /// opposed to the seed.
@@ -156,12 +160,18 @@ pub struct ChatState {
     /// over; empty when none waits. A move respawns the process, so a switch
     /// made mid-turn waits rather than cutting the work off.
     pub pending_cli: String,
+    /// The conversation is also open in another `claude` process and the
+    /// session is holding its prompts, with when that process was last active
+    /// (unix ms, this device's clock; 0 when unknown). None when not held.
+    pub elsewhere: Option<(Elsewhere, i64)>,
     pub title: String,
     pub context_tokens: i64,
     pub loop_status: Option<LoopStatus>,
     /// Tool calls waiting for an answer, oldest first.
     pending: Vec<PendingAsk>,
     pub error: Option<String>,
+    /// Where the newest error's fix lives ("accounts"), or "".
+    error_fix: String,
     /// Counts errors, so a view can tell a new one from one it already showed.
     error_seq: u64,
     /// The transcript offset older-than-loaded history begins before (hello's
@@ -191,7 +201,9 @@ impl ChatState {
             agents: Vec::new(),
             nested: HashMap::new(),
             nested_stream: HashMap::new(),
+            nested_ctx: HashMap::new(),
             queued: Vec::new(),
+            steering: Default::default(),
             state: "starting".into(),
             heard: false,
             turn_started_ms: None,
@@ -203,11 +215,13 @@ impl ChatState {
             failover: false,
             failover_note: String::new(),
             pending_cli: String::new(),
+            elsewhere: None,
             title: String::new(),
             context_tokens: 0,
             loop_status: None,
             pending: Vec::new(),
             error: None,
+            error_fix: String::new(),
             error_seq: 0,
             hist_before: 0,
             loading_older: false,
@@ -254,7 +268,9 @@ impl ChatState {
         self.agents.clear();
         self.nested.clear();
         self.nested_stream.clear();
+        self.nested_ctx.clear();
         self.queued.clear();
+        self.steering.clear();
         self.pending.clear();
         self.error = None;
         self.last_seq = 0;
@@ -298,6 +314,7 @@ impl ChatState {
     /// Optimistically drop a queued prompt, as the web does on cancel.
     pub fn remove_queued(&mut self, queue_id: &str) {
         self.queued.retain(|(id, _, _)| id != queue_id);
+        self.steering.remove(queue_id);
     }
 
     fn set_tool_result(&mut self, ev: &AppEvent) {
@@ -362,6 +379,17 @@ impl ChatState {
         })
     }
 
+    /// Records the hold. The server measured `ago_ms` when it sent the event,
+    /// so the moment of activity is placed on this device's clock by
+    /// subtracting it from the time of receipt: a wrong clock on either side
+    /// cannot skew "active 12s ago".
+    fn set_elsewhere(&mut self, e: Option<Elsewhere>, now_ms: i64) {
+        self.elsewhere = e.map(|e| {
+            let at = if e.ago_ms > 0 { now_ms - e.ago_ms } else { 0 };
+            (e, at)
+        });
+    }
+
     pub fn apply(&mut self, ev: AppEvent, now_ms: i64) {
         if ev.seq != 0 {
             self.last_seq = self.last_seq.max(ev.seq);
@@ -416,6 +444,9 @@ impl ChatState {
                     self.failover_note.clear();
                 }
                 self.pending_cli = ev.pending_cli.clone();
+                // Assigned like the failover line: a hello is the whole truth,
+                // so an attach after the hold was released clears the banner.
+                self.set_elsewhere(ev.elsewhere.clone(), now_ms);
                 if ev.context_tokens != 0 {
                     self.context_tokens = ev.context_tokens;
                 }
@@ -425,7 +456,7 @@ impl ChatState {
                 }
                 for q in ev.queued {
                     let chips = chips_of(&q.attachments);
-                    self.add_queued(&q.queue_id, q.text, chips);
+                    self.add_queued(&q.queue_id, q.text, chips, q.steer);
                 }
                 if ev.loop_.is_some() {
                     self.loop_status = ev.loop_;
@@ -464,7 +495,14 @@ impl ChatState {
                     // A nested frame is the subagent's own model call: filed
                     // under the Agent call that started it, for its trace.
                     self.nested_stream.remove(&ev.parent_tool_use_id);
-                    self.nested.entry(ev.parent_tool_use_id).or_default().extend(ev.blocks);
+                    if ev.context_tokens > 0 {
+                        self.nested_ctx.insert(ev.parent_tool_use_id.clone(), ev.context_tokens);
+                    }
+                    let at = ev.at;
+                    self.nested.entry(ev.parent_tool_use_id).or_default().extend(ev.blocks.into_iter().map(|mut b| {
+                        b.at = at;
+                        b
+                    }));
                     return self.check_ready();
                 }
                 let key = self.key();
@@ -481,7 +519,7 @@ impl ChatState {
             "mode" if !ev.mode.is_empty() => self.mode = ev.mode,
             "queued" => {
                 let chips = chips_of(&ev.attachments);
-                self.add_queued(&ev.queue_id, ev.text, chips)
+                self.add_queued(&ev.queue_id, ev.text, chips, ev.steer)
             }
             "unqueued" => self.remove_queued(&ev.queue_id),
             "tool_result" => self.set_tool_result(&ev),
@@ -547,6 +585,7 @@ impl ChatState {
                 }
             }
             "account_pending" => self.pending_cli = ev.pending_cli,
+            "elsewhere" => self.set_elsewhere(ev.elsewhere, now_ms),
             "failover" => {
                 self.failover = ev.failover_state == "deciding";
                 if self.failover {
@@ -559,6 +598,7 @@ impl ChatState {
             }
             "error" => {
                 self.error = Some(if ev.message.is_empty() { "error".into() } else { ev.message });
+                self.error_fix = ev.fix;
                 self.error_seq += 1;
             }
             _ => {}
@@ -605,8 +645,17 @@ impl ChatState {
             .collect();
     }
 
-    fn add_queued(&mut self, id: &str, text: String, attachments: Vec<FileChip>) {
-        if id.is_empty() || self.queued.iter().any(|(q, _, _)| q == id) {
+    fn add_queued(&mut self, id: &str, text: String, attachments: Vec<FileChip>, steer: bool) {
+        if id.is_empty() {
+            return;
+        }
+        // A queue id announced again carries news about it: Send now.
+        if steer {
+            self.steering.insert(id.to_string());
+        } else {
+            self.steering.remove(id);
+        }
+        if self.queued.iter().any(|(q, _, _)| q == id) {
             return;
         }
         self.queued.push((id.to_string(), text, attachments));
@@ -686,7 +735,12 @@ impl ChatState {
             queued: self
                 .queued
                 .iter()
-                .map(|(id, text, files)| Queued { id: Id::from(id.as_str()), text: text.clone(), attachments: files.clone() })
+                .map(|(id, text, files)| Queued {
+                    id: Id::from(id.as_str()),
+                    text: text.clone(),
+                    attachments: files.clone(),
+                    steer: self.steering.contains(id),
+                })
                 .collect(),
             pending: self
                 .pending
@@ -710,9 +764,11 @@ impl ChatState {
             more_history: self.hist_before > 0,
             loading_older: self.loading_older,
             loop_run: self.loop_run(),
-            error: self.error.clone().map(|e| (self.error_seq, e)),
+            error: self.error.clone().map(|e| (self.error_seq, e, self.error_fix.clone())),
             cwd: self.cwd.clone(),
             server: None,
+            // The shell knows the account's brand; it fills this in.
+            brand: Default::default(),
             failover: if self.failover {
                 Some((true, "Out of quota \u{b7} finding an account with headroom\u{2026}".into()))
             } else if !self.pending_cli.is_empty() {
@@ -786,29 +842,49 @@ impl ChatState {
     /// trace; None once the agent is not on the board any more and nothing
     /// was recorded for it.
     pub fn agent_trace(&self, tool_use_id: &str) -> Option<crate::model::AgentTrace> {
-        use crate::model::{AgentTrace, TraceRow};
+        use crate::model::{AgentTrace, TraceRow, TraceStep};
         let entry = self.agents.iter().find(|e| e.info.tool_use_id == tool_use_id);
         let blocks = self.nested.get(tool_use_id);
         if entry.is_none() && blocks.is_none() {
             return None;
         }
+        // Step times are measured on the server's clock at both ends: from
+        // when the board first heard of the agent, or failing that (it has
+        // left the board) from its first model call.
+        let origin = entry
+            .map(|e| e.info.started_at)
+            .filter(|t| *t > 0)
+            .or_else(|| blocks.and_then(|bs| bs.iter().map(|b| b.at).find(|t| *t > 0)))
+            .unwrap_or(0);
         let rows = blocks
             .into_iter()
             .flatten()
             .filter_map(|b| match b.kind.as_str() {
-                "tool_use" => Some(TraceRow::Step(self.step(&b.name, b.input.as_ref().unwrap_or(&Value::Null), &b.id))),
+                "tool_use" => {
+                    let input = b.input.as_ref().unwrap_or(&Value::Null);
+                    Some(TraceRow::Step(TraceStep {
+                        step: self.step(&b.name, input, &b.id),
+                        at_ms: (b.at > 0 && origin > 0).then(|| (b.at - origin).max(0) as u64),
+                        description: s(input, "description"),
+                        command: if b.name == "Bash" { s(input, "command") } else { String::new() },
+                        path: ["file_path", "notebook_path"].iter().map(|k| s(input, k)).find(|p| !p.is_empty()).unwrap_or_default(),
+                    }))
+                }
                 "text" if !b.text.trim().is_empty() => Some(TraceRow::Text(b.text.clone())),
                 _ => None,
             })
             .collect();
         Some(AgentTrace {
             title: entry.map(|e| e.info.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Agent".into()),
+            kind: entry.map(|e| e.info.kind.clone()).unwrap_or_default(),
             running: entry.is_some_and(|e| e.info.running),
             elapsed_ms: entry
                 .map(|e| e.info.elapsed_ms.max(0) as u64 + if e.info.running { e.received.elapsed().as_millis() as u64 } else { 0 })
                 .unwrap_or(0),
             rows,
             streaming: self.nested_stream.get(tool_use_id).cloned().unwrap_or_default(),
+            context_tokens: self.nested_ctx.get(tool_use_id).copied().unwrap_or(0),
+            tools: entry.map(|e| e.info.tools.max(0) as usize).unwrap_or(0),
         })
     }
 
@@ -1150,7 +1226,7 @@ fn first_line(s: &str) -> String {
 }
 
 /// Drops the agent's `cd <dir> &&` boilerplate, as the web's Bash line does.
-fn strip_cd(cmd: &str) -> String {
+pub(crate) fn strip_cd(cmd: &str) -> String {
     let t = cmd.trim_start();
     if let Some(rest) = t.strip_prefix("cd ")
         && let Some((_, after)) = rest.split_once("&&")
@@ -1338,6 +1414,12 @@ pub fn effort_label(effort: &str) -> Option<String> {
     )
 }
 
+/// Prefer a matching server capacity. Older servers retain the local fallback.
+pub fn context_window_reported(model: &str, reported: Option<&super::wire::ProviderContextWindow>) -> i64 {
+    reported.filter(|w| w.model == model && w.window > 0)
+        .map(|w| w.window).unwrap_or_else(|| context_window(model))
+}
+
 /// The model's context window in tokens, per family (web/src/lib/context.ts).
 pub fn context_window(model: &str) -> i64 {
     let m = model.to_lowercase();
@@ -1365,6 +1447,23 @@ pub fn context_window(model: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_capacity_is_server_reported_and_model_scoped() {
+        use super::super::wire::ProviderContextWindow;
+        let mut reported = ProviderContextWindow { model: "gpt-large".into(), window: 1_000_000 };
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 1_000_000);
+        assert_eq!(context_window_reported("gpt-small", Some(&reported)), 272_000);
+        assert_eq!(context_window_reported("gpt-large", None), 272_000);
+        reported.window = 0;
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 272_000);
+        reported.window = -1;
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 272_000);
+        reported.window = 200_000;
+        assert_eq!(context_window_reported("gpt-large", Some(&reported)), 200_000);
+        let old: super::super::wire::Stats = serde_json::from_str("{}").unwrap();
+        assert!(old.provider_context_windows.is_empty());
+    }
 
     // A GLM model has the 1M window only with z.ai's [1m] suffix.
     #[test]
@@ -1418,7 +1517,7 @@ mod tests {
         assert_eq!(tr.title, "Find callers");
         assert!(tr.running && tr.streaming.is_empty());
         assert!(matches!(&tr.rows[0], crate::model::TraceRow::Text(t) if t == "Looking."));
-        assert!(matches!(&tr.rows[1], crate::model::TraceRow::Step(s) if s.tool == "Grep"));
+        assert!(matches!(&tr.rows[1], crate::model::TraceRow::Step(s) if s.step.tool == "Grep"));
         // None of it reached the main conversation.
         assert!(c.conversation(0, &HashMap::new()).turns.iter().all(|t| t.blocks.is_empty()));
         assert!(c.agent_trace("nobody").is_none());
@@ -1563,6 +1662,26 @@ mod tests {
         assert!(c.conversation(0, &HashMap::new()).failover.unwrap().1.contains("personal"));
     }
 
+    // The conversation opened in a terminal too: the hold arrives on its own
+    // event or on a hello, and is released by an event with nothing in it or a
+    // hello that no longer carries it.
+    #[test]
+    fn a_hold_for_a_conversation_open_elsewhere_is_tracked() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"t":"hello","state":"idle"}"#), 1_000_000);
+        assert!(c.elsewhere.is_none());
+        c.apply(ev(r#"{"t":"elsewhere","elsewhere":{"terminal":true,"pid":42,"ago_ms":12000}}"#), 1_000_000);
+        let (e, at) = c.elsewhere.clone().unwrap();
+        assert!(e.terminal && e.pid == 42);
+        assert_eq!(at, 1_000_000 - 12_000, "activity is placed on this device's clock");
+        c.apply(ev(r#"{"t":"elsewhere"}"#), 1_000_500);
+        assert!(c.elsewhere.is_none());
+        c.apply(ev(r#"{"t":"hello","state":"idle","elsewhere":{"pid":7}}"#), 5);
+        assert_eq!(c.elsewhere, Some((Elsewhere { terminal: false, pid: 7, ago_ms: 0 }, 0)));
+        c.apply(ev(r#"{"t":"hello","state":"idle"}"#), 5);
+        assert!(c.elsewhere.is_none());
+    }
+
     // A picture queued with no words drew an empty dashed bubble: the queue
     // kept only the text and dropped the files the server sent with it.
     #[test]
@@ -1574,6 +1693,22 @@ mod tests {
         assert_eq!(q.text, "");
         assert_eq!(q.attachments.len(), 1);
         assert_eq!(q.attachments[0].name, "shot.png");
+    }
+
+    // Send now re-announces a queue id with steer set: the bubble stays until
+    // the agent reads it, but says it has gone and offers nothing to cancel.
+    #[test]
+    fn send_now_marks_the_queued_bubble_sent() {
+        let mut c = ChatState::new("s1");
+        c.apply(ev(r#"{"seq":0,"t":"hello","state":"running","high_seq":0}"#), 0);
+        c.apply(ev(r#"{"seq":1,"t":"queued","queue_id":"q1","text":"also this"}"#), 0);
+        assert!(!c.conversation(0, &HashMap::new()).queued[0].steer);
+        c.apply(ev(r#"{"seq":2,"t":"queued","queue_id":"q1","text":"also this","steer":true}"#), 0);
+        let conv = c.conversation(0, &HashMap::new());
+        assert_eq!(conv.queued.len(), 1);
+        assert!(conv.queued[0].steer);
+        c.apply(ev(r#"{"seq":3,"t":"unqueued","queue_id":"q1"}"#), 0);
+        assert!(c.conversation(0, &HashMap::new()).queued.is_empty());
     }
 
     #[test]

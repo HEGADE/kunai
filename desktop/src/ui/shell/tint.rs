@@ -8,7 +8,7 @@ use super::sidebar::ico;
 use crate::model::SessionState;
 use crate::theme;
 use crate::ui::conversation::spinner::Spinner;
-use gpui::{AnyElement, Div, IntoElement, Rgba, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Div, IntoElement, Rgba, div, prelude::*, px};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Tint {
@@ -23,14 +23,15 @@ pub(crate) enum Tint {
 
 impl Tint {
     /// (fill, glyph colour)
-    pub(super) fn colors(self) -> (Rgba, Rgba) {
+    pub(crate) fn colors(self) -> (Rgba, Rgba) {
+        let t = theme::calm();
         match self {
-            Tint::Clay => (theme::calm().accent, rgb(0xffffff)),
-            Tint::Blue => (rgb(0xeef3ff), rgb(0x3b6fe0)),
-            Tint::Peach => (rgb(0xfff1ea), rgb(0xc95a33)),
-            Tint::Purple => (rgb(0xf3edff), rgb(0x7a52d9)),
-            Tint::Green => (rgb(0xeaf7f0), rgb(0x2f8a5c)),
-            Tint::Grey => (rgb(0xebe7e0), theme::calm().text2),
+            Tint::Clay => (t.accent, t.on_accent),
+            Tint::Blue => t.tint_blue,
+            Tint::Peach => t.tint_peach,
+            Tint::Purple => t.tint_purple,
+            Tint::Green => t.tint_green,
+            Tint::Grey => t.tint_grey,
         }
     }
 }
@@ -68,7 +69,7 @@ pub(crate) fn status_at(id: &str, state: SessionState, size: f32, radius: f32, b
     match state {
         SessionState::Running => {
             let (fill, glyph) = Tint::Blue.colors();
-            base.bg(fill).child(Spinner::new(gpui::SharedString::from(format!("rs-{id}")), rgb(0xc7d6fb), glyph).sized(spin))
+            base.bg(fill).child(Spinner::new(gpui::SharedString::from(format!("rs-{id}")), theme::calm().spin_track, glyph).sized(spin))
         }
         SessionState::AwaitingPermission => {
             let (fill, glyph) = Tint::Peach.colors();
@@ -76,7 +77,7 @@ pub(crate) fn status_at(id: &str, state: SessionState, size: f32, radius: f32, b
         }
         other => {
             let (fill, _) = Tint::Grey.colors();
-            let dot = if other == SessionState::Ended { rgb(0xd6d1c8) } else { rgb(0xc4bfb6) };
+            let dot = if other == SessionState::Ended { theme::calm().dot_ended } else { theme::calm().dot_rest };
             base.bg(fill).child(div().size(px(6.)).rounded_full().bg(dot))
         }
     }

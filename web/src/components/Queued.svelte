@@ -19,9 +19,20 @@
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a5 5 0 01-7.07-7.07l9.19-9.19a3 3 0 014.24 4.24l-9.2 9.19a1 1 0 01-1.41-1.41l8.49-8.49" /></svg>
           </span>
         {/if}
-        <button class="x" onclick={() => chat.cancelQueued(q.queue_id)} aria-label="Cancel queued prompt" title="Cancel">
-          <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1 1l8 8M9 1l-8 8" /></svg>
-        </button>
+        {#if q.steer}
+          <!-- Handed to the running turn: it reads this at its next step, and
+               the CLI holds it now, so there is nothing left to cancel. -->
+          <span class="sending mono" title="The agent reads this at its next step">Sending</span>
+        {:else}
+          <button
+            class="now"
+            onclick={() => chat.sendNow(q.queue_id)}
+            aria-label="Send now"
+            title="Send now: the running turn reads it at its next step">Send now</button>
+          <button class="x" onclick={() => chat.cancelQueued(q.queue_id)} aria-label="Cancel queued prompt" title="Cancel">
+            <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1 1l8 8M9 1l-8 8" /></svg>
+          </button>
+        {/if}
       </div>
     {/each}
   </div>
@@ -86,6 +97,23 @@
   .clip {
     flex: none;
     display: flex;
+    color: var(--text-4);
+  }
+  .now {
+    flex: none;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    color: var(--text-3);
+    border: 1px solid var(--border-2);
+  }
+  .now:hover {
+    color: var(--text);
+    background: var(--panel-3);
+  }
+  .sending {
+    flex: none;
+    font-size: 10.5px;
     color: var(--text-4);
   }
   .x {

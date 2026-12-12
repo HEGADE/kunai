@@ -146,6 +146,26 @@ pub fn kind_of(pr: &Provider) -> String {
         .unwrap_or_default()
 }
 
+/// A provider's outline icon in a Settings row.
+fn line_of(b: Brand) -> &'static str {
+    match b {
+        Brand::Claude => "line-claude",
+        Brand::OpenAi => "line-codex",
+        Brand::Xai => "line-grok",
+        Brand::Zai => "line-glm",
+        Brand::Other => "line-chip",
+    }
+}
+
+impl SettingsView {
+    /// The fixture's providers (fixture.rs), as if the machine had answered.
+    pub(super) fn seed_providers(&mut self, list: Vec<Provider>, kinds: Vec<ProviderKind>) {
+        self.prov.loaded = true;
+        self.prov.list = list;
+        self.prov.kinds = kinds;
+    }
+}
+
 impl SettingsView {
     pub(super) fn load_providers(&mut self, cx: &mut Context<Self>) {
         self.call(req::providers(), cx, |this, res: anyhow::Result<Vec<Provider>>, _| {
@@ -413,7 +433,7 @@ impl SettingsView {
     pub(super) fn render_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut group = rows::group();
         if !self.prov.loaded {
-            group = group.child(rows::row(true).child(rows::quiet("Checking\u{2026}")));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Checking\u{2026}")));
         }
         let kinds = self.kind_rows();
         let list = self.prov.list.clone();
@@ -438,7 +458,7 @@ impl SettingsView {
                 let idle = self.prov.step == Step::Idle;
                 let el = rows::row(first)
                     .id(SharedString::from(format!("provider-kind-{id}")))
-                    .child(rows::icon_cell(div().opacity(0.8).child(brand::mark(brand_of_kind(&kind, &name, ""), 14.))))
+                    .child(rows::icon_cell(rows::line_icon(line_of(brand_of_kind(&kind, &name, "")))))
                     .child(rows::label(name.clone()))
                     .child(rows::col().child(status))
                     .when(idle && mine.is_empty(), |d| {
@@ -509,15 +529,19 @@ impl SettingsView {
         let col = if keyed.is_some() && !pr.has_token {
             rows::col().child(rows::status(Dot::Warn, "No API key"))
         } else {
-            rows::col().child(rows::value(if model.is_empty() { "Added".to_string() } else { model.clone() }))
+            rows::col().child(rows::value(if model.is_empty() { "Added".to_string() } else { model.clone() }).text_color(look().text))
         };
+        // The row's own menu, offered where it can be seen.
+        let open = self.menu.as_deref() == Some(key.as_str());
+        let k = key.clone();
+        let col = col.child(rows::more(SharedString::from(format!("{key}-more")), open, cx.listener(move |this, _, _, cx| this.toggle_menu(&k, cx))));
         let k = key.clone();
         rows::row(first)
             .id(SharedString::from(key))
             .relative()
             .cursor_pointer()
             .hover(|s| s.bg(look().flow_bg))
-            .child(rows::icon_cell(div().opacity(0.8).child(brand::mark(brand_of_kind(&pr.kind, &pr.name, &model), 14.))))
+            .child(rows::icon_cell(rows::line_icon(line_of(brand_of_kind(&pr.kind, &pr.name, &model)))))
             .child(rows::label(pr.name.clone()))
             .child(col)
             .children(menu)

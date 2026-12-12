@@ -31,6 +31,7 @@ const (
 	EventSystem     EventKind = "system"      // other system frames; Raw populated
 	EventRateLimit  EventKind = "rate_limit"  // usage-window status; ResetsAt/Window set
 	EventError      EventKind = "error"       // driver/transport error; Err populated
+	EventCommand    EventKind = "command"     // command_lifecycle; Command populated
 )
 
 // Event is a decoded message from the CLI, surfaced to the session layer.
@@ -47,6 +48,9 @@ type Event struct {
 
 	// EventAssistant
 	Assistant *AssistantMessage
+	// UUID is the message's id in the transcript, so a fork can branch from
+	// this process's own last message (see Options.ResumeAt).
+	UUID string
 
 	// EventPermission
 	Permission *PermissionAsk
@@ -62,6 +66,9 @@ type Event struct {
 
 	// EventError
 	Err error
+
+	// EventCommand
+	Command *CommandLifecycle
 
 	// EventRateLimit: when the current usage window resets and which window.
 	ResetsAt    int64
@@ -143,6 +150,11 @@ type Options struct {
 	// as --disallowedTools. Spawn-time, like everything else here, so changing it
 	// means respawning the process.
 	DisallowedTools []string
+	// ForkSession resumes Resume as a copy under SessionID, leaving the
+	// original transcript untouched; ResumeAt is the message the copy branches
+	// from (optional). See args.
+	ForkSession bool
+	ResumeAt    string
 	// ReadyTimeout bounds how long Start waits for the init handshake.
 	ReadyTimeout time.Duration
 }
@@ -241,6 +253,18 @@ func (s *Session) args() []string {
 	}
 	if s.opts.Resume != "" {
 		a = append(a, "--resume", s.opts.Resume)
+		// A fork resumes the conversation under a NEW id (the SessionID above,
+		// which the CLI accepts beside --resume only when forking) and never
+		// writes the original transcript: measured, the original's bytes are
+		// identical after a forked turn. ResumeAt pins where the copy branches
+		// from; without it the CLI continues from the newest message in the file,
+		// which, once two processes have written it, may be the other one's.
+		if s.opts.ForkSession {
+			a = append(a, "--fork-session")
+			if s.opts.ResumeAt != "" {
+				a = append(a, "--resume-session-at", s.opts.ResumeAt)
+			}
+		}
 	}
 	return a
 }
@@ -340,6 +364,22 @@ func (s *Session) SendUser(content any) error {
 	})
 }
 
+// SendUserSteer writes a user message while a turn is running, stamped with
+// uuid so its fate comes back as command_lifecycle frames. The CLI folds it into
+// the running turn at the next tool boundary (as "The user sent a new message
+// while you were working"), or, when the turn ends before another boundary,
+// runs it as a turn of its own. No priority is set: 'next' is the default and
+// is the fold; 'now' aborts the turn at the boundary and 'later' waits for the
+// turn to end, both measured against CLI 2.1.345.
+func (s *Session) SendUserSteer(content any, uuid string) error {
+	return s.send(UserEnvelope{
+		Type:      TypeUser,
+		Message:   UserMessage{Role: "user", Content: content},
+		SessionID: s.SessionID(),
+		UUID:      uuid,
+	})
+}
+
 // Resolve answers a pending can_use_tool request.
 func (s *Session) Resolve(requestID string, result PermissionResult) error {
 	return s.send(ControlResponse{
@@ -369,7 +409,7 @@ func (s *Session) PID() int {
 
 // Interrupt aborts the current turn.
 func (s *Session) Interrupt() error {
-	return s.send(ControlRequest{Type: TypeControlRequest, RequestID: randHex(8), Request: InterruptRequest{Subtype: SubInterrupt}})
+	return s.send(ControlRequest{Type: TypeControlRequest, RequestID: randHex(8), Request: InterruptRequest{Subtype: SubInterrupt, CancelQueued: true}})
 }
 
 // SetModel switches the model for subsequent turns.
@@ -532,7 +572,7 @@ func (s *Session) route(env Envelope, raw json.RawMessage) {
 	case TypeAssistant:
 		var msg AssistantMessage
 		if err := json.Unmarshal(env.Message, &msg); err == nil {
-			s.emit(Event{Kind: EventAssistant, Assistant: &msg, Raw: raw, ParentToolUseID: env.ParentToolUseID})
+			s.emit(Event{Kind: EventAssistant, Assistant: &msg, Raw: raw, ParentToolUseID: env.ParentToolUseID, UUID: env.UUID})
 		}
 
 	case TypeResult:
@@ -553,6 +593,12 @@ func (s *Session) route(env Envelope, raw json.RawMessage) {
 		}
 		if json.Unmarshal(raw, &rl) == nil && rl.Info.ResetsAt > 0 {
 			s.emit(Event{Kind: EventRateLimit, ResetsAt: rl.Info.ResetsAt, Window: rl.Info.Type, LimitStatus: rl.Info.Status, Raw: raw})
+		}
+
+	case TypeCommandLifecycle:
+		var cl CommandLifecycle
+		if json.Unmarshal(raw, &cl) == nil && cl.CommandUUID != "" {
+			s.emit(Event{Kind: EventCommand, Command: &cl, Raw: raw})
 		}
 
 	case TypeKeepAlive:

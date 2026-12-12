@@ -9,7 +9,7 @@
 // the buttons.
 
 use super::look::look;
-use super::rows::{self, Dot, Item, ico};
+use super::rows::{self, Dot, Item};
 use super::{SettingsView, fail};
 use crate::api::settings::{ChannelInfo, Req, req, who};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -42,6 +42,14 @@ fn avatar(name: &str) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(l.text2)
         .child(ch)
+}
+
+impl SettingsView {
+    /// The fixture's channels (fixture.rs), as if the machine had answered.
+    pub(super) fn seed_channels(&mut self, list: Vec<ChannelInfo>) {
+        self.chan.loaded = true;
+        self.chan.channels = list;
+    }
 }
 
 impl SettingsView {
@@ -100,7 +108,7 @@ impl SettingsView {
     pub(super) fn render_channels(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if !self.chan.loaded {
-            out.push(rows::section("Channels", None, rows::group().child(rows::row(true).child(rows::quiet("Checking\u{2026}")))).into_any_element());
+            out.push(rows::section("Channels", None, rows::group().child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Checking\u{2026}")))).into_any_element());
             return out;
         }
         if let Some(e) = self.chan.error.clone()
@@ -116,10 +124,8 @@ impl SettingsView {
                     out.push(self.render_people(&ch, cx));
                 }
             } else {
-                let l = look();
                 let group = rows::group().child(
-                    rows::row(true)
-                        .child(rows::icon_cell(ico("chat-circle-text", 15., l.text2)))
+                    rows::irow(true, "line-chat")
                         .child(rows::label(ch.name.clone()))
                         .child(rows::col().child(rows::quiet("Coming soon"))),
                 );
@@ -131,7 +137,6 @@ impl SettingsView {
 
     /// The bot, connecting it, and what it may send.
     fn render_channel(&mut self, ch: &ChannelInfo, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let l = look();
         let busy = self.chan.busy.clone();
         let mine = busy.as_deref() == Some(ch.id.as_str());
         let open = self.chan.connecting.as_deref() == Some(ch.id.as_str());
@@ -153,8 +158,7 @@ impl SettingsView {
             rows::link("channel-connect-link", "Connect", cx.listener(move |this, _, window, cx| this.start_connect(id.clone(), window, cx))).into_any_element()
         };
         let mut group = rows::group().child(
-            rows::row(true)
-                .child(rows::icon_cell(ico("chat-circle-text", 15., l.text2)))
+            rows::irow(true, "line-chat")
                 .child(rows::label("Bot"))
                 .child(rows::col().child(status).child(div().ml_auto().child(action))),
         );
@@ -175,7 +179,7 @@ impl SettingsView {
         // decision being made.
         let (cid, detail) = (ch.id.clone(), ch.detail);
         group = group.child(
-            rows::row(false)
+            rows::irow(false, "line-file")
                 .child(rows::label("Send file contents and output"))
                 .child(rows::switch_col(rows::switch(
                     "channel-detail",
@@ -227,7 +231,7 @@ impl SettingsView {
                     .relative()
                     .cursor_pointer()
                     .hover(|s| s.bg(look().flow_bg))
-                    .child(avatar(""))
+                    .child(rows::icon_cell(avatar("")))
                     .child(div().flex_none().mr(px(8.)).font_family(crate::theme::MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(r.code.clone()))
                     .child(rows::label(who(&r.name, &r.username, "")).text_color(l.text2))
                     .child(rows::col().child(rows::status(Dot::Warn, "Waiting")).child(div().ml_auto().child(approve)))
@@ -249,7 +253,7 @@ impl SettingsView {
             };
             group = group.child(
                 rows::row(first)
-                    .child(avatar(&name))
+                    .child(rows::icon_cell(avatar(&name)))
                     .child(rows::label(name.clone()))
                     .child(rows::col().child(rows::status(Dot::On, "Approved")).child(div().ml_auto().child(remove))),
             );
@@ -257,7 +261,7 @@ impl SettingsView {
         }
         let mut body = div().flex().flex_col();
         if first {
-            body = body.child(group.child(rows::row(true).child(rows::quiet("Nobody yet")))).child(rows::note("Message the bot and approve the code it gives you.", None));
+            body = body.child(group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Nobody yet")))).child(rows::note("Message the bot and approve the code it gives you.", None));
         } else {
             body = body.child(group);
         }

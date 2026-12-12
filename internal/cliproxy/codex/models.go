@@ -1,11 +1,11 @@
 package codex
 
-// models.go serves the real upstream model list so the app's model picker offers
-// every model the Codex account can run, not a stub. The native proxy used to
-// return an empty /v1/models, which is why a Codex provider session showed only
-// its one saved model with nothing to switch to. The list comes from ChatGPT's
-// codex backend (`/models?client_version=...`, whose entries carry a `slug`),
-// cached briefly so opening the picker does not hammer the upstream.
+// models.go reads the Codex account's model catalog for two things: the picker's
+// model ids, and each model's context capacity. The capacity matters because the
+// proxy trims old turns to fit the model's window and the app's meter divides by
+// it; a family constant made every model look like a 272k one. A default window
+// and a larger supported maximum are kept apart, and a model the catalog does not
+// describe keeps the conservative legacy budget rather than a guessed one.
 
 import (
 	"context"
@@ -51,12 +51,79 @@ var codexFallbackModels = []string{
 // asks every time it opens, and one line per cause is enough to diagnose it.
 const modelsWarnEvery = 10 * time.Minute
 
+const (
+	modelsTTL    = 5 * time.Minute  // a good catalog is re-read after this
+	modelsRetry  = 30 * time.Second // a failed read is not retried sooner
+	modelsMaxAge = time.Hour        // past this a catalog no longer grants capacity
+	modelsWait   = 3 * time.Second  // the most a caller waits on a catalog read
+)
+
+// modelInfo is one catalog entry. Listed is false for a model the backend hides
+// from its picker: it is not offered, but a provider already set to it keeps its
+// capacity.
+type modelInfo struct {
+	ID               string
+	Listed           bool
+	ContextWindow    int
+	MaxContextWindow int
+	EffectivePercent int
+}
+
+// ContextLimits separates a model's capacity from the input budget the proxy
+// trims to. KUNAI_CODEX_WINDOW is already a budget and is not discounted again.
+type ContextLimits struct {
+	Window      int `json:"window"`
+	InputBudget int `json:"input_budget"`
+}
+
+func defaultCodexLimits() ContextLimits {
+	return ContextLimits{Window: 272000, InputBudget: WindowCodex}
+}
+
+// limits picks the supported maximum when the catalog gives one, else the
+// default window, and keeps a safety margin (95% unless the catalog says
+// otherwise) between that and what a request may carry.
+func (m modelInfo) limits() ContextLimits {
+	window := m.ContextWindow
+	if m.MaxContextWindow > 0 {
+		window = m.MaxContextWindow
+	}
+	if window <= 0 {
+		return defaultCodexLimits()
+	}
+	percent := m.EffectivePercent
+	if percent <= 0 || percent > 100 {
+		percent = 95
+	}
+	return ContextLimits{Window: window, InputBudget: window * percent / 100}
+}
+
 type modelsCache struct {
-	mu     sync.Mutex
-	ids    []string
-	at     time.Time
-	good   bool
-	warned time.Time // last time a failed fetch was logged
+	mu          sync.Mutex
+	entries     []modelInfo
+	at          time.Time // when entries were read; zero until a good read
+	nextAttempt time.Time // no read before this, after a failure
+	loading     chan struct{}
+	warned      time.Time // last time a failed fetch was logged
+}
+
+// ContextLimits reads cached metadata only, so it is safe on polling paths. A
+// catalog survives a brief outage but never grants long context for ever.
+func (p *Proxy) ContextLimits(model string) ContextLimits {
+	if n := envWindow("KUNAI_CODEX_WINDOW", 0); n > 0 {
+		return ContextLimits{Window: n, InputBudget: n}
+	}
+	model = codexModelOrFallback(ParseSuffix(model).ModelName)
+	p.mc.mu.Lock()
+	defer p.mc.mu.Unlock()
+	if !p.mc.at.IsZero() && timeNow().Sub(p.mc.at) < modelsMaxAge {
+		for _, m := range p.mc.entries {
+			if m.ID == model {
+				return m.limits()
+			}
+		}
+	}
+	return defaultCodexLimits()
 }
 
 func (p *Proxy) handleModels(w http.ResponseWriter, r *http.Request) {
@@ -67,42 +134,84 @@ func (p *Proxy) handleModels(w http.ResponseWriter, r *http.Request) {
 		Data   []map[string]any `json:"data"`
 	}{Object: "list"}
 	for _, id := range ids {
-		out.Data = append(out.Data, map[string]any{"id": id, "object": "model"})
+		out.Data = append(out.Data, map[string]any{"id": id, "object": "model", "context_window": p.ContextLimits(id).Window})
 	}
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// models returns the account's Codex model ids, cached for a few minutes. On any
-// upstream failure it returns the curated fallback, so the picker is never empty.
+// models returns the account's selectable Codex model ids. When the catalog
+// cannot be read, or lists nothing selectable, it returns the built-in list, so
+// the picker is never empty.
 func (p *Proxy) models(ctx context.Context) []string {
+	p.RefreshModels(ctx)
 	p.mc.mu.Lock()
-	if p.mc.good && time.Since(p.mc.at) < 5*time.Minute {
-		ids := p.mc.ids
-		p.mc.mu.Unlock()
-		return ids
-	}
-	p.mc.mu.Unlock()
-
-	ids, err := p.fetchModels(ctx)
-	if err == nil && len(ids) == 0 {
-		err = errors.New("the backend listed no selectable model")
-	}
-	if err != nil {
-		p.mc.mu.Lock()
-		if timeNow().Sub(p.mc.warned) >= modelsWarnEvery {
-			p.mc.warned = timeNow()
-			log.Printf("codex models: %v; offering the built-in list", err)
+	defer p.mc.mu.Unlock()
+	var ids []string
+	if !p.mc.at.IsZero() {
+		for _, m := range p.mc.entries {
+			if m.Listed {
+				ids = append(ids, m.ID)
+			}
 		}
-		p.mc.mu.Unlock()
+	}
+	if len(ids) == 0 {
 		return codexFallbackModels
 	}
-	p.mc.mu.Lock()
-	p.mc.ids, p.mc.at, p.mc.good = ids, timeNow(), true
-	p.mc.mu.Unlock()
 	return ids
 }
 
-func (p *Proxy) fetchModels(ctx context.Context) ([]string, error) {
+// RefreshModels re-reads the catalog when it is stale. Concurrent callers share
+// one read, a failure keeps the last good catalog and backs off, and no caller
+// waits longer than modelsWait however long the read takes.
+func (p *Proxy) RefreshModels(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, modelsWait)
+	defer cancel()
+	p.mc.mu.Lock()
+	now := timeNow()
+	if (!p.mc.at.IsZero() && now.Sub(p.mc.at) < modelsTTL) || now.Before(p.mc.nextAttempt) {
+		p.mc.mu.Unlock()
+		return
+	}
+	if done := p.mc.loading; done != nil {
+		p.mc.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		return
+	}
+	done := make(chan struct{})
+	p.mc.loading = done
+	p.mc.mu.Unlock()
+
+	entries, err := p.fetchModels(ctx)
+	if err == nil && !anyListed(entries) {
+		err = errors.New("the backend listed no selectable model")
+	}
+
+	p.mc.mu.Lock()
+	if err == nil {
+		p.mc.entries, p.mc.at = entries, timeNow()
+	} else if timeNow().Sub(p.mc.warned) >= modelsWarnEvery {
+		p.mc.warned = timeNow()
+		log.Printf("codex models: %v; offering the built-in list", err)
+	}
+	p.mc.nextAttempt = timeNow().Add(modelsRetry)
+	p.mc.loading = nil
+	close(done)
+	p.mc.mu.Unlock()
+}
+
+func anyListed(entries []modelInfo) bool {
+	for _, m := range entries {
+		if m.Listed {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Proxy) fetchModels(ctx context.Context) ([]modelInfo, error) {
 	access, account, err := p.tokens.creds(ctx)
 	if err != nil {
 		return nil, err
@@ -126,39 +235,70 @@ func (p *Proxy) fetchModels(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseCodexModels(body)
+	return parseCodexCatalog(body)
 }
 
-// parseCodexModels pulls the selectable model ids out of the codex backend's
-// /models response (entries carry a `slug`; some also an `id`), dropping what
-// the backend marks `visibility: "hide"` (internal and retired models the codex
-// CLI's own picker does not offer either) and the known non-chat ones. A hidden
-// model a provider is already set to keeps working; the clients add the current
-// model to the menu when the list does not name it. Pure, so it is unit-tested
-// without a network.
-func parseCodexModels(body []byte) ([]string, error) {
+// capabilityInt reads an optional positive count. A malformed one reads as
+// absent rather than dropping an otherwise usable model, and it is bounded so
+// applying a percentage cannot overflow.
+func capabilityInt(raw json.RawMessage) int {
+	var n int
+	if json.Unmarshal(raw, &n) != nil || n <= 0 || n > int(^uint(0)>>1)/100 {
+		return 0
+	}
+	return n
+}
+
+// parseCodexCatalog reads the codex backend's /models response: entries carry a
+// `slug` (some also an `id`), the known non-chat models are dropped, and what
+// the backend marks `visibility: "hide"` is kept for its capacity but not offered.
+// Pure, so it is unit-tested without a network.
+func parseCodexCatalog(body []byte) ([]modelInfo, error) {
 	var parsed struct {
 		Models []struct {
-			Slug       string `json:"slug"`
-			ID         string `json:"id"`
-			Visibility string `json:"visibility"`
+			Slug       string          `json:"slug"`
+			ID         string          `json:"id"`
+			Visibility string          `json:"visibility"`
+			Context    json.RawMessage `json:"context_window"`
+			Maximum    json.RawMessage `json:"max_context_window"`
+			Percent    json.RawMessage `json:"effective_context_window_percent"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, err
 	}
-	var ids []string
+	var entries []modelInfo
+	seen := map[string]bool{}
 	for _, m := range parsed.Models {
 		id := m.Slug
 		if id == "" {
 			id = m.ID
 		}
-		if id == "" || modelsExclude[id] || m.Visibility == "hide" {
+		if id == "" || modelsExclude[id] || seen[id] {
 			continue
 		}
-		ids = append(ids, id)
+		seen[id] = true
+		entries = append(entries, modelInfo{
+			ID:               id,
+			Listed:           m.Visibility != "hide",
+			ContextWindow:    capabilityInt(m.Context),
+			MaxContextWindow: capabilityInt(m.Maximum),
+			EffectivePercent: capabilityInt(m.Percent),
+		})
 	}
-	return ids, nil
+	return entries, nil
+}
+
+// parseCodexModels is the picker's view of the catalog: the selectable ids.
+func parseCodexModels(body []byte) ([]string, error) {
+	entries, err := parseCodexCatalog(body)
+	var ids []string
+	for _, m := range entries {
+		if m.Listed {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids, err
 }
 
 // timeNow is a var so tests are deterministic.

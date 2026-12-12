@@ -20,7 +20,7 @@ impl ReviewsView {
                 for l in &p.lines {
                     let (bg, fg): (Rgba, Rgba) = match l.sign.as_str() {
                         "+" => (t.run_soft, t.text),
-                        "-" => (gpui::rgb(0xf6e4de), t.text),
+                        "-" => (t.del_bg, t.text),
                         _ => (t.box_bg, t.text2),
                     };
                     lines = lines.child(

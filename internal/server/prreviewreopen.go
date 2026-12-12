@@ -73,7 +73,7 @@ func (s *Server) handleReopenReview(w http.ResponseWriter, r *http.Request) {
 	if acct == "" {
 		acct = s.reviewCfg.get().CLI
 	}
-	cli := s.resolveCLI(acct)
+	cli := s.prepareCodexProfile(ctx, s.resolveCLI(acct))
 	opts := session.CreateOptions{
 		Cwd:     dir,
 		Title:   reviewTitle(rec),

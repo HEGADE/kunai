@@ -76,8 +76,9 @@ pub struct Conversation {
     /// The session's self-prompting run while it runs (the loop bar).
     pub loop_run: Option<LoopRun>,
     /// The newest error the server sent, numbered so a view can tell a new one
-    /// from the one it already showed.
-    pub error: Option<(u64, String)>,
+    /// from the one it already showed, and where its fix lives ("accounts",
+    /// or "").
+    pub error: Option<(u64, String, String)>,
     /// The folder the session runs in, for the empty state.
     pub cwd: String,
     /// The server this session lives on (its origin), for the requests a view
@@ -86,6 +87,9 @@ pub struct Conversation {
     /// Auto-failover's word on this session: under way (true, the line says it
     /// is looking), or why it stopped without moving it (false).
     pub failover: Option<(bool, String)>,
+    /// The brand of the account the session runs on now, worn by the mark
+    /// beside each reply.
+    pub brand: crate::ui::brand::Brand,
 }
 
 /// A loop while it runs: the web's LoopBar.
@@ -312,18 +316,41 @@ pub struct AgentRun {
 #[derive(Clone, Debug, Default)]
 pub struct AgentTrace {
     pub title: String,
+    /// The subagent's type ("general-purpose", "Explore"); empty if unknown.
+    pub kind: String,
     pub running: bool,
     pub elapsed_ms: u64,
     pub rows: Vec<TraceRow>,
     /// The words it is writing right now.
     pub streaming: String,
+    /// Its own context window at its newest model call; 0 when none has
+    /// reported usage.
+    pub context_tokens: i64,
+    /// The tool calls the CLI counted for it (task_progress), which can run
+    /// ahead of the calls this device has seen.
+    pub tools: usize,
 }
 
 #[derive(Clone, Debug)]
 pub enum TraceRow {
     /// A tool call; `ok` is None while it runs.
-    Step(Step),
+    Step(TraceStep),
     Text(String),
+}
+
+/// One of a subagent's tool calls, with what the summary needs from its input.
+#[derive(Clone, Debug, Default)]
+pub struct TraceStep {
+    pub step: Step,
+    /// When it was asked for, measured from the agent's start; None when the
+    /// server did not say (an older server).
+    pub at_ms: Option<u64>,
+    /// Bash's own words for the command ("Find claudeVersion cache vars").
+    pub description: String,
+    /// The whole command, for a Bash call.
+    pub command: String,
+    /// The file it read or changed, for a file tool.
+    pub path: String,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +359,8 @@ pub struct Queued {
     pub text: String,
     /// The files it carries: a picture sent on its own has no text at all.
     pub attachments: Vec<FileChip>,
+    /// Handed to the running turn (Send now): it reads this at its next step.
+    pub steer: bool,
 }
 
 /// The agent asking before it acts.
@@ -405,9 +434,10 @@ pub fn fixture() -> Conversation {
         },
         Step {
             tool: "Bash".into(),
-            body: StepBody::Command { description: String::new(), command: "go test ./internal/session".into() },
-            output: out("ok  \tkunai/internal/session\t0.214s"),
-            ..step(StepKind::Check, "Tested", "go test ./internal/session", "passed", Some(true))
+            body: StepBody::Command { description: String::new(), command: "go test -v -run TestRing ./internal/session".into() },
+            // Long enough to need scrolling, with one line wider than the box.
+            output: out(&fixture_test_log()),
+            ..step(StepKind::Check, "Tested", "go test -v -run TestRing ./internal/session", "passed", Some(true))
         },
     ];
     Conversation {
@@ -420,7 +450,15 @@ pub fn fixture() -> Conversation {
         context: Some(0.62),
         context_tokens: 620_000,
         context_window: 1_000_000,
-        turns: vec![Turn {
+        turns: vec![
+        // A long pasted message, which the log folds.
+        Turn {
+            user: Some(UserMessage { text: fixture_long_message(), attachments: vec![] }),
+            blocks: vec![Block::Text("Almost all of that time is `ring.add` moving the slice once the ring is full. I will make it grow lazily and wrap around.".into())],
+            key: 0,
+            ..Default::default()
+        },
+        Turn {
             user: Some(UserMessage {
                 text: "The session ring preallocates 8000 slots and shifts the whole slice on every add once it's full. Make it grow lazily and go circular.".into(),
                 attachments: vec![],
@@ -440,9 +478,33 @@ pub fn fixture() -> Conversation {
             AgentRun { id: "a2".into(), title: "Benchmark the new add".into(), activity: "go test -bench .".into(), elapsed_ms: 12_000, running: false, tool_use_id: "t-a2".into(), command: false },
             AgentRun { id: "a3".into(), title: "go test ./internal/session/ -run TestRing -count 20".into(), activity: "ok  internal/session 4.112s".into(), elapsed_ms: 9_000, running: true, tool_use_id: "t-a3".into(), command: true },
         ],
-        queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![] }],
+        queued: vec![Queued { id: "q1".into(), text: "Then push it to nightly".into(), attachments: vec![], steer: false }],
         ..Default::default()
     }
+}
+
+/// A message with a profile pasted into it, long enough that the log folds it.
+fn fixture_long_message() -> String {
+    let mut s = String::from("Opening a long session is slow. Here is the profile:\n\n");
+    for n in 0..40 {
+        s.push_str(&format!("{:>6.2}%  {:>5} ms  session.(*ring).add+0x{:x}  internal/session/ring.go:{}\n", 61.3 - n as f32 * 1.4, 4900 - n * 110, 0x40 + n * 8, 40 + n));
+    }
+    s.push_str("\nWhat is it doing?");
+    s
+}
+
+/// A `go test -v` log for the fixture: long enough that its output box has to
+/// scroll, with one line wider than the box.
+fn fixture_test_log() -> String {
+    let mut log = String::new();
+    for (i, name) in ["Empty", "Grow", "Wrap", "Since", "SinceGap", "Full", "Evict", "Replay"].iter().enumerate() {
+        for n in 0..4 {
+            log.push_str(&format!("=== RUN   TestRing{name}/case_{n}\n--- PASS: TestRing{name}/case_{n} (0.0{i}s)\n"));
+        }
+    }
+    log.push_str("    ring_test.go:142: wrapped at head=7999 with 8000 slots; oldest seq 12 evicted, newest seq 8011 kept, since(11) replayed 7999 events in order\n");
+    log.push_str("PASS\nok  \tkunai/internal/session\t0.214s");
+    log
 }
 
 /// The reference screen's sidebar.

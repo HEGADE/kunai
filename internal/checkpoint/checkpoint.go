@@ -12,10 +12,10 @@
 package checkpoint
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -119,7 +119,12 @@ func IsRepo(dir string) bool {
 // stages the whole working tree into it (respecting .gitignore), and the resulting
 // tree is committed to the shadow ref. The user's index, working tree, and HEAD are
 // never touched. Returns ErrNotGit for a non-git dir.
-func Capture(dir string, ref Ref, message string) (Ref, error) {
+//
+// Before anything is hashed it measures what `add -A` would stage beyond HEAD and
+// refuses with a *TooLargeError past MaxCaptureBytes or MaxCaptureFiles (see
+// size.go for why). Every git child runs under ctx and is KILLED when it ends, so
+// a caller that gives up on a capture really does stop it.
+func Capture(ctx context.Context, dir string, ref Ref, message string) (Ref, error) {
 	if !IsRepo(dir) {
 		return "", ErrNotGit
 	}
@@ -127,6 +132,14 @@ func Capture(dir string, ref Ref, message string) (Ref, error) {
 	if err != nil {
 		return "", err
 	}
+	t, err := pending(ctx, root, true)
+	if err != nil {
+		return "", err
+	}
+	if t.over() {
+		return "", &TooLargeError{Bytes: t.bytes, Files: t.files, Top: t.top(3)}
+	}
+
 	tmp, err := os.CreateTemp("", "kunai-cp-index-*")
 	if err != nil {
 		return "", err
@@ -143,14 +156,14 @@ func Capture(dir string, ref Ref, message string) (Ref, error) {
 	// starts from an empty index and the snapshot has no parent.
 	head, hasHead := headCommit(root)
 	if hasHead {
-		if _, err := gitEnv(root, env, "read-tree", string(head)); err != nil {
+		if _, err := gitCtx(ctx, root, env, "read-tree", string(head)); err != nil {
 			return "", fmt.Errorf("checkpoint: seed index: %w", err)
 		}
 	}
-	if _, err := gitEnv(root, env, "add", "-A"); err != nil {
+	if _, err := gitCtx(ctx, root, env, "add", "-A"); err != nil {
 		return "", fmt.Errorf("checkpoint: stage: %w", err)
 	}
-	tree, err := gitEnv(root, env, "write-tree")
+	tree, err := gitCtx(ctx, root, env, "write-tree")
 	if err != nil {
 		return "", fmt.Errorf("checkpoint: write-tree: %w", err)
 	}
@@ -160,12 +173,12 @@ func Capture(dir string, ref Ref, message string) (Ref, error) {
 	if hasHead {
 		args = append(args, "-p", string(head))
 	}
-	commit, err := git(root, args...)
+	commit, err := gitCtx(ctx, root, nil, args...)
 	if err != nil {
 		return "", fmt.Errorf("checkpoint: commit-tree: %w", err)
 	}
 	commit = strings.TrimSpace(commit)
-	if _, err := git(root, "update-ref", string(ref), commit); err != nil {
+	if _, err := gitCtx(ctx, root, nil, "update-ref", string(ref), commit); err != nil {
 		return "", fmt.Errorf("checkpoint: update-ref: %w", err)
 	}
 	return ref, nil
@@ -189,8 +202,12 @@ func Restore(dir string, ref, safetyRef Ref) (Ref, error) {
 	if !refExists(root, ref) {
 		return "", ErrNoRef
 	}
-	// Snapshot the current state before we clobber it, so a revert is undoable.
-	safety, err := Capture(root, safetyRef, "kunai pre-revert safety checkpoint")
+	ctx, cancel := context.WithTimeout(context.Background(), restoreTimeout)
+	defer cancel()
+	// Snapshot the current state before we clobber it, so a revert is undoable. A
+	// tree too large to snapshot is refused here too, which also refuses the
+	// revert: a hard reset with no way back is not one to make on somebody's behalf.
+	safety, err := Capture(ctx, root, safetyRef, "kunai pre-revert safety checkpoint")
 	if err != nil {
 		return "", fmt.Errorf("checkpoint: safety snapshot: %w", err)
 	}
@@ -199,13 +216,13 @@ func Restore(dir string, ref, safetyRef Ref) (Ref, error) {
 	// files the agent added (never ignored ones). reset HEAD: leave the working tree
 	// as-is but put the index back on HEAD so the change shows as ordinary unstaged
 	// edits, exactly how it looked when the checkpoint was taken.
-	if _, err := git(root, "read-tree", "-u", "--reset", string(ref)); err != nil {
+	if _, err := gitCtx(ctx, root, nil, "read-tree", "-u", "--reset", string(ref)); err != nil {
 		return "", fmt.Errorf("checkpoint: read-tree: %w", err)
 	}
-	if _, err := git(root, "clean", "-df", "-q"); err != nil {
+	if _, err := gitCtx(ctx, root, nil, "clean", "-df", "-q"); err != nil {
 		return "", fmt.Errorf("checkpoint: clean: %w", err)
 	}
-	if _, err := git(root, "reset", "-q", "HEAD"); err != nil {
+	if _, err := gitCtx(ctx, root, nil, "reset", "-q", "HEAD"); err != nil {
 		return "", fmt.Errorf("checkpoint: reset: %w", err)
 	}
 	return safety, nil
@@ -375,27 +392,4 @@ func headCommit(root string) (Ref, bool) {
 func refExists(root string, ref Ref) bool {
 	_, err := git(root, "rev-parse", "--verify", "-q", string(ref)+"^{commit}")
 	return err == nil
-}
-
-func git(dir string, args ...string) (string, error) {
-	return gitEnv(dir, nil, args...)
-}
-
-func gitEnv(dir string, extraEnv []string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	// commit-tree needs an author/committer identity, and the user's repo may have
-	// none configured (fresh CI, a repo without `git config user.*`). A fixed kunai
-	// identity keeps checkpoints working everywhere; it only ever tags shadow-ref
-	// commits the user never sees, so it does not touch their own commit identity.
-	env := append(os.Environ(),
-		"GIT_AUTHOR_NAME=kunai", "GIT_AUTHOR_EMAIL=kunai@localhost",
-		"GIT_COMMITTER_NAME=kunai", "GIT_COMMITTER_EMAIL=kunai@localhost",
-	)
-	cmd.Env = append(env, extraEnv...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(out), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
 }

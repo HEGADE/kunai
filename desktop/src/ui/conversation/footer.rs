@@ -242,7 +242,7 @@ impl ConversationView {
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
-                .when(primary, |d| d.bg(t.del).text_color(rgb(0xffffff)).hover(|s| s.opacity(0.9)))
+                .when(primary, |d| d.bg(t.del).text_color(t.on_accent).hover(|s| s.opacity(0.9)))
                 .when(!primary, |d| d.border_1().border_color(t.line_strong).text_color(t.text).hover(|s| s.bg(theme::calm().sunk)))
                 .child(label)
         };

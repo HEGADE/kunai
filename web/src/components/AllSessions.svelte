@@ -3,7 +3,6 @@
   import Skeleton from './Skeleton.svelte'
   import { onMount } from 'svelte'
   import { app } from '../lib/app.svelte'
-  import { createSession } from '../lib/api'
   import type { TaggedHistoryEntry } from '../lib/types'
 
   const PAGE = 40
@@ -56,15 +55,18 @@
     if (resuming) return
     resuming = h.id
     try {
-      const meta = await createSession(app.baseForMachine(h.machineId), {
-        cwd: h.cwd,
-        resume: h.id,
-        title: h.title,
-        cli: h.cli, // reopen on the account it belongs to
-      })
-      app.open(h.machineId, meta.id)
+      const meta = await app.resumeChecked(
+        h.machineId,
+        { cwd: h.cwd, resume: h.id, title: h.title, cli: h.cli }, // reopen on the account it belongs to
+        (m) => {
+          app.open(h.machineId, m.id)
+          app.refresh()
+        },
+      )
+      // Closed either way: when the conversation is open elsewhere, the choice
+      // waits in the main pane, which this overlay would cover.
       app.closeAllSessions()
-      app.refresh()
+      if (!meta) resuming = ''
     } catch {
       resuming = ''
     }

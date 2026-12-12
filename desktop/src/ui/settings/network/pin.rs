@@ -146,7 +146,7 @@ impl SettingsView {
         let n = &self.net;
         let mut group = rows::group();
         let Some(p) = n.pin.clone() else {
-            group = group.child(rows::row(true).child(rows::quiet("Reading the network lock\u{2026}")));
+            group = group.child(rows::row(true).child(rows::no_icon()).child(rows::quiet("Reading the network lock\u{2026}")));
             return rows::section("Local network", None, group).into_any_element();
         };
         let access = if !p.set {
@@ -156,31 +156,31 @@ impl SettingsView {
         } else {
             rows::status(Dot::Warn, "No address")
         };
-        group = group.child(rows::row(true).child(rows::label("Devices on this Wi-Fi")).child(rows::col().child(access)));
+        group = group.child(rows::irow(true, "line-wifi").child(rows::label("Devices on this Wi-Fi")).child(rows::col().child(access)));
         let editing = n.editing;
         let mut pin_col = rows::col().child(if p.set { rows::value("Set") } else { rows::quiet("Not set") });
         if !editing {
             pin_col = pin_col.child(div().ml_auto().child(rows::link("pin-edit", if p.set { "Change" } else { "Set PIN" }, cx.listener(|this, _, window, cx| this.start_pin(window, cx)))));
         }
-        group = group.child(rows::row(false).child(rows::label("PIN")).child(pin_col));
+        group = group.child(rows::irow(false, "line-lock").child(rows::label("PIN")).child(pin_col));
         if editing {
             group = group.children(self.pin_rows(window, cx));
         }
         if p.set {
             for (i, u) in p.urls.iter().enumerate() {
                 let copy = self.copy_link(&format!("lan-copy-{i}"), u.clone(), cx);
-                group = group.child(rows::row2(false, "Open on another device", u.clone(), Some(copy)));
+                group = group.child(rows::row2(false, "line-link", "Open on another device", u.clone(), Some(copy)));
             }
             if let Some(fw) = &p.firewall {
                 let copy = self.copy_link("firewall-copy", fw.command.clone(), cx);
-                group = group.child(rows::row2(false, format!("{} may be blocking it", fw.tool), fw.command.clone(), Some(copy)));
+                group = group.child(rows::row2(false, "line-shield", format!("{} may be blocking it", fw.tool), fw.command.clone(), Some(copy)));
             }
             if !n.devices.is_empty() {
                 let now = clock::now_secs();
                 let seen = n.devices.iter().map(|d| d.seen).max().unwrap_or(0);
                 let busy = n.pin_busy;
                 group = group.child(
-                    rows::row(false)
+                    rows::irow(false, "line-laptop")
                         .child(rows::label(format!("Signed in ({})", n.devices.len())))
                         .child(rows::col().child(rows::value(format!("seen {}", clock::ago(seen, now)))).child(div().ml_auto().child(if busy {
                             rows::idle_link("pin-signout", "Sign out").into_any_element()
@@ -197,7 +197,8 @@ impl SettingsView {
                             this.net.arm_remove = false;
                             cx.notify();
                         })))
-                        .child(div().ml_auto().child(rows::danger_link("pin-remove-yes", "Remove", cx.listener(|this, _, _, cx| this.remove_pin(cx)))));
+                        // Keep already sits on the right; Remove follows it.
+                        .child(rows::danger_link("pin-remove-yes", "Remove", cx.listener(|this, _, _, cx| this.remove_pin(cx))).ml_0());
                 } else {
                     col = col.child(div().ml_auto().child(rows::danger_link("pin-remove", "Remove", cx.listener(|this, _, _, cx| {
                         this.net.arm_remove = true;
@@ -205,7 +206,7 @@ impl SettingsView {
                     }))));
                 }
                 let what: SharedString = if n.arm_remove { "Stop serving this network?".into() } else { "Remove the PIN".into() };
-                group = group.child(rows::row(false).child(rows::label(what)).child(col));
+                group = group.child(rows::irow(false, "line-lock").child(rows::label(what)).child(col));
             }
         }
         let note = if let Some(e) = &n.pin_error {

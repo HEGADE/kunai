@@ -14,8 +14,17 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Lines shown before the field scrolls instead of growing.
-pub const MAX_LINES: usize = 8;
+/// The share of the window the field may grow to before it scrolls instead:
+/// enough to see a long message whole while writing it, never so much that
+/// the conversation it answers is pushed out of sight.
+pub const MAX_SHARE: f32 = 0.4;
+/// Lines the field may always grow to, however small the window.
+pub const MIN_MAX_LINES: usize = 3;
+
+/// How many lines the field shows before it scrolls, in a window this tall.
+pub fn max_lines(window_height: Pixels, line_height: Pixels) -> usize {
+    ((window_height * MAX_SHARE / line_height).floor() as usize).max(MIN_MAX_LINES)
+}
 
 #[derive(Default)]
 pub struct Field {
@@ -32,7 +41,44 @@ pub struct Field {
     pub goal_x: Option<Pixels>,
     /// Words still being recognised while the mic is held, drawn quieter.
     pub interim: Option<Range<usize>>,
+    /// Long pastes held as chips beside the text (paste.rs). Part of the
+    /// field so that Undo takes a paste back like any other edit.
+    pub pastes: Vec<super::paste::Pasted>,
+    /// Undo and redo.
+    pub history: History,
 }
+
+/// What an edit was, so a run of typing (or of single-character deletes)
+/// undoes as one step, the way a Mac text field does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EditKind {
+    Typing,
+    Deleting,
+    #[default]
+    Other,
+}
+
+/// The text and selection before an edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    content: String,
+    selected: Range<usize>,
+    reversed: bool,
+    pastes: Vec<super::paste::Pasted>,
+}
+
+/// Snapshots, not operations: a composer holds a few kilobytes at most, and
+/// a whole copy cannot go out of step with the text the way an inverse edit can.
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The kind of the last recorded edit while it can still be continued;
+    /// any cursor move ends the run.
+    run: Option<EditKind>,
+}
+
+const UNDO_DEPTH: usize = 200;
 
 pub struct FieldLayout {
     /// One per hard line: the shaped (wrapped) line and its byte offset.
@@ -118,9 +164,11 @@ impl Field {
         let o = offset.min(self.content.len());
         self.selected = o..o;
         self.reversed = false;
+        self.history.run = None;
     }
 
     pub fn select_to(&mut self, offset: usize) {
+        self.history.run = None;
         let o = offset.min(self.content.len());
         if self.reversed {
             self.selected.start = o
@@ -198,6 +246,126 @@ impl Field {
         self.marked = None;
         self.goal_x = None;
         self.interim = None;
+    }
+
+    /// Replaces `range` with `text` as one undoable edit of `kind`.
+    pub fn edit(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        self.record(kind);
+        self.replace(range, text);
+    }
+
+    /// Remembers the text as it is now, before an edit of `kind`. A Typing
+    /// or Deleting edit that continues a run of the same kind adds nothing,
+    /// so the whole run undoes at once.
+    pub fn record(&mut self, kind: EditKind) {
+        let h = &mut self.history;
+        if kind != EditKind::Other && h.run == Some(kind) {
+            return;
+        }
+        // A step that would restore nothing (a dictation that heard nothing)
+        // is not a step: Undo must always visibly do something.
+        if h.undo.last().is_none_or(|s| s.content != self.content || s.pastes != self.pastes) {
+            h.undo.push(Snapshot {
+                content: self.content.clone(),
+                selected: self.selected.clone(),
+                reversed: self.reversed,
+                pastes: self.pastes.clone(),
+            });
+        }
+        if h.undo.len() > UNDO_DEPTH {
+            h.undo.remove(0);
+        }
+        h.redo.clear();
+        h.run = (kind != EditKind::Other).then_some(kind);
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.history.undo.pop() else { return false };
+        let now = self.restore(prev);
+        self.history.redo.push(now);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.history.redo.pop() else { return false };
+        let now = self.restore(next);
+        self.history.undo.push(now);
+        true
+    }
+
+    fn restore(&mut self, s: Snapshot) -> Snapshot {
+        let now = Snapshot {
+            content: std::mem::replace(&mut self.content, s.content),
+            selected: std::mem::replace(&mut self.selected, s.selected),
+            reversed: std::mem::replace(&mut self.reversed, s.reversed),
+            pastes: std::mem::replace(&mut self.pastes, s.pastes),
+        };
+        self.marked = None;
+        self.interim = None;
+        self.goal_x = None;
+        self.history.run = None;
+        now
+    }
+
+    /// What Cmd+Backspace deletes: the selection if there is one, else back
+    /// to the start of the line, else (already there) the newline before it.
+    pub fn to_line_start_range(&self) -> Range<usize> {
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
+        let c = self.cursor();
+        let s = self.line_start(c);
+        if s == c { self.prev_boundary(c)..c } else { s..c }
+    }
+
+    /// What Ctrl+K and Cmd+Delete delete: the selection, else to the end of
+    /// the line, else (already there) the newline after it.
+    pub fn to_line_end_range(&self) -> Range<usize> {
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
+        let c = self.cursor();
+        let e = self.line_end(c);
+        if e == c { c..self.next_boundary(c) } else { c..e }
+    }
+
+    /// The selection, else the word before the cursor (Option+Backspace).
+    pub fn word_left_range(&self) -> Range<usize> {
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
+        let c = self.cursor();
+        self.prev_word(c)..c
+    }
+
+    /// The selection, else the word after the cursor (Option+Delete).
+    pub fn word_right_range(&self) -> Range<usize> {
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
+        let c = self.cursor();
+        c..self.next_word(c)
+    }
+
+    /// The selection, else the character before the cursor (Backspace).
+    pub fn char_left_range(&self) -> Range<usize> {
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
+        let c = self.cursor();
+        self.prev_boundary(c)..c
+    }
+
+    /// The selection, else the character after the cursor (Delete).
+    pub fn char_right_range(&self) -> Range<usize> {
+        if !self.selected.is_empty() {
+            return self.selected.clone();
+        }
+        let c = self.cursor();
+        c..self.next_boundary(c)
     }
 
     pub fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -342,7 +510,7 @@ impl Element for FieldElement {
                 _ => None,
             });
             let layout = shape(&text, text_runs(&text, None, None, &font, color), font_size, line_height, width, window);
-            let rows = layout.rows.clamp(1, MAX_LINES);
+            let rows = layout.rows.clamp(1, max_lines(window.viewport_size().height, line_height));
             size(width.unwrap_or(px(0.)), line_height * rows as f32)
         });
         (id, ())
@@ -476,6 +644,142 @@ mod tests {
         assert_eq!(f.offset_to_utf16(f.content.len()), 5);
         assert_eq!(f.offset_from_utf16(3), 5);
         assert_eq!(f.range_from_utf16(&(1..4)), 1..8);
+    }
+
+    fn at(s: &str, cursor: usize) -> Field {
+        let mut f = field(s);
+        f.move_to(cursor);
+        f
+    }
+
+    /// Deletes what `range` picks out, as the key's action does.
+    fn apply(f: &mut Field, range: fn(&Field) -> Range<usize>) {
+        let r = range(f);
+        f.edit(r, "", EditKind::Other);
+    }
+
+    #[test]
+    fn delete_to_line_start_on_one_line_takes_everything_before_the_cursor() {
+        let mut f = at("hello world", 11);
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "");
+        let mut f = at("hello world", 6);
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "world");
+        assert_eq!(f.cursor(), 0);
+    }
+
+    #[test]
+    fn delete_to_line_start_stops_at_the_line_then_takes_the_newline() {
+        let mut f = at("first\nsecond line", 17);
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "first\n");
+        assert_eq!(f.cursor(), 6);
+        // At the start of the line: the newline before it goes, joining the lines.
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "first");
+        assert_eq!(f.cursor(), 5);
+        // And then the line above.
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "");
+        // At the very start there is nothing to take.
+        assert!(f.to_line_start_range().is_empty());
+    }
+
+    #[test]
+    fn delete_to_line_start_takes_a_selection_instead() {
+        let mut f = at("one two three", 4);
+        f.select_to(7);
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "one  three");
+    }
+
+    #[test]
+    fn delete_to_line_end_mirrors_it() {
+        let mut f = at("first line\nsecond", 5);
+        apply(&mut f, Field::to_line_end_range);
+        assert_eq!(f.content, "first\nsecond");
+        apply(&mut f, Field::to_line_end_range);
+        assert_eq!(f.content, "firstsecond");
+        assert_eq!(f.cursor(), 5);
+    }
+
+    #[test]
+    fn word_deletes_either_side() {
+        let mut f = at("fix the composer keys", 16);
+        apply(&mut f, Field::word_left_range);
+        assert_eq!(f.content, "fix the  keys");
+        assert_eq!(f.cursor(), 8);
+        // Forward skips the spaces and takes the next word.
+        apply(&mut f, Field::word_right_range);
+        assert_eq!(f.content, "fix the ");
+        let mut f = at("alpha beta", 5);
+        apply(&mut f, Field::word_right_range);
+        assert_eq!(f.content, "alpha");
+    }
+
+    #[test]
+    fn unicode_is_deleted_whole() {
+        // A family emoji is one grapheme of several code points; an accented
+        // letter written as e + combining acute is one grapheme of two.
+        let fam = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let s = format!("caf\u{65}\u{301} {fam}");
+        let mut f = at(&s, s.len());
+        apply(&mut f, Field::char_left_range);
+        assert_eq!(f.content, "caf\u{65}\u{301} ");
+        apply(&mut f, Field::char_left_range);
+        apply(&mut f, Field::char_left_range);
+        assert_eq!(f.content, "caf");
+        let mut f = at("\u{6F22}\u{5B57} \u{4ED6}\n\u{1F642}x", 0);
+        let end = f.line_end(0);
+        assert_eq!(&f.content[..end], "\u{6F22}\u{5B57} \u{4ED6}");
+        f.move_to(f.content.len());
+        assert_eq!(f.line_start(f.cursor()), end + 1);
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "\u{6F22}\u{5B57} \u{4ED6}\n");
+    }
+
+    #[test]
+    fn typing_undoes_as_one_step_and_redoes() {
+        let mut f = field("");
+        for ch in ["h", "e", "y"] {
+            let c = f.cursor();
+            f.edit(c..c, ch, EditKind::Typing);
+        }
+        assert_eq!(f.content, "hey");
+        // A cursor move ends the run; the next word is a new step.
+        f.move_to(3);
+        f.edit(3..3, " you", EditKind::Typing);
+        apply(&mut f, Field::to_line_start_range);
+        assert_eq!(f.content, "");
+        assert!(f.undo());
+        assert_eq!(f.content, "hey you");
+        assert_eq!(f.cursor(), 7);
+        assert!(f.undo());
+        assert_eq!(f.content, "hey");
+        assert!(f.undo());
+        assert_eq!(f.content, "");
+        assert!(!f.undo());
+        assert!(f.redo());
+        assert!(f.redo());
+        assert_eq!(f.content, "hey you");
+        // A new edit drops what could have been redone.
+        f.edit(7..7, "!", EditKind::Typing);
+        assert!(!f.redo());
+        assert!(f.undo());
+        assert_eq!(f.content, "hey you");
+    }
+
+    #[test]
+    fn backspaces_in_a_row_undo_together() {
+        let mut f = at("hello", 5);
+        for _ in 0..3 {
+            let r = f.char_left_range();
+            f.edit(r, "", EditKind::Deleting);
+        }
+        assert_eq!(f.content, "he");
+        assert!(f.undo());
+        assert_eq!(f.content, "hello");
     }
 
     #[test]

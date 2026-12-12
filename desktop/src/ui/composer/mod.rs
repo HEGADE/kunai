@@ -11,6 +11,7 @@ mod edit;
 mod extras;
 mod field;
 mod menu;
+mod paste;
 mod send;
 pub(crate) mod voice;
 
@@ -148,7 +149,6 @@ const YOLO: &str = "bypassPermissions";
 /// What Yolo is written in: the border, the caret and the words being typed,
 /// so nobody composes a message without seeing it. A deeper step of the warning
 /// hue than the dot colour, because here it carries prose: 5.7:1 on the box.
-const YOLO_INK: u32 = 0x99500a;
 
 /// The pill's word for a mode: the web's `modePill`, a word rather than a
 /// label, since "Accept edits" does not fit beside the model.
@@ -174,6 +174,15 @@ actions!(
         Backspace,
         Delete,
         DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToLineStart,
+        DeleteToLineEnd,
+        Undo,
+        Redo,
+        TextStart,
+        TextEnd,
+        SelectTextStart,
+        SelectTextEnd,
         Left,
         Right,
         Up,
@@ -202,8 +211,6 @@ actions!(
 const CONTEXT: &str = "KunaiComposer";
 const FIELD_SIZE: f32 = 16.5;
 const FIELD_LINE: f32 = 16.5 * 1.6;
-const PLACEHOLDER: u32 = 0x8f8b82;
-const BOX_LINE: u32 = 0xdcd8ce;
 
 /// Binds the composer's keys. Called on first render, so the window needs
 /// nothing; safe to call again.
@@ -214,8 +221,17 @@ pub fn bind_keys(cx: &mut App) {
     if !first {
         return;
     }
+    cx.bind_keys(keymap(cfg!(target_os = "macos")));
+    voice::bind_keys(cx);
+}
+
+/// The field's keys, a Mac text field's on a Mac and the usual Ctrl ones
+/// elsewhere. Every editing key a person reaches for has to be here: GPUI does
+/// nothing with a key no binding claims (a Mac's own text system would have
+/// turned Cmd+Backspace into "delete to the start of the line"; here it was
+/// simply dropped), so a missing line is a key that silently does nothing.
+fn keymap(mac: bool) -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    let mac = cfg!(target_os = "macos");
     let mut keys = vec![
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("shift-backspace", Backspace, c),
@@ -246,8 +262,31 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-shift-left", SelectWordLeft, c),
             KeyBinding::new("alt-shift-right", SelectWordRight, c),
             KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+            // Option+Fn+Delete: the word after the cursor.
+            KeyBinding::new("alt-delete", DeleteWordRight, c),
+            KeyBinding::new("cmd-backspace", DeleteToLineStart, c),
+            // Cmd+Fn+Delete.
+            KeyBinding::new("cmd-delete", DeleteToLineEnd, c),
             KeyBinding::new("cmd-left", Home, c),
             KeyBinding::new("cmd-right", End, c),
+            KeyBinding::new("cmd-shift-left", SelectHome, c),
+            KeyBinding::new("cmd-shift-right", SelectEnd, c),
+            KeyBinding::new("cmd-up", TextStart, c),
+            KeyBinding::new("cmd-down", TextEnd, c),
+            KeyBinding::new("cmd-shift-up", SelectTextStart, c),
+            KeyBinding::new("cmd-shift-down", SelectTextEnd, c),
+            KeyBinding::new("cmd-z", Undo, c),
+            KeyBinding::new("cmd-shift-z", Redo, c),
+            // The Emacs keys every Mac text field answers.
+            KeyBinding::new("ctrl-a", Home, c),
+            KeyBinding::new("ctrl-e", End, c),
+            KeyBinding::new("ctrl-k", DeleteToLineEnd, c),
+            KeyBinding::new("ctrl-b", Left, c),
+            KeyBinding::new("ctrl-f", Right, c),
+            KeyBinding::new("ctrl-p", Up, c),
+            KeyBinding::new("ctrl-n", Down, c),
+            KeyBinding::new("ctrl-d", Delete, c),
+            KeyBinding::new("ctrl-h", Backspace, c),
         ]);
     } else {
         keys.extend([
@@ -260,10 +299,19 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
             KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
             KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+            KeyBinding::new("ctrl-delete", DeleteWordRight, c),
+            KeyBinding::new("ctrl-shift-backspace", DeleteToLineStart, c),
+            KeyBinding::new("ctrl-shift-delete", DeleteToLineEnd, c),
+            KeyBinding::new("ctrl-home", TextStart, c),
+            KeyBinding::new("ctrl-end", TextEnd, c),
+            KeyBinding::new("ctrl-shift-home", SelectTextStart, c),
+            KeyBinding::new("ctrl-shift-end", SelectTextEnd, c),
+            KeyBinding::new("ctrl-z", Undo, c),
+            KeyBinding::new("ctrl-shift-z", Redo, c),
+            KeyBinding::new("ctrl-y", Redo, c),
         ]);
     }
-    cx.bind_keys(keys);
-    voice::bind_keys(cx);
+    keys
 }
 
 pub struct Composer {
@@ -286,6 +334,8 @@ pub struct Composer {
     /// The session the box belongs to; staged files are dropped on a switch.
     session: Option<crate::model::Id>,
     staged: Vec<Staged>,
+    /// The paste chip opened to read (paste.rs), by id.
+    open_paste: Option<u64>,
     /// Context window in use and its size, for the meter.
     context: (i64, i64),
     loop_run: Option<LoopRun>,
@@ -314,6 +364,7 @@ impl Composer {
             server: None,
             session: None,
             staged: Vec::new(),
+            open_paste: None,
             context: (0, 0),
             loop_run: None,
             failover: None,
@@ -372,6 +423,7 @@ impl Composer {
 
     /// Replaces the text, with the cursor at the end (editing a queued prompt).
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.record(field::EditKind::Other);
         self.field.content = text.replace("\r\n", "\n");
         let end = self.field.content.len();
         self.field.selected = end..end;
@@ -423,6 +475,15 @@ impl Composer {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(Self::delete_to_line_end))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::text_start))
+            .on_action(cx.listener(Self::text_end))
+            .on_action(cx.listener(Self::select_text_start))
+            .on_action(cx.listener(Self::select_text_end))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::up))
@@ -443,6 +504,13 @@ impl Composer {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            // The menu bar's Edit items, which are the app's and not the box's.
+            .on_action(cx.listener(|this, _: &crate::menus::Undo, w, cx| this.undo(&Undo, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Redo, w, cx| this.redo(&Redo, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Cut, w, cx| this.cut(&Cut, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Copy, w, cx| this.copy(&Copy, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::Paste, w, cx| this.paste(&Paste, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::menus::SelectAll, w, cx| this.select_all(&SelectAll, w, cx)))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::submit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -455,7 +523,7 @@ impl Composer {
 
     fn field_element(&self, placeholder: &'static str, size: f32, line: f32, cx: &mut Context<Self>) -> FieldElement {
         let t = theme::calm();
-        let ink: gpui::Hsla = if self.bare.is_none() && self.choices.mode == YOLO { rgb(YOLO_INK).into() } else { t.text.into() };
+        let ink: gpui::Hsla = if self.bare.is_none() && self.choices.mode == YOLO { theme::calm().yolo.into() } else { t.text.into() };
         let mut text_font = font(theme::SANS);
         text_font.weight = FontWeight::NORMAL;
         FieldElement {
@@ -465,7 +533,7 @@ impl Composer {
             line_height: px(line),
             color: ink,
             placeholder: SharedString::new_static(placeholder),
-            placeholder_color: rgb(PLACEHOLDER).into(),
+            placeholder_color: theme::calm().placeholder.into(),
             cursor_color: if self.voice.listening() { rgb(voice::CLAY).into() } else { ink },
             selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
             interim_color: rgb(voice::INTERIM).into(),
@@ -482,7 +550,7 @@ impl Render for Composer {
             return self.field_area(cx).w_full().text_size(px(14.)).line_height(px(21.)).py(px(3.)).child(field).into_any_element();
         }
         let uploading = self.staged.iter().any(|s| s.attachment.is_none());
-        let has_text = !self.field.content.trim().is_empty() || !self.staged.is_empty();
+        let has_text = !self.field.content.trim().is_empty() || !self.staged.is_empty() || !self.field.pastes.is_empty();
         let stop = self.running && !has_text;
         // Send dims while the mic is held: what is said is never sent by itself.
         let listening = self.voice.listening();
@@ -511,14 +579,14 @@ impl Render for Composer {
 
         let mut shadow = vec![
             BoxShadow {
-                color: hsla(40. / 360., 0.33, 0.18, 0.04),
+                color: hsla(40. / 360., 0.33, 0.18, 0.04 * t.shadow),
                 offset: point(px(0.), px(1.)),
                 blur_radius: px(2.),
                 spread_radius: px(0.),
                 inset: false,
             },
             BoxShadow {
-                color: hsla(40. / 360., 0.33, 0.18, 0.07),
+                color: hsla(40. / 360., 0.33, 0.18, 0.07 * t.shadow),
                 offset: point(px(0.), px(4.)),
                 blur_radius: px(14.),
                 spread_radius: px(0.),
@@ -531,7 +599,7 @@ impl Render for Composer {
             shadow.push(r.clone());
         }
         let attach = self.server.is_some();
-        let chips = (!self.staged.is_empty()).then(|| self.render_chips(cx));
+        let chips = (!self.staged.is_empty() || !self.field.pastes.is_empty()).then(|| self.render_chips(cx));
         let loop_bar = self.loop_run.clone().map(|l| self.render_loop_bar(&l, cx));
         let failover = self.failover.clone().and_then(|(deciding, text)| self.render_failover(deciding, text, cx));
 
@@ -554,7 +622,7 @@ impl Render for Composer {
                     .max_w(px(760.))
                     .bg(t.box_bg)
                     .border_1()
-                    .border_color(if let Some((line, _)) = ring { line } else if yolo { rgb(YOLO_INK) } else { rgb(BOX_LINE) })
+                    .border_color(if let Some((line, _)) = ring { line } else if yolo { theme::calm().yolo } else { theme::calm().comp_line })
                     .rounded(px(22.))
                     .shadow(shadow)
                     // Files dropped on the box are attached.
@@ -568,5 +636,81 @@ impl Render for Composer {
                     .child(self.render_bar(action, cx)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Action, KeyContext, Keymap, Keystroke};
+
+    /// What `keys` does in the composer, resolved the way the window does:
+    /// against the whole keymap, the app's global bindings included, with
+    /// the composer focused inside the shell.
+    fn resolve(map: &Keymap, keys: &'static str) -> Option<String> {
+        let stack = [KeyContext::parse("Shell").unwrap(), KeyContext::parse(CONTEXT).unwrap()];
+        let (found, _) = map.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+        found.first().map(|b| b.action().name().to_string())
+    }
+
+    fn check(mac: bool, want: &[(&'static str, &dyn Action)]) {
+        let mut map = Keymap::new(keymap(mac));
+        // The app's own Cmd/Ctrl shortcuts (app.rs), which a field's keys
+        // must win against.
+        map.add_bindings([KeyBinding::new(if mac { "cmd-k" } else { "ctrl-k" }, Copy, None)]);
+        for (keys, action) in want {
+            assert_eq!(resolve(&map, keys).as_deref(), Some(action.name()), "{keys} on {}", if mac { "a Mac" } else { "Linux" });
+        }
+    }
+
+    #[test]
+    fn mac_text_keys_reach_the_field() {
+        check(
+            true,
+            &[
+                ("cmd-backspace", &DeleteToLineStart),
+                ("alt-backspace", &DeleteWordLeft),
+                ("alt-delete", &DeleteWordRight),
+                ("delete", &Delete),
+                ("cmd-delete", &DeleteToLineEnd),
+                ("cmd-left", &Home),
+                ("cmd-right", &End),
+                ("cmd-shift-left", &SelectHome),
+                ("cmd-shift-right", &SelectEnd),
+                ("alt-left", &WordLeft),
+                ("alt-shift-right", &SelectWordRight),
+                ("cmd-up", &TextStart),
+                ("cmd-down", &TextEnd),
+                ("cmd-shift-up", &SelectTextStart),
+                ("cmd-shift-down", &SelectTextEnd),
+                ("cmd-a", &SelectAll),
+                ("cmd-z", &Undo),
+                ("cmd-shift-z", &Redo),
+                ("ctrl-a", &Home),
+                ("ctrl-e", &End),
+                ("ctrl-k", &DeleteToLineEnd),
+            ],
+        );
+    }
+
+    #[test]
+    fn linux_text_keys_reach_the_field() {
+        check(
+            false,
+            &[
+                ("ctrl-backspace", &DeleteWordLeft),
+                ("ctrl-delete", &DeleteWordRight),
+                ("ctrl-shift-backspace", &DeleteToLineStart),
+                ("ctrl-shift-delete", &DeleteToLineEnd),
+                ("home", &Home),
+                ("shift-end", &SelectEnd),
+                ("ctrl-home", &TextStart),
+                ("ctrl-shift-end", &SelectTextEnd),
+                ("ctrl-a", &SelectAll),
+                ("ctrl-z", &Undo),
+                ("ctrl-shift-z", &Redo),
+                ("ctrl-y", &Redo),
+            ],
+        );
     }
 }

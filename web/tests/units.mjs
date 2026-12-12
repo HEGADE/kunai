@@ -9,6 +9,7 @@
 // waiting to happen, and the group summary decides what the sidebar claims about
 // agents nobody is watching, which is the worst thing to be wrong about quietly.
 
+import { contextWindow, contextUsage } from '../src/lib/context.ts'
 import { shortAgo, longAgo, secondsSince } from '../src/lib/reltime.ts'
 import { groupSessions, groupStartTarget, projectName, visibleGroups } from '../src/lib/grouping.ts'
 import { summarise, isAwaiting, isWorking } from '../src/lib/sidebar.ts'
@@ -32,6 +33,7 @@ import {
   byAgent, byModel, compact, dailyCost, money, percent, pricedShare, totals,
   totalTokens, window_,
 } from '../src/lib/usage.ts'
+import { foldUser, FOLD_LINES, FOLD_CHARS } from '../src/lib/userFold.ts'
 import { mergeBoard, visibleAgents, elapsedMs, clock, agentsLabel, DONE_LINGER_MS } from '../src/lib/agents.ts'
 
 let pass = 0
@@ -41,6 +43,19 @@ function eq(name, got, want) {
   if (ok) pass++
   else fails.push(`${name}\n     got  ${JSON.stringify(got)}\n     want ${JSON.stringify(want)}`)
 }
+
+// --- provider context -------------------------------------------------------
+const largeContext = { model: 'gpt-large', window: 1_000_000 }
+eq('server capacity overrides the old GPT constant', contextWindow('gpt-large', largeContext), 1_000_000)
+eq('large-context meter uses that capacity', contextUsage(68_100, 'gpt-large', largeContext).usedPct, 6.81)
+eq('old server keeps conservative fallback', contextWindow('gpt-large'), 272_000)
+eq('stale model metadata is ignored', contextWindow('gpt-small', largeContext), 272_000)
+for (const window of [0, -1, NaN, Infinity, 1.5]) {
+  eq(`invalid context window ${window}`, contextWindow('gpt-large', { model: 'gpt-large', window }), 272_000)
+}
+eq('separate machines can report different capacities', contextWindow('gpt-large', { model: 'gpt-large', window: 200_000 }), 200_000)
+eq('server limit takes precedence over a one-million suffix', contextWindow('gpt-large[1m]', { model: 'gpt-large[1m]', window: 200_000 }), 200_000)
+eq('over-full context stays clamped', contextUsage(1_200_000, 'gpt-large', largeContext).usedPct, 100)
 
 // --- reltime ----------------------------------------------------------------
 // A fixed "now" rather than Date.now(), so a slow machine cannot fail the suite.
@@ -483,6 +498,19 @@ eq('and it counts past the words', emptyHeadline(12).startsWith('12 things'), tr
   eq('agents: clock past an hour', clock(3_723_000), '1:02:03')
   eq('agents: label singular', agentsLabel(1), '1 agent')
   eq('agents: label plural', agentsLabel(3), '3 agents')
+}
+
+// --- long user messages fold ----------------------------------------------
+{
+  eq('fold: a short message stays whole', foldUser('hello'), null)
+  eq('fold: twelve lines stay whole', foldUser(Array(FOLD_LINES).fill('x').join('\n')), null)
+  const log = Array.from({ length: 312 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+  const f = foldUser(log)
+  eq('fold: a long message says its size', f?.size, '312 lines')
+  eq('fold: it shows its first ten lines', f?.preview.split('\n').length, 10)
+  const one = 'y'.repeat(FOLD_CHARS + 1)
+  eq('fold: one enormous line folds by characters', foldUser(one)?.size, `${FOLD_CHARS + 1} characters`)
+  eq('fold: and is cut with an ellipsis', foldUser(one)?.preview.endsWith('\u2026'), true)
 }
 
 console.log(`${pass}/${pass + fails.length} passed`)

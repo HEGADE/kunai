@@ -7,11 +7,15 @@
 
 use super::Shell;
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px, relative, rgb};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, div, prelude::*, px, relative};
 
 /// The card's soft clay edge and its light warm fill.
-const EDGE: u32 = 0xe9b49c;
-const FILL: u32 = 0xfbf3ee;
+fn edge() -> gpui::Rgba {
+    theme::pick(0xe9b49c, 0x4a2414)
+}
+fn fill() -> gpui::Rgba {
+    theme::pick(0xfbf3ee, 0x140904)
+}
 
 impl Shell {
     pub(super) fn update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -27,7 +31,7 @@ impl Shell {
             .px(px(12.))
             .rounded(px(15.))
             .bg(t.text)
-            .text_color(rgb(0xffffff))
+            .text_color(t.canvas)
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .flex()
@@ -45,8 +49,8 @@ impl Shell {
                 .py(px(12.))
                 .rounded(px(12.))
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgb(FILL))
+                .border_color(edge())
+                .bg(fill())
                 .flex()
                 .flex_col()
                 .items_start()

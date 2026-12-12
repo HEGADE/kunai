@@ -23,7 +23,7 @@ use crate::theme::{self, Theme};
 use crate::ui::brand::{self, Brand};
 use crate::ui::conversation::spinner::Spinner;
 use crate::ui::tip::tip;
-use gpui::{AnyElement, Div, FontWeight, IntoElement, Rgba, SharedString, div, prelude::*, px, rgb, svg};
+use gpui::{AnyElement, Div, FontWeight, IntoElement, Rgba, SharedString, div, prelude::*, px, svg};
 
 /// One account's quota on one machine.
 #[derive(Clone)]
@@ -39,8 +39,6 @@ const NAME_W: f32 = 196.;
 const BAR_W: f32 = 112.;
 const PCT_W: f32 = 40.;
 const ROW_H: f32 = 34.;
-/// The meter's empty track (the sidebar's quota track).
-const TRACK: u32 = 0xece8e1;
 /// A meter's fill while there is room: a mid gray, quieter than text.
 const ROOM: u32 = 0xa39e94;
 
@@ -164,7 +162,7 @@ fn fill(p: f64) -> Rgba {
     } else if p >= NEAR {
         t.accent
     } else {
-        rgb(ROOM)
+        crate::theme::pick(ROOM, 0x5a5a5a)
     }
 }
 
@@ -424,7 +422,7 @@ fn bar(p: f64) -> Div {
         .h(px(5.))
         .flex_none()
         .rounded(px(3.))
-        .bg(rgb(TRACK))
+        .bg(crate::theme::calm().track)
         .when(p > 0., |d| {
             d.child(crate::ui::motion::fill("quota-fill", div().h_full().rounded(px(3.)).bg(fill(p)), ((p / 100.) as f32).max(0.03)))
         })

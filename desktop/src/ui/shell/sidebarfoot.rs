@@ -2,14 +2,13 @@
 // rows, then the account new work runs on. They are places you go now and
 // then, so they sit out of the way of the session list rather than above it.
 
-use super::sidebar::{HOVER, ico, nav_item};
+use super::sidebar::{hover, ico, nav_item};
 use super::tint::{self, Tint, square};
 use super::{Screen, Shell};
 use crate::theme;
-use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, prelude::*, px};
 
 /// The hairline between the session list and the foot.
-const RULE: u32 = 0xe2ded6;
 
 impl Shell {
     /// The hairline and everything pinned under it.
@@ -19,7 +18,7 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
-            .child(div().h(px(1.)).mt(px(10.)).mb(px(8.)).bg(rgb(RULE)))
+            .child(div().h(px(1.)).mt(px(10.)).mb(px(8.)).bg(theme::calm().rule))
             .child(
                 div()
                     .flex()
@@ -46,15 +45,22 @@ impl Shell {
     fn account_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme::calm();
         let account = self.current_account();
-        let mark = crate::ui::brand::mark(self.brand_on(&self.menu_machine(), &account), 14.);
+        let machine = self.menu_machine();
+        let mark = crate::ui::brand::mark(self.brand_on(&machine, &account), 14.);
         let session = self.session_quota(&account);
-        let fleet = self.machine_labels().len() > 1 && self.fixture_rows.is_none();
-        // "Shobit on linux": the machine is named only when there is more
-        // than one, and an unreachable one says so in the ask colour.
-        let place: Option<(String, gpui::Rgba)> = if self.offline.is_some() {
-            Some((format!("{} offline", self.machine_name()), t.ask))
+        let fleet = self.machine_entries().len() > 1;
+        // "Shobit  linux": the machine the account belongs to (the open
+        // session's, else where new sessions start), by the name the fleet
+        // gives it, and only when there is more than one. It is the part that
+        // gives way when the row is short. An unreachable one says so in the
+        // ask colour.
+        let label = if fleet || self.offline.is_some() { self.machine_label(&machine) } else { String::new() };
+        let label = if label.is_empty() { self.machine_name() } else { label };
+        let offline = self.machine_offline(&machine) || (machine == self.target && self.offline.is_some());
+        let place: Option<(String, gpui::Rgba)> = if offline {
+            Some((format!("{label} offline"), t.ask))
         } else if fleet {
-            Some((format!("on {}", self.machine_name()), t.text3))
+            Some((label, t.text3))
         } else {
             None
         };
@@ -69,7 +75,7 @@ impl Shell {
             .gap(px(10.))
             .text_size(px(14.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(hover()))
             .child(tint::mark_square(mark))
             .child(
                 div()

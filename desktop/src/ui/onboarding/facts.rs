@@ -115,20 +115,26 @@ pub fn read(server: &str) -> Facts {
     if local && stats.is_ok() {
         match starts_at_login() {
             Some(true) => server_lines.push(Check::ok(at_login_line())),
-            Some(false) => server_lines.push(Check::missing("it does not start at login yet; install.sh sets that up")),
+            Some(false) => server_lines.push(Check::missing(not_at_login_line())),
             None => {}
         }
     }
     if let Ok(s) = &stats {
         if s.claude_version.trim().is_empty() {
-            claude.push(Check::missing("Claude Code is not installed on the server's machine. Install it, then reopen kunai."));
-        } else {
-            claude.push(Check::ok(format!("claude {}", version_only(&s.claude_version))));
+            // Where to get it, and no account line under it: "no account is
+            // signed in, run claude" asks for a program the line above just
+            // said is not there.
+            let place = if local { format!("this {}", super::computer()) } else { "the server's machine".to_string() };
+            claude.push(Check::missing(format!(
+                "Claude Code is not installed on {place}. Install it from claude.com/claude-code; this card notices on its own."
+            )));
+            return Facts { read: true, server: server_lines, claude, mic: mic_status(), screen: screen_status(), access: access_status() };
         }
+        claude.push(Check::ok(format!("claude {}", version_only(&s.claude_version))));
         let accounts: Vec<AccountInfo> = api.fetch(&req::accounts()).unwrap_or_default();
         let ready: Vec<&str> = accounts.iter().filter(|a| a.ready).map(|a| a.name.as_str()).collect();
         if ready.is_empty() {
-            claude.push(Check::missing("no account is signed in. Run claude once to sign in, or add one in Settings > Accounts."));
+            claude.push(Check::missing("No account is signed in yet. Run claude once in a terminal to sign in, or add one in Settings > Accounts."));
         } else {
             claude.push(Check::ok(format!("signed in \u{b7} {}", ready.join(", ").to_lowercase())));
         }
@@ -141,6 +147,19 @@ pub fn read(server: &str) -> Facts {
 /// The tick for a server that starts when this person logs in.
 fn at_login_line() -> &'static str {
     if cfg!(target_os = "macos") { "starts with your Mac" } else { "starts at login" }
+}
+
+/// The advice for a server that does not start at login, in terms of what a
+/// person with this app has in front of them: they never ran install.sh, so
+/// it is not named. On a Mac the app registers its own background part, and
+/// the switch for it is in Login Items; on Linux the app starts no server,
+/// so the server has to be made a service of its own.
+fn not_at_login_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "it does not start with your Mac yet. Turn kunai on in System Settings > General > Login Items."
+    } else {
+        "it does not start at login yet, so it stops when you log out. Run it as a systemd user service to keep it up."
+    }
 }
 
 /// "2.1.325 (Claude Code)" as "2.1.325".

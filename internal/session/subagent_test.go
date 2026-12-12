@@ -116,3 +116,23 @@ func TestTopLevelEventsHaveNoParent(t *testing.T) {
 		t.Errorf("top-level event carried parent %q", ev.ParentToolUseID)
 	}
 }
+
+// A subagent's trace times its steps and shows its own context, so a nested
+// assistant frame carries when it arrived and the subagent's window (which the
+// meter test above proves the session itself ignores).
+func TestNestedAssistantCarriesTimeAndOwnContext(t *testing.T) {
+	f := newFakeDriver()
+	s := newSession("sa5", "/tmp/p", "", f)
+	defer s.Close()
+	_, _, sub := s.Attach(0)
+	defer s.Detach(sub)
+
+	nestedAssistant(f, "toolu_agent1", "inner", 3000)
+	ev := <-sub.Events()
+	if ev.ContextTokens != 3000 {
+		t.Errorf("nested context_tokens = %d, want the subagent's 3000", ev.ContextTokens)
+	}
+	if ev.At <= 0 {
+		t.Errorf("nested at = %d, want a time", ev.At)
+	}
+}

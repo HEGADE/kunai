@@ -12,7 +12,7 @@ use crate::theme;
 use crate::ui::motion;
 use gpui::{
     AnimationExt as _, App, BoxShadow, ElementId, MouseButton, SpringAnimation, Stateful, Transformation, Window, div,
-    point, prelude::*, px, rgb, rgba, size, svg,
+    point, prelude::*, px, rgba, size, svg,
 };
 
 /// The button's side.
@@ -44,7 +44,7 @@ pub(super) fn button(stop: bool, enabled: bool, listening: bool, window: &mut Wi
     let fill = div()
         .absolute()
         .rounded(px(11.))
-        .bg(if listening { rgb(super::voice::SEND_DIM) } else if enabled { t.accent } else { t.sunk })
+        .bg(if listening { theme::pick(super::voice::SEND_DIM, 0x4a2414) } else if enabled { t.accent } else { t.sunk })
         .when(enabled && !listening, |d| {
             d.shadow(vec![BoxShadow {
                 color: rgba(0xc9644259).into(),
@@ -58,9 +58,9 @@ pub(super) fn button(stop: bool, enabled: bool, listening: bool, window: &mut Wi
             d.top(px(i)).left(px(i)).right(px(i)).bottom(px(i))
         });
     let mark = if stop {
-        svg().path(icon("stop-fill")).size(px(13.)).text_color(rgb(0xffffff))
+        svg().path(icon("stop-fill")).size(px(13.)).text_color(t.on_accent)
     } else {
-        svg().path(icon("arrow-up")).size(px(17.)).text_color(if enabled || listening { rgb(0xffffff) } else { t.text3 })
+        svg().path(icon("arrow-up")).size(px(17.)).text_color(if enabled || listening { t.on_accent } else { t.text3 })
     };
     // The new glyph grows in from small (a fresh spring, keyed by the
     // change); the first one a button shows just appears.

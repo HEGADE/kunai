@@ -1,0 +1,206 @@
+// The Settings tree, as data: "This app" and its pages, then every machine
+// with its own. Pure, so the fold rule and the order are tested without a
+// window; treeview.rs draws what this returns.
+//
+// The fold rule is the owner's: the machine Settings is about (the one the
+// window is pointed at, until another of its pages is picked) is open, and
+// every other machine is folded to one row. A machine opened or closed by
+// hand stays that way for the rest of the session, except that making a
+// machine current opens it and folds the one it replaced, which is the
+// whole point of the rule.
+
+use super::Tab;
+use std::collections::HashMap;
+
+/// One machine, as the tree needs it.
+#[derive(Clone, Debug)]
+pub struct TreeMachine {
+    pub id: String,
+    pub label: String,
+    pub online: bool,
+    pub laptop: bool,
+    /// The machine the window's server runs on.
+    pub is_self: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    /// "This app", always shown and always open.
+    App,
+    /// A machine's heading: open or folded.
+    Machine { id: String, label: String, online: bool, laptop: bool, is_self: bool, open: bool },
+    /// A page: one of the app's, or one of a machine's.
+    Page { machine: Option<String>, tab: Tab },
+}
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub node: Node,
+    pub depth: usize,
+    /// As treeguide::draw reads it: whether each level's line runs on.
+    pub rails: Vec<bool>,
+    pub kids: bool,
+}
+
+/// What the reader opened or closed by hand, by machine id.
+#[derive(Default, Clone, Debug)]
+pub struct Folds {
+    by_hand: HashMap<String, bool>,
+}
+
+impl Folds {
+    /// Whether `id` is open when `current` is the machine Settings is about.
+    pub fn is_open(&self, id: &str, current: &str) -> bool {
+        self.by_hand.get(id).copied().unwrap_or(id == current)
+    }
+
+    /// The reader opened or closed `id` by hand.
+    pub fn toggle(&mut self, id: &str, current: &str) {
+        let open = self.is_open(id, current);
+        self.by_hand.insert(id.to_string(), !open);
+    }
+
+    /// `to` became current, replacing `from`: it opens, and `from` folds,
+    /// whatever either was set to by hand. Every other machine keeps the
+    /// reader's choice.
+    pub fn switch_current(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        self.by_hand.remove(from);
+        self.by_hand.remove(to);
+    }
+}
+
+/// The app's pages, in the tree's order.
+pub const APP_PAGES: [Tab; 4] = [Tab::Appearance, Tab::Voice, Tab::Quick, Tab::Updates];
+/// Every machine's pages, in the tree's order.
+pub const MACHINE_PAGES: [Tab; 6] = [Tab::Accounts, Tab::Network, Tab::Channels, Tab::Automation, Tab::GitHub, Tab::Xray];
+
+fn kids(depth: usize, n: usize) -> impl Iterator<Item = (usize, Vec<bool>)> {
+    (0..n).map(move |i| (depth + 1, vec![i + 1 < n]))
+}
+
+/// The whole tree, top to bottom.
+pub fn rows(machines: &[TreeMachine], current: &str, folds: &Folds) -> Vec<Row> {
+    let mut out = vec![Row { node: Node::App, depth: 0, rails: vec![], kids: true }];
+    for ((depth, rails), tab) in kids(0, APP_PAGES.len()).zip(APP_PAGES) {
+        out.push(Row { node: Node::Page { machine: None, tab }, depth, rails, kids: false });
+    }
+    // This machine, then the ones that answer, then the ones that do not:
+    // the same order as the sidebar's.
+    let mut machines: Vec<&TreeMachine> = machines.iter().collect();
+    crate::api::sidebartree::in_machine_order(&mut machines, |m| (m.is_self, !m.online));
+    for m in machines {
+        let open = folds.is_open(&m.id, current);
+        out.push(Row {
+            node: Node::Machine { id: m.id.clone(), label: m.label.clone(), online: m.online, laptop: m.laptop, is_self: m.is_self, open },
+            depth: 0,
+            rails: vec![],
+            kids: open,
+        });
+        if open {
+            for ((depth, rails), tab) in kids(0, MACHINE_PAGES.len()).zip(MACHINE_PAGES) {
+                out.push(Row { node: Node::Page { machine: Some(m.id.clone()), tab }, depth, rails, kids: false });
+            }
+        }
+    }
+    out
+}
+
+/// The pages a keyboard can move between, in the tree's order.
+pub fn pages(rows: &[Row]) -> Vec<(Option<String>, Tab)> {
+    rows.iter()
+        .filter_map(|r| match &r.node {
+            Node::App => Some((None, Tab::App)),
+            Node::Page { machine, tab } => Some((machine.clone(), *tab)),
+            Node::Machine { .. } => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fleet() -> Vec<TreeMachine> {
+        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: is_self, is_self };
+        vec![m("macbook", true, true), m("linux", true, false), m("ubuntu", false, false)]
+    }
+
+    fn open_machines(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|r| match &r.node {
+                Node::Machine { id, open: true, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_the_current_machine_is_open() {
+        let rows = rows(&fleet(), "macbook", &Folds::default());
+        assert_eq!(open_machines(&rows), ["macbook"]);
+        // This app and its four pages, three machine headings, one machine's six pages.
+        assert_eq!(rows.len(), 1 + 4 + 3 + 6);
+        // The folded ones are a single row each.
+        let after_linux: Vec<_> = rows.iter().skip_while(|r| !matches!(&r.node, Node::Machine { id, .. } if id == "linux")).collect();
+        assert!(matches!(after_linux[1].node, Node::Machine { ref id, .. } if id == "ubuntu"));
+        assert!(!after_linux[0].kids);
+    }
+
+    #[test]
+    fn an_offline_machine_sorts_last() {
+        let m = |id: &str, online: bool, is_self: bool| TreeMachine { id: id.into(), label: id.into(), online, laptop: false, is_self };
+        let given = [m("ubuntu", false, false), m("linux", true, false), m("macbook", true, true)];
+        let order: Vec<String> = rows(&given, "macbook", &Folds::default())
+            .into_iter()
+            .filter_map(|r| match r.node {
+                Node::Machine { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["macbook", "linux", "ubuntu"]);
+    }
+
+    #[test]
+    fn this_app_is_always_shown_with_its_pages() {
+        let rows = rows(&[], "", &Folds::default());
+        assert_eq!(rows[0].node, Node::App);
+        let tabs: Vec<Tab> = pages(&rows).into_iter().map(|p| p.1).collect();
+        assert_eq!(tabs, [Tab::App, Tab::Appearance, Tab::Voice, Tab::Quick, Tab::Updates]);
+    }
+
+    #[test]
+    fn the_readers_toggles_win() {
+        let mut f = Folds::default();
+        f.toggle("linux", "macbook");
+        f.toggle("macbook", "macbook");
+        assert_eq!(open_machines(&rows(&fleet(), "macbook", &f)), ["linux"]);
+        f.toggle("linux", "macbook");
+        assert!(open_machines(&rows(&fleet(), "macbook", &f)).is_empty());
+    }
+
+    #[test]
+    fn switching_the_current_machine_moves_the_open_node() {
+        let mut f = Folds::default();
+        // ubuntu was opened by hand and stays open through the switch.
+        f.toggle("ubuntu", "macbook");
+        // The reader opens linux to reach its pages, then picks one.
+        f.toggle("linux", "macbook");
+        f.switch_current("macbook", "linux");
+        assert_eq!(open_machines(&rows(&fleet(), "linux", &f)), ["linux", "ubuntu"]);
+        // And back: the MacBook opens, linux folds.
+        f.switch_current("linux", "macbook");
+        assert_eq!(open_machines(&rows(&fleet(), "macbook", &f)), ["macbook", "ubuntu"]);
+    }
+
+    #[test]
+    fn guides_run_on_past_every_page_but_the_last() {
+        let rows = rows(&fleet(), "macbook", &Folds::default());
+        let mac: Vec<&Row> = rows.iter().filter(|r| matches!(&r.node, Node::Page { machine: Some(m), .. } if m == "macbook")).collect();
+        assert_eq!(mac.len(), 6);
+        assert!(mac[..5].iter().all(|r| r.rails == [true] && r.depth == 1));
+        assert_eq!(mac[5].rails, [false]);
+    }
+}

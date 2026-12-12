@@ -69,6 +69,9 @@ type Stats struct {
 	// client can label a provider session with its real model (gpt-5.5) instead
 	// of the Claude slot it was spawned under (Opus). Only proxy providers appear.
 	ProviderModels map[string]string `json:"provider_models,omitempty"`
+	// ProviderContextWindows carries model-tagged, effective native capacities.
+	// Absent on older servers or routes without authoritative capability data.
+	ProviderContextWindows map[string]providerContextWindow `json:"provider_context_windows,omitempty"`
 	// ProviderKinds maps a provider name to which product it is ("codex", "grok",
 	// "glm", "kimi"), so a client draws the right brand mark without guessing from
 	// a name the owner typed.
@@ -84,8 +87,9 @@ type Stats struct {
 
 var (
 	serverStart     = time.Now()
-	claudeVerOnce   sync.Once
+	claudeVerMu     sync.Mutex
 	claudeVerCached string
+	claudeVerTried  time.Time
 	kunaiVerOnce    sync.Once
 	kunaiVerCached  string
 )
@@ -137,8 +141,12 @@ func (s *Server) collectStats() *Stats {
 	if provs := s.providerList(); len(provs) > 0 {
 		st.ProviderModels = make(map[string]string, len(provs))
 		st.ProviderKinds = make(map[string]string, len(provs))
+		st.ProviderContextWindows = make(map[string]providerContextWindow)
 		for _, p := range provs {
 			st.ProviderModels[p.Name] = providerDisplayModel(p)
+			if capacity, ok := s.providerContext(p); ok {
+				st.ProviderContextWindows[p.Name] = capacity
+			}
 			if k := providerKind(p); k != "" {
 				st.ProviderKinds[p.Name] = k
 			}
@@ -178,18 +186,30 @@ func kunaiVersion() string {
 	return kunaiVerCached
 }
 
-// claudeVersion shells out once and caches (the binary is the source of truth).
+// claudeVersion shells out and caches a version once it has one (the binary
+// is the source of truth). A failure is NOT cached for good: on a first run
+// Claude Code is often installed after kunai is already running, and a
+// remembered failure kept telling the welcome cards it was missing until the
+// server restarted, which on a Mac nobody does (it runs in the background).
+// So a miss is retried, at most every claudeVerRetry.
 func claudeVersion() string {
-	claudeVerOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "claude", "--version").Output()
-		if err == nil {
-			claudeVerCached = strings.TrimSpace(strings.Fields(string(out))[0])
-		}
-	})
+	claudeVerMu.Lock()
+	defer claudeVerMu.Unlock()
+	if claudeVerCached != "" || time.Since(claudeVerTried) < claudeVerRetry {
+		return claudeVerCached
+	}
+	claudeVerTried = time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "claude", "--version").Output()
+	if f := strings.Fields(string(out)); err == nil && len(f) > 0 {
+		claudeVerCached = strings.TrimSpace(f[0])
+	}
 	return claudeVerCached
 }
+
+// claudeVerRetry is how long a failed version check is believed.
+const claudeVerRetry = 15 * time.Second
 
 // hostUptimeLoad, memInfo, and diskInfo are platform-specific (stats_unix.go for
 // darwin/linux, stats_windows.go for Windows); they return zero for values the

@@ -86,6 +86,13 @@ pub fn problem() -> Option<super::Problem> {
 
 pub fn poll() {}
 
+/// Whether a key (by virtual key code) is held right now, for the watchdog.
+pub fn held(vk: u32) -> Option<bool> {
+    let vk = i32::try_from(vk).ok()?;
+    // SAFETY: a plain query.
+    Some(unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
+}
+
 /// Which key of `kind` is held now.
 pub fn side_of(kind: ModKind) -> Option<Side> {
     let (left, right) = match kind {

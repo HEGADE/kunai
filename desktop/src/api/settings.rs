@@ -223,6 +223,17 @@ pub mod req {
     pub fn restart() -> Req {
         Req { method: Method::Post, path: "/api/restart".into(), body: None }
     }
+    /// Who may use the machine over the tailnet (tailnetaccess.go).
+    pub fn tailnet_access() -> Req {
+        Req::get("/api/tailnet-access")
+    }
+    pub fn set_tailnet_access(owner: &str, allowed: &[String]) -> Req {
+        Req::post("/api/tailnet-access", json!({ "owner": owner, "allowed": allowed }))
+    }
+    /// kunai's own device joins as tag:kunai (tailnettag.go).
+    pub fn set_tailnet_tag(tagged: bool) -> Req {
+        Req::post("/api/tailnet-node/tag", json!({ "tagged": tagged }))
+    }
 
     pub fn lan_pin() -> Req {
         Req::get("/api/lan/pin")
@@ -296,6 +307,7 @@ pub struct MachineStats {
     pub rate_resets: HashMap<String, i64>,
     pub clis: Vec<String>,
     pub provider_models: HashMap<String, String>,
+    pub provider_context_windows: HashMap<String, super::wire::ProviderContextWindow>,
     pub model_versions: HashMap<String, String>,
 }
 
@@ -502,6 +514,24 @@ pub struct TailnetNode {
     pub cert_ready: bool,
 }
 
+/// Who the tailnet gate lets in, and the tag:kunai option for the device.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TailnetAccess {
+    pub owner: String,
+    pub allowed: Vec<String>,
+    pub last_owner: String,
+    /// Who the gate treats as the owner right now; `any_user` means nobody is
+    /// known, so every person's device is let in.
+    pub owners: Vec<String>,
+    pub any_user: bool,
+    pub tag_device: bool,
+    pub tag: String,
+    pub tag_active: bool,
+    /// The access policy to paste into the tailnet before tagging.
+    pub snippet: String,
+}
+
 impl TailnetNode {
     /// Nothing left that changes on a timescale worth polling.
     pub fn settled(&self) -> bool {
@@ -571,6 +601,9 @@ pub struct Api {
     long: ureq::Agent,
 }
 
+/// How long a machine has to accept a connection before it reads as offline.
+pub const PROBE_CONNECT: Duration = Duration::from_secs(3);
+
 fn agent(global: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(global)
@@ -608,7 +641,8 @@ impl Api {
             Method::Delete => self.client.delete(&r.path).map(|_| Value::Null),
             Method::Put => return self.raw(r, &self.agent),
         };
-        sent.map_err(|e| anyhow!("{e:#}"))
+        // An older server stays typed, so a caller can say "update it".
+        sent.map_err(|e| if super::rest::is_older(&e) { e } else { anyhow!("{e:#}") })
     }
 
     /// Sends on an agent of this module's own: a PUT, or a request that may
@@ -633,6 +667,29 @@ impl Api {
             return Ok(Value::Null);
         }
         serde_json::from_str(&body).map_err(|e| anyhow!("unexpected answer from {}: {e}", r.path))
+    }
+
+    /// GET /api/stats with a short connect deadline, for finding out whether
+    /// a machine is there at all. An offline tailnet peer does not refuse a
+    /// connection, it never answers one, so the ordinary deadline kept its
+    /// row reading "online" for the full 15s before saying otherwise. A
+    /// tailnet connection is made in well under a second when the peer is
+    /// up (even relayed); only the handshake is cut short, never a slow
+    /// answer from a busy machine.
+    pub fn probe_stats(&self) -> Result<MachineStats> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .timeout_connect(Some(PROBE_CONNECT))
+            .user_agent(super::rest::USER_AGENT)
+            .http_status_as_error(false)
+            .build()
+            .into();
+        self.fetch_with(&req::stats(), &agent)
+    }
+
+    fn fetch_with<T: for<'de> Deserialize<'de>>(&self, r: &Req, agent: &ureq::Agent) -> Result<T> {
+        let v = self.raw(r, agent)?;
+        serde_json::from_value(v).map_err(|e| anyhow!("unexpected answer from {}: {e}", r.path))
     }
 
     /// Sends a request and decodes the answer.
@@ -821,6 +878,14 @@ mod tests {
     fn network_and_machine_requests() {
         assert_eq!(req::set_tailnet_node(true).body, Some(json!({ "enabled": true })));
         assert_eq!(req::set_tailnet_node(false).path, "/api/tailnet-node");
+        assert_eq!(req::set_tailnet_tag(true).body, Some(json!({ "tagged": true })));
+        assert_eq!(req::set_tailnet_tag(true).path, "/api/tailnet-node/tag");
+        assert_eq!(
+            req::set_tailnet_access("me@x.com", &["a@x.com".to_string()]).body,
+            Some(json!({ "owner": "me@x.com", "allowed": ["a@x.com"] }))
+        );
+        let a: TailnetAccess = serde_json::from_str(r#"{"owner":"","allowed":[],"owners":[],"any_user":true,"tag":"tag:kunai","snippet":"x"}"#).unwrap();
+        assert!(a.any_user && a.tag == "tag:kunai" && !a.tag_device);
         let r = req::restart();
         assert_eq!((r.method, r.path.as_str(), r.body), (Method::Post, "/api/restart", None));
         assert_eq!(req::set_lan_pin("482915").body, Some(json!({ "pin": "482915" })));

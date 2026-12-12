@@ -2,12 +2,12 @@
 // account, each opening upward from its button since the box sits at the
 // bottom of the window. Same words as the web's composer; the look is Calm.
 
-use super::{AccountChoice, Composer, ComposerEvent, EFFORTS, MODES, Menu, YOLO, YOLO_INK};
+use super::{AccountChoice, Composer, ComposerEvent, EFFORTS, MODES, Menu, YOLO};
 use crate::assets::icon;
 use crate::theme;
 use crate::ui::brand;
 use crate::ui::tip::tip;
-use gpui::{Anchor, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, anchored, deferred, div, prelude::*, px, rgb, svg};
+use gpui::{Anchor, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, anchored, deferred, div, prelude::*, px, svg};
 
 /// The Yolo row's info, for the part its one line cannot carry. The web's
 /// `more` (web/src/lib/permissions.ts), word for word.
@@ -43,7 +43,7 @@ impl Composer {
                             div()
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if warn { rgb(YOLO_INK) } else { t.text })
+                                .text_color(if warn { theme::calm().yolo } else { t.text })
                                 .child(label),
                         )
                         .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(t.text3).child(hint.to_string()))),
@@ -249,7 +249,7 @@ fn account_detail(a: &AccountChoice) -> Option<gpui::Div> {
     let used = a.used?;
     let p = (used / 100.).clamp(0., 1.) as f32;
     // The bar warms as the window fills, as the sidebar's account card does.
-    let fill = if p >= 0.9 { t.ask } else if p >= 0.75 { rgb(0xc98a4a) } else { t.text2 };
+    let fill = if p >= 0.9 { t.ask } else if p >= 0.75 { theme::pick(0xc98a4a, 0xd9974f) } else { t.text2 };
     Some(
         div()
             .flex_none()

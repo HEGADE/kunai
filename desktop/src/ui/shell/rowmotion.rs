@@ -168,17 +168,6 @@ pub(super) fn arrive<E: IntoElement + gpui::Styled + 'static>(id: &str, row: E, 
     row.into_any_element()
 }
 
-/// The chevron of a machine or folder heading: one caret that turns a
-/// quarter as the group folds or opens, on a spring, so a quick second click
-/// turns it back from where it is.
-pub(super) fn caret(key: &str, folded: bool, color: gpui::Rgba) -> impl IntoElement {
-    svg().path(icon("caret-right")).flex_none().size(px(10.)).text_color(color).with_spring(
-        ElementId::Name(format!("caret-{key}").into()),
-        gpui::SpringAnimation::new(motion::spring::TOGGLE).to(if folded { 0. } else { 90. }),
-        |s, deg: f32| s.with_transformation(Transformation::rotate(gpui::radians(deg.to_radians()))),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
