@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,7 +70,7 @@ func TestCaptureRestore_RoundTrip(t *testing.T) {
 	write(t, dir, "node_modules/lib.js", "ignored junk\n")
 
 	ref := RefFor("sess1", 1)
-	if _, err := Capture(dir, ref, "turn 1"); err != nil {
+	if _, err := Capture(context.Background(), dir, ref, "turn 1"); err != nil {
 		t.Fatalf("capture: %v", err)
 	}
 
@@ -119,7 +120,7 @@ func TestCapture_NonDestructive(t *testing.T) {
 	statusBefore := gitOut(t, dir, "status", "--porcelain")
 	headBefore := gitOut(t, dir, "rev-parse", "HEAD")
 
-	if _, err := Capture(dir, RefFor("s", 1), "cp"); err != nil {
+	if _, err := Capture(context.Background(), dir, RefFor("s", 1), "cp"); err != nil {
 		t.Fatalf("capture: %v", err)
 	}
 
@@ -139,7 +140,7 @@ func TestRestore_IsUndoable(t *testing.T) {
 	dir := newRepo(t)
 	write(t, dir, "change.txt", "state A\n")
 	cpA := RefFor("s", 1)
-	if _, err := Capture(dir, cpA, "A"); err != nil {
+	if _, err := Capture(context.Background(), dir, cpA, "A"); err != nil {
 		t.Fatal(err)
 	}
 	write(t, dir, "change.txt", "state B\n") // the state we'll revert away from
@@ -161,7 +162,7 @@ func TestRestore_IsUndoable(t *testing.T) {
 }
 
 func TestCapture_NotGit(t *testing.T) {
-	if _, err := Capture(t.TempDir(), RefFor("s", 1), "cp"); err != ErrNotGit {
+	if _, err := Capture(context.Background(), t.TempDir(), RefFor("s", 1), "cp"); err != ErrNotGit {
 		t.Errorf("non-git dir: err = %v, want ErrNotGit", err)
 	}
 	if IsRepo(t.TempDir()) {
@@ -185,7 +186,7 @@ func TestCapture_NoHead(t *testing.T) {
 		t.Fatalf("init: %v: %s", err, out)
 	}
 	write(t, dir, "a.txt", "hello\n")
-	ref, err := Capture(dir, RefFor("s", 1), "first")
+	ref, err := Capture(context.Background(), dir, RefFor("s", 1), "first")
 	if err != nil {
 		t.Fatalf("capture no-head: %v", err)
 	}
@@ -213,11 +214,11 @@ func TestList_ReadsFromRefsInSeqOrder(t *testing.T) {
 	sid := "sess-abc"
 	// Capture three turns out of order, plus a safety ref that must NOT appear.
 	for _, n := range []uint64{2, 10, 1} {
-		if _, err := Capture(dir, RefFor(sid, n), "turn"); err != nil {
+		if _, err := Capture(context.Background(), dir, RefFor(sid, n), "turn"); err != nil {
 			t.Fatalf("capture %d: %v", n, err)
 		}
 	}
-	if _, err := Capture(dir, SafetyRefFor(sid, 99), "safety"); err != nil {
+	if _, err := Capture(context.Background(), dir, SafetyRefFor(sid, 99), "safety"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -279,7 +280,7 @@ func TestPreviewReportsTheWholeBlastRadius(t *testing.T) {
 	run("add", "-A")
 	run("commit", "-q", "-m", "base")
 
-	ref, err := Capture(dir, RefFor("s", 1), "snapshot")
+	ref, err := Capture(context.Background(), dir, RefFor("s", 1), "snapshot")
 	if err != nil {
 		t.Fatalf("capture: %v", err)
 	}

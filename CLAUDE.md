@@ -1145,6 +1145,37 @@ PWA (web/) <--wss /ws/app/:id--> internal/server <--> internal/session <--stdio 
   screen, an App installed nowhere saves with a link to install it, and an unreachable
   GitHub saves too and says so, because refusing there sends somebody to re-paste a key
   that was always correct.
+- `internal/checkpoint` (+ `internal/server/checkpoints.go`): **undo for a turn**.
+  Before the CLI sees a prompt, the session's working tree is snapshotted into a
+  commit on a shadow ref (`refs/kunai/checkpoints/<sid>/<seq>`) through a
+  throwaway index seeded from HEAD and `git add -A`, so the user's index, tree and
+  HEAD are never touched. That runs on EVERY turn, on whatever folder the session
+  is in, with nobody watching, and it once took the machine down: the kunai
+  checkout held ~90GB of untracked, un-ignored `desktop/target-*` build output, so
+  every turn hashed it, `.git` grew to 16GB, the git children took all 15GB of RAM
+  and the kernel OOM-killed inside `kunai.service` four times in an hour, taking
+  every session with it each time. Three rules close it, and each covers a hole
+  the others leave. **A capture is measured before anything is hashed**
+  (`size.go`): `ls-files -m` plus `ls-files --others --exclude-standard`, sized
+  by `Lstat`, stopping (and killing the listing) the moment it passes
+  `MaxCaptureBytes` (256MB) or `MaxCaptureFiles` (20k), since a turn's real work
+  is kilobytes and anything past that is output somebody forgot to gitignore.
+  Both caps are needed: bytes catch one huge file, the count a node_modules-shaped
+  tree whose bytes look harmless. The turn then goes on with no checkpoint, and
+  ONE log line per session names the biggest directories (`Survey`, a full
+  list-and-stat pass, off the turn path) so the owner knows what to ignore; the
+  refusal alone names only the first offender in path order. **Every git child is
+  bounded** (`run.go`): a context deadline that KILLS it, its own process group so
+  the helpers it forks die too, and nice 19 plus the idle IO class on Linux. The
+  old code stopped WAITING after 20 seconds and logged "proceeding without
+  waiting", which read as a timeout and was not one: the git kept running in the
+  background, and the next turn started another. **One capture per session at a
+  time**: a turn that starts while the last capture is still running is skipped,
+  never stacked. A skipped turn is recorded with its reason, and the revert
+  endpoints answer "no checkpoint for that turn: <why>" rather than the bare
+  fact, so undo that is off says so and says what to do about it. `Restore`
+  captures a safety snapshot first, so an oversized tree also refuses the revert:
+  a hard reset with no way back is not one to make on somebody's behalf.
 - `internal/project`: reads a directory into the description a session hands a model
   (`Scan` -> `Info`, `Info.Brief()`): layout, language mix, git head from `.git`,
   the files that name it. It never opens the code, and the walk skips `.git`,

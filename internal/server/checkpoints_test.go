@@ -1,10 +1,14 @@
 package server
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hegade/kunai/internal/checkpoint"
 )
@@ -120,5 +124,70 @@ func TestCheckpointManager_RebuildsFromGitAfterRestart(t *testing.T) {
 	// rather than guessing.
 	if len(newCheckpointManager().list("sessR", "")) != 0 {
 		t.Error("no cwd should list nothing, not panic or guess")
+	}
+}
+
+// A capture still running when the next turn starts is not stacked on: the new
+// turn is skipped, and undo for it says why rather than a bare "no checkpoint".
+func TestCheckpointManager_NoStacking(t *testing.T) {
+	repo := gitRepo(t)
+	m := newCheckpointManager()
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	m.snap = func(ctx context.Context, dir string, ref checkpoint.Ref, msg string) (checkpoint.Ref, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return ref, nil
+	}
+	done := make(chan struct{})
+	go func() { m.capture("s", repo, 1); close(done) }()
+	<-started
+
+	m.capture("s", repo, 2) // must return at once, not wait on turn 1
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("a second capture ran alongside the first (%d calls)", n)
+	}
+	if _, ok := m.refForSeq("s", "", 2); ok {
+		t.Fatal("a skipped turn has a checkpoint")
+	}
+	if msg := m.missing("s", 2); !strings.Contains(msg, "still running") {
+		t.Fatalf("undo should say why turn 2 has none: %q", msg)
+	}
+
+	close(release)
+	<-done
+	if _, ok := m.refForSeq("s", "", 1); !ok {
+		t.Fatal("the first capture was not recorded")
+	}
+	m.capture("s", repo, 3) // the guard is released once the first finishes
+	if _, ok := m.refForSeq("s", "", 3); !ok {
+		t.Fatal("a capture after the first finished was skipped")
+	}
+}
+
+// An oversized tree skips the turn with a reason undo can show, and explains
+// itself once per session rather than on every turn.
+func TestCheckpointManager_OversizeSkipsAndWarnsOnce(t *testing.T) {
+	repo := gitRepo(t)
+	m := newCheckpointManager()
+	m.snap = func(ctx context.Context, dir string, ref checkpoint.Ref, msg string) (checkpoint.Ref, error) {
+		return "", &checkpoint.TooLargeError{Bytes: 1 << 40, Files: 1}
+	}
+	var surveys atomic.Int32
+	m.survey = func(dir string, n int) []checkpoint.DirSize {
+		surveys.Add(1)
+		return []checkpoint.DirSize{{Dir: "desktop/target-xray", Bytes: 5 << 30}}
+	}
+	for seq := uint64(1); seq <= 3; seq++ {
+		m.capture("s", repo, seq)
+		if msg := m.missing("s", seq); !strings.Contains(msg, "gitignore") {
+			t.Fatalf("turn %d: undo should say what to do: %q", seq, msg)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := surveys.Load(); n != 1 {
+		t.Fatalf("explained the oversize %d times, want once per session", n)
 	}
 }

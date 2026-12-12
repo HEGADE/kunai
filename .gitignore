@@ -26,8 +26,11 @@ web/playwright-report/
 # show up as an untracked "changed file" in the review panel.
 /kunai
 
-# Rust build output for the desktop app
+# Rust build output for the desktop app, including the per-agent target dirs
+# (target-<name>) parallel builds use. Un-ignored, ~90GB of them were hashed by
+# every turn's checkpoint `git add -A` and got kunai OOM-killed.
 /desktop/target/
+/desktop/target*/
 
 # Worktrees made for parallel agent work
 /.claude/worktrees/
