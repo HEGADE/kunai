@@ -464,6 +464,8 @@ impl Shell {
         let rid = row.id.to_string();
         let gid = SharedString::from(format!("sr-{}", row.id));
         let m = mark(&rid, row.state, unread, 21., 6., 14.);
+        // The row whose menu is open keeps the hover ground while it is.
+        let context = matches!(&self.overlay, Some(super::Overlay::Menu(menu)) if menu.id == rid);
         let has_mark = m.is_some();
         let tail: Option<AnyElement> = match row.state {
             SessionState::AwaitingPermission => {
@@ -533,6 +535,7 @@ impl Shell {
             .gap(px(8.))
             .cursor_pointer()
             .when(on, move |d| d.bg(a.sel).border_1().border_color(a.sel_edge))
+            .when(!on && context, move |d| d.bg(a.hover))
             .when(!on, move |d| d.hover(move |s| s.bg(a.hover)))
             .children(m)
             .child(title)
