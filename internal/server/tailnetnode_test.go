@@ -95,7 +95,8 @@ func (f *fakeNode) Serve(ctx context.Context, h http.Handler) {
 func (f *fakeNode) Status() tailnode.Status {
 	return tailnode.Status{Enabled: true, Hostname: "kunai-test", State: tailnode.NeedsLogin, AuthURL: "https://login.example/a/1"}
 }
-func (f *fakeNode) Close() error { f.closed.Store(true); return nil }
+func (f *fakeNode) Close() error     { f.closed.Store(true); return nil }
+func (f *fakeNode) SetTags([]string) {}
 func (f *fakeNode) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error) {
 	return nil, errors.New("fake node: nobody")
 }

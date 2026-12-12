@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/hegade/kunai/internal/tailnode"
 )
 
 // tailnetAccessFile is <dataDir>/tailnet-access.json: who besides the owner may
@@ -141,6 +143,13 @@ type tailnetAccessView struct {
 	// You is the person this request came from over the tailnet, empty from
 	// this machine itself.
 	You string `json:"you,omitempty"`
+	// Tagging kunai's own device (tailnettag.go): whether it is asked for,
+	// the tag, whether the running device carries it, and the policy to paste
+	// into the tailnet's access controls first.
+	TagDevice bool   `json:"tag_device"`
+	Tag       string `json:"tag"`
+	TagActive bool   `json:"tag_active"`
+	Snippet   string `json:"snippet"`
 }
 
 func (s *Server) tailnetAccessView(r *http.Request) tailnetAccessView {
@@ -162,6 +171,23 @@ func (s *Server) tailnetAccessView(r *http.Request) tailnetAccessView {
 	if who := tailnetWhoOf(r); who != nil {
 		v.You = who.Login
 	}
+	v.Tag = tailnode.Tag
+	if s.cfg.DataDir != "" {
+		v.TagDevice = tailnode.WantTagged(s.cfg.DataDir)
+	}
+	for _, t := range s.tailnetStatus().Tags {
+		if t == tailnode.Tag {
+			v.TagActive = true
+		}
+	}
+	owner := c.Owner
+	if owner == "" && len(v.Owners) > 0 {
+		owner = v.Owners[0]
+	}
+	if owner == "" {
+		owner = v.LastOwner
+	}
+	v.Snippet = tailnetPolicySnippet(owner, s.kunaiPort())
 	return v
 }
 
@@ -195,6 +221,10 @@ func (s *Server) handleSetTailnetAccess(w http.ResponseWriter, r *http.Request) 
 			seen[l] = true
 			c.Allowed = append(c.Allowed, l)
 		}
+	}
+	if c.Owner == "" && s.cfg.DataDir != "" && tailnode.WantTagged(s.cfg.DataDir) {
+		writeErr(w, http.StatusBadRequest, "kunai's device is tagged, so it needs the owner's login: a tagged device has no person of its own. Turn the tag off first to clear it.")
+		return
 	}
 	// Never let a change lock out the device making it. From the machine itself
 	// there is nothing to lose (loopback is always open), so only a tailnet

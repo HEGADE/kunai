@@ -485,6 +485,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/tailnet-node", s.handleSetTailnetNode)
 	mux.HandleFunc("GET /api/tailnet-access", s.handleTailnetAccess)
 	mux.HandleFunc("POST /api/tailnet-access", s.handleSetTailnetAccess)
+	mux.HandleFunc("POST /api/tailnet-node/tag", s.handleSetTailnetTag)
 	mux.HandleFunc("POST /api/restart", s.handleRestart)
 	mux.HandleFunc("GET /api/funnel", s.handleFunnelStatus)
 	mux.HandleFunc("POST /api/funnel", s.handleFunnelOn)

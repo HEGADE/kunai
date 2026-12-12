@@ -87,6 +87,9 @@ type Status struct {
 	// CertReady says the HTTPS certificate is in hand, so the first visit will
 	// not wait on Let's Encrypt. False for the minute after a first sign-in.
 	CertReady bool `json:"cert_ready"`
+	// Tags are the tags the device carries, empty for a device that acts as
+	// the person who signed it in.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // Node is kunai's own device on the tailnet.
@@ -114,6 +117,9 @@ type Node struct {
 	// first visit; see prefetchCert.
 	certAsked bool
 	certReady bool
+	// reauthAsked is set once a sign-in was asked for to change the tags.
+	reauthAsked bool
+	tags        []string // the tags the device carries now
 }
 
 // urlFile remembers the node's address between runs, so a restart can adopt it
@@ -135,6 +141,9 @@ func New(dir, hostname string) *Node {
 			msg := fmt.Sprintf(format, args...)
 			if strings.Contains(msg, "To start this tsnet server") {
 				return
+			}
+			if why := TagRefusal(msg); why != "" {
+				n.fail(why)
 			}
 			log.Printf("tailnet node: %s", msg)
 		},
@@ -301,6 +310,7 @@ func (n *Node) Status() Status {
 		// handoff link still name the old one until a restart adopts this.
 		RestartNeeded: n.serving && n.url != "" && n.url != n.adopted,
 		CertReady:     n.certReady,
+		Tags:          append([]string(nil), n.tags...),
 	}
 }
 
@@ -311,26 +321,90 @@ func (n *Node) Status() Status {
 const prefFile = "tsnet.json"
 
 // Wanted reports whether the switch is on.
-func Wanted(dataDir string) bool {
-	b, err := os.ReadFile(filepath.Join(dataDir, prefFile))
-	if err != nil {
-		return false
-	}
-	var p struct {
-		Enabled bool `json:"enabled"`
-	}
-	return json.Unmarshal(b, &p) == nil && p.Enabled
-}
+func Wanted(dataDir string) bool { return readPrefs(dataDir).Enabled }
 
 // SetWanted records the switch, atomically, so a crash mid-write cannot leave
 // a file that reads as neither.
 func SetWanted(dataDir string, on bool) error {
-	b, _ := json.Marshal(map[string]bool{"enabled": on})
+	p := readPrefs(dataDir)
+	p.Enabled = on
+	return writePrefs(dataDir, p)
+}
+
+// Tag is the tag the device joins as when tagging is on. A tagged device
+// belongs to the tailnet rather than to a person, so under the default access
+// rules it reaches nothing until a rule says it may, which is the point: a
+// kunai on a box somebody else could break into should not act as its owner.
+const Tag = "tag:kunai"
+
+// WantTagged reports whether the device should join as Tag.
+func WantTagged(dataDir string) bool { return readPrefs(dataDir).Tagged }
+
+// SetTagged records the tag choice beside the on/off switch.
+func SetTagged(dataDir string, on bool) error {
+	p := readPrefs(dataDir)
+	p.Tagged = on
+	return writePrefs(dataDir, p)
+}
+
+type prefs struct {
+	Enabled bool `json:"enabled"`
+	Tagged  bool `json:"tagged,omitempty"`
+}
+
+func readPrefs(dataDir string) prefs {
+	var p prefs
+	if b, err := os.ReadFile(filepath.Join(dataDir, prefFile)); err == nil {
+		_ = json.Unmarshal(b, &p)
+	}
+	return p
+}
+
+func writePrefs(dataDir string, p prefs) error {
+	b, _ := json.Marshal(p)
 	tmp := filepath.Join(dataDir, prefFile+".tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, filepath.Join(dataDir, prefFile))
+}
+
+// SetTags is the tags the device asks to join with. Called before Start.
+func (n *Node) SetTags(tags []string) {
+	n.ts.AdvertiseTags = append([]string(nil), tags...)
+}
+
+// TagRefusal turns the coordination server's refusal of a tag into what the
+// owner has to do about it, or "" when msg is not that refusal. A device may
+// only take a tag its owner is listed for in the policy's tagOwners.
+func TagRefusal(msg string) string {
+	m := strings.ToLower(msg)
+	if !strings.Contains(m, "tag") {
+		return ""
+	}
+	if strings.Contains(m, "not permitted") || strings.Contains(m, "invalid or not") || strings.Contains(m, "tagowner") || strings.Contains(m, "not owned") {
+		return "Your tailnet would not let kunai's device take " + Tag + ". Add it to tagOwners in the tailnet's access policy first (the snippet below does), then sign the device in again."
+	}
+	return ""
+}
+
+// tagsMatch reports whether the device carries exactly the tags it asks for.
+func tagsMatch(want []string, st *ipnstate.Status) bool {
+	have := map[string]bool{}
+	if st != nil && st.Self != nil && st.Self.Tags != nil {
+		for i := 0; i < st.Self.Tags.Len(); i++ {
+			have[st.Self.Tags.At(i)] = true
+		}
+	}
+	if len(have) != len(want) {
+		return false
+	}
+	for _, t := range want {
+		if !have[t] {
+			return false
+		}
+	}
+	return true
 }
 
 // DefaultHostname is the device name for this machine and channel.
@@ -422,6 +496,12 @@ func (n *Node) observe(st *ipnstate.Status) {
 		}
 		if st.Self != nil {
 			n.expiry = st.Self.KeyExpiry
+			n.tags = nil
+			if st.Self.Tags != nil {
+				for i := 0; i < st.Self.Tags.Len(); i++ {
+					n.tags = append(n.tags, st.Self.Tags.At(i))
+				}
+			}
 		}
 		// Only for a node that was actually started: tsnet's LocalClient STARTS
 		// a server that is not running, which from a status update on an
@@ -429,6 +509,13 @@ func (n *Node) observe(st *ipnstate.Status) {
 		if n.url != "" && !n.certAsked && n.started {
 			n.certAsked = true
 			go n.prefetchCert(strings.TrimPrefix(n.url, "https://"))
+		}
+		// A device already signed in keeps the tags it registered with: asking
+		// for different ones takes a fresh sign-in, which is what turning the
+		// tag on or off for an existing device means. Asked once per start.
+		if n.started && !n.reauthAsked && !tagsMatch(n.ts.AdvertiseTags, st) {
+			n.reauthAsked = true
+			go n.reauth()
 		}
 	case "NeedsLogin", "NeedsMachineAuth":
 		n.state = NeedsLogin
@@ -442,6 +529,27 @@ func (n *Node) observe(st *ipnstate.Status) {
 			n.state = Starting
 		}
 	}
+	for _, h := range st.Health {
+		if why := TagRefusal(h); why != "" {
+			n.err = why
+		}
+	}
+}
+
+// reauth asks for a fresh sign-in so the device registers with the tags it
+// now asks for. The sign-in link shows on the card like a first sign-in.
+func (n *Node) reauth() {
+	lc, err := n.localClient()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(n.life, 30*time.Second)
+		err = lc.StartLoginInteractive(ctx)
+		cancel()
+	}
+	if err != nil {
+		n.fail("could not ask for a sign-in to change the device's tags: " + err.Error())
+		return
+	}
+	log.Printf("tailnet node: the device's tags changed; sign it in again to apply them")
 }
 
 // urlOf is the node's https origin, from its MagicDNS name. Port 443 is implied,
