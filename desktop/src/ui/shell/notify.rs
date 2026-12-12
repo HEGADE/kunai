@@ -33,6 +33,11 @@ impl Shell {
         let handle: AnyWindowHandle = window.window_handle();
         cx.on_system_notification_response(move |res, cx: &mut App| {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
+            // A power alert is about a machine, not a session: bringing the
+            // window forward is the whole answer.
+            if res.tag.starts_with("power/") {
+                return;
+            }
             if let Some(shell) = shell.upgrade() {
                 // The tag is "<machine>/<session id>".
                 let id = res.tag.rsplit('/').next().unwrap_or("").to_string();

@@ -451,6 +451,7 @@ impl Shell {
         }
         shell.refresh_home_composer(cx);
         shell.watch_for_notifications(window, cx);
+        shell.watch_power(cx);
 
         // Clocks: the turn timers in the sidebar and the top bar, the elapsed
         // times inside the conversation, and toasts whose time is up.

@@ -3405,6 +3405,15 @@ workspace and is not part of the Go build or the release workflow yet.
   machine's last reading, which is all an offline machine's page can show).
   `KUNAI_FIXTURE_POWER=offline` with `--fixture` draws linux after it went
   quiet; the settings example takes `--machine ID` and `--appearance`.
+  Power alerts reach the desktop as **system notifications** (`ui/shell/power.rs`):
+  the app asks the hub's `GET /api/power` every 15s and posts every alert with
+  a newer id whose machine kept "Desktop app" on, in the hub's own words; the
+  first answer is a baseline, never announced. GPUI already speaks
+  UNUserNotificationCenter inside the Mac app's bundle (with banners while the
+  app is frontmost) and D-Bus on Linux, so this needed no signing work. The
+  one alert the hub cannot send is its own death, so the app watches the hub
+  itself: last seen on battery and silent for two minutes, it posts the same
+  "went offline" locally.
 - Not yet: answering on a real Mac for the title bar, the file picker and the
   quick panel over a full-screen app.
 
