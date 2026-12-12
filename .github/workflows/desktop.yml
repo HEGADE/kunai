@@ -40,6 +40,10 @@ env:
   CARGO_INCREMENTAL: "0"
   # Which release this run builds for: the tag on a v* tag, else nightly.
   RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'nightly' }}
+  # The install count's public project key (src/telemetry.rs, and the server
+  # the Mac app carries): a repository variable, not a secret, since it is
+  # public by design. Unset, the builds send nothing.
+  KUNAI_TELEMETRY_KEY: ${{ vars.KUNAI_TELEMETRY_KEY }}
 
 jobs:
   windows:

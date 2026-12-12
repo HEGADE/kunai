@@ -45,6 +45,11 @@ jobs:
         run: echo "v=nightly-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Build web and cross-compile all platforms (nightly channel)
+        env:
+          # The install count's public project key (internal/telemetry): a
+          # repository variable, not a secret, since it is public by design.
+          # Unset, the binaries send nothing.
+          KUNAI_TELEMETRY_KEY: ${{ vars.KUNAI_TELEMETRY_KEY }}
         run: make release VERSION="${{ steps.ver.outputs.v }}" CHANNEL=nightly
 
       - name: Checksums

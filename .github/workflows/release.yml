@@ -39,6 +39,11 @@ jobs:
         run: go test ./...
 
       - name: Build web and cross-compile all platforms
+        env:
+          # The install count's public project key (internal/telemetry): a
+          # repository variable, not a secret, since it is public by design.
+          # Unset, the binaries send nothing.
+          KUNAI_TELEMETRY_KEY: ${{ vars.KUNAI_TELEMETRY_KEY }}
         run: make release VERSION="$TAG"
 
       - name: Checksums
