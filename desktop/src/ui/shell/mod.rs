@@ -18,6 +18,7 @@ mod agenttrace_parts;
 mod fleet;
 mod notify;
 mod home;
+mod astrapop;
 pub mod input;
 mod net;
 mod overlay;
@@ -280,7 +281,7 @@ impl Shell {
     pub fn new(opts: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let conversation = cx.new(|_| ConversationView::new(Conversation::default()));
         let composer = cx.new(|_| Composer::new());
-        let home_composer = cx.new(|_| Composer::new());
+        let home_composer = cx.new(|_| Composer::embedded());
         let subscriptions = vec![
             cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| this.on_composer(ev, cx)),
             cx.subscribe(&home_composer, |this, _, ev: &ComposerEvent, cx| this.on_home_composer(ev, cx)),
@@ -499,20 +500,45 @@ impl Shell {
         self.fixture_rows = Some(model::fixture_sessions());
         self.selected = Some("s1".into());
         self.screen = Screen::Session;
-        self.stats.hostname = "linux".into();
-        // The window runs on the Mac (the hub) and is pointed at Linux, with
-        // a third machine that is not answering: the case that is hardest to
-        // read, so the account card is drawn for it.
-        self.machines = vec![
-            net::Machine { id: "mac".into(), label: "subrahmanyas-MacBook-Pro".into(), is_self: true, ..Default::default() },
-            net::Machine { id: "linux".into(), label: "linux".into(), url: "https://linux.example.ts.net:8443".into(), ..Default::default() },
-            net::Machine { id: "ubuntu".into(), label: "ubuntu".into(), url: "https://ubuntu.example.ts.net".into(), ..Default::default() },
-        ];
-        self.target = "linux".into();
-        for key in ["", "linux"] {
-            self.lists.insert(key.into(), fleet::MachineLists { heard: true, ..Default::default() });
+        // The approved sidebar's busy sample (api/busyfixture.rs): the window
+        // runs on the Mac, with four more machines, one still being asked and
+        // one not answering, and work waiting and running on three of them.
+        self.stats.hostname = "subrahmanyas-MacBook".into();
+        self.machines = crate::api::busyfixture::MACHINES
+            .iter()
+            .map(|m| net::Machine {
+                id: if m.is_self { "mac".into() } else { m.key.into() },
+                label: m.label.into(),
+                url: m.url.into(),
+                is_self: m.is_self,
+                reach: match m.reach {
+                    crate::api::reach::Reach::Online => "online".into(),
+                    crate::api::reach::Reach::Offline => "offline".into(),
+                    crate::api::reach::Reach::Unknown => "unknown".into(),
+                },
+            })
+            .collect();
+        self.target = String::new();
+        for m in crate::api::busyfixture::MACHINES.iter() {
+            match m.reach {
+                crate::api::reach::Reach::Online => {
+                    let stats = Stats { hostname: m.label.into(), ..Default::default() };
+                    self.lists.insert(m.key.into(), fleet::MachineLists { heard: true, stats: Some(stats), ..Default::default() });
+                }
+                crate::api::reach::Reach::Offline => {
+                    self.lists.insert(m.key.into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
+                }
+                crate::api::reach::Reach::Unknown => {}
+            }
         }
-        self.lists.insert("ubuntu".into(), fleet::MachineLists { offline: Some("not answering".into()), ..Default::default() });
+        let (live, history) = crate::api::busyfixture::sample(now_ms());
+        self.live = live;
+        self.history = history;
+        self.stats.model_versions.insert("opus".into(), "5.5".into());
+        self.home.project = self.project_choices().into_iter().next();
+        for p in self.project_choices() {
+            self.home.is_repo.insert(p, true);
+        }
         self.usage = Some(Usage {
             session: Some(crate::api::wire::UsageWindow { percent: 41.0, ..Default::default() }),
             cli: "work".into(),
@@ -1589,16 +1615,6 @@ impl Shell {
 
     /// The sidebar, by the web's rules (see api::sidebar).
     fn sidebar_model(&self) -> crate::api::sidebar::Sidebar {
-        use crate::api::sidebar::{Group, Sidebar};
-        if let Some(rows) = &self.fixture_rows {
-            let (working, recent): (Vec<_>, Vec<_>) = rows.iter().cloned().partition(|r| r.state != SessionState::Ended);
-            return Sidebar {
-                working,
-                groups: vec![Group { label: "kunai".into(), named: false, other: false, working: false, touched_ms: 0, rows: recent, live: false, path: "~/coding/kunai".into() }],
-                more: true,
-                ..Default::default()
-            };
-        }
         self.sidebar_for(self.machine_filter.clone())
     }
 

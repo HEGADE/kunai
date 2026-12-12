@@ -28,7 +28,10 @@ struct Glyph {
 /// The button, unwired: the composer adds what a click does.
 /// `listening`: the mic is held, so Send is dimmed (what is said is never
 /// sent by itself) and does not press.
-pub(super) fn button(stop: bool, enabled: bool, listening: bool, window: &mut Window, cx: &mut App) -> Stateful<gpui::Div> {
+/// `astra`: the New session sheet's button, which is clay at rest as the
+/// design draws it (a click with nothing to send still does nothing) and
+/// carries the design's own arrow.
+pub(super) fn button(stop: bool, enabled: bool, listening: bool, astra: bool, window: &mut Window, cx: &mut App) -> Stateful<gpui::Div> {
     let t = theme::calm();
     let pressed = window.use_keyed_state("send-pressed", cx, |_, _| false);
     let glyph = window.use_keyed_state("send-glyph", cx, |_, _| Glyph { stop, changes: 0 });
@@ -44,8 +47,16 @@ pub(super) fn button(stop: bool, enabled: bool, listening: bool, window: &mut Wi
     let fill = div()
         .absolute()
         .rounded(px(11.))
-        .bg(if listening { theme::pick(super::voice::SEND_DIM, 0x4a2414) } else if enabled { t.accent } else { t.sunk })
-        .when(enabled && !listening, |d| {
+        .bg(if listening {
+            theme::pick(super::voice::SEND_DIM, 0x4a2414)
+        } else if astra {
+            theme::astra().clay
+        } else if enabled {
+            t.accent
+        } else {
+            t.sunk
+        })
+        .when(enabled && !listening && !astra, |d| {
             d.shadow(vec![BoxShadow {
                 color: rgba(0xc9644259).into(),
                 offset: point(px(0.), px(2.)),
@@ -59,6 +70,8 @@ pub(super) fn button(stop: bool, enabled: bool, listening: bool, window: &mut Wi
         });
     let mark = if stop {
         svg().path(icon("stop-fill")).size(px(13.)).text_color(t.on_accent)
+    } else if astra {
+        svg().path(icon("a-up-send")).size(px(22.)).text_color(t.on_accent)
     } else {
         svg().path(icon("arrow-up")).size(px(17.)).text_color(if enabled || listening { t.on_accent } else { t.text3 })
     };

@@ -2936,6 +2936,19 @@ workspace and is not part of the Go build or the release workflow yet.
   (30s) and on window focus, the newest read wins, `plan_fleet` restarts
   the poller of a machine that returned or moved, and a peer's poller backs
   off to every 15s while it does not answer and never ends on its own.
+- **The New session screen** (`ui/shell/home.rs`, `ui/composer/sheet.rs`) is
+  the approved "astra" design (`kunai-notes/designs/new-session-astra`): the
+  heading beside a mountain print (`assets/art/ridge.svg`, rasterised to
+  `ridge-day@3x.png`/`ridge-night@3x.png` with its grain baked in, since GPUI
+  draws an svg as a one-colour mask), the composer's sheet (`Composer::embedded`)
+  inside an outer edge with the destination line under it (machine / folder /
+  this checkout or a worktree, the account at the far end), and Recent folders
+  beside Machines. The account lives on that line, not in the sheet's toolbar;
+  effort is its own four-bar button. Every picker hangs 16 under its button
+  (`menu_at`), and the lists fade while one is open. Its colours are
+  `theme::astra()`, kept apart from `Theme` so the conversation keeps its own.
+  `--fixture` is the busy sample (`api/busyfixture.rs`), drawn through the real
+  sidebar rules.
 - **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over

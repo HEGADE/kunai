@@ -86,9 +86,6 @@ impl Shell {
     /// The machines the tree is built from: the fixture's, one (filtered or
     /// alone), or every machine in the fleet.
     fn tree_machines(&self, sb: &Sidebar) -> Vec<MachineIn> {
-        if self.fixture_rows.is_some() {
-            return sidebartree::fixture(super::now_ms());
-        }
         let machines = self.machine_labels();
         let one = |key: String, label: String, sidebar: Sidebar| MachineIn {
             reach: self.machine_reach(&key),

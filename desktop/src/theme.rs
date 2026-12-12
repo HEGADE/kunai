@@ -297,3 +297,160 @@ pub const K3: Theme = Theme {
     code_num: c(0xc19ad9),
     code_com: c(0x80838d),
 };
+
+/// The approved sidebar and New session designs' own palette (the "astra"
+/// handoff: kunai-notes/designs/sidebar-astra and new-session-astra). Kept
+/// apart from `Theme` so the conversation screens keep their tuned greys
+/// while these two surfaces match the mockups value for value. Pairs are
+/// (fill, glyph).
+#[derive(Clone, Copy)]
+pub struct Astra {
+    pub page: Rgba,
+    pub surface: Rgba,
+    /// The destination line's fill, under the sheet.
+    pub shelf: Rgba,
+    pub line: Rgba,
+    pub edge: Rgba,
+    pub ink: Rgba,
+    pub soft: Rgba,
+    pub muted: Rgba,
+    pub placeholder: Rgba,
+    /// A hovered control or a checked menu row: an overlay, not a fill.
+    pub hover: Rgba,
+    pub selected: Rgba,
+    pub control: Rgba,
+    pub clay: Rgba,
+    pub mark: Rgba,
+    pub blue: Rgba,
+    pub online: Rgba,
+    pub ring: Rgba,
+    pub azure: (Rgba, Rgba),
+    pub violet: (Rgba, Rgba),
+    pub sand: (Rgba, Rgba),
+    pub grey: (Rgba, Rgba),
+    pub peach: (Rgba, Rgba),
+    pub mint: (Rgba, Rgba),
+    pub rose: (Rgba, Rgba),
+    /// The sidebar: its ground, its right rule, the tree's guides, the active
+    /// nav row, the selected session and its edge.
+    pub side: Rgba,
+    pub rule: Rgba,
+    pub guide: Rgba,
+    pub nav: Rgba,
+    pub sel: Rgba,
+    pub sel_edge: Rgba,
+    /// The red count, and a destructive menu item.
+    pub badge: Rgba,
+    pub danger: Rgba,
+    /// A popover's rule between groups.
+    pub pop_rule: Rgba,
+    /// The window buttons drawn in the rail on Linux screenshots.
+    pub lights: [Rgba; 3],
+    pub shadow: f32,
+}
+
+pub fn astra() -> Astra {
+    if is_dark() { ASTRA_K3 } else { ASTRA_LIGHT }
+}
+
+pub const ASTRA_LIGHT: Astra = Astra {
+    page: c(0xfaf9f6),
+    surface: c(0xffffff),
+    shelf: c(0xf5f3ee),
+    line: c(0xe0dcd3),
+    edge: c(0xd8d3c9),
+    ink: c(0x1f1e1c),
+    soft: c(0x504d47),
+    muted: c(0x77736b),
+    placeholder: c(0x918d85),
+    hover: ca(0x2018020d),
+    selected: c(0xebe8e0),
+    control: c(0xf1efe9),
+    clay: c(0xc96442),
+    mark: c(0xd67350),
+    blue: c(0x2f6fdb),
+    online: c(0x498556),
+    ring: c(0xaaa59b),
+    azure: (c(0xe7eefb), c(0x456fbc)),
+    violet: (c(0xefeaf9), c(0x8161be)),
+    sand: (c(0xf7ebdf), c(0xb07540)),
+    grey: (c(0xeeebe5), c(0x645f57)),
+    peach: (c(0xfceadd), c(0xb45326)),
+    mint: (c(0xe5f1e9), c(0x498556)),
+    rose: (c(0xfff0e6), c(0xd67350)),
+    side: c(0xf3f0ea),
+    rule: c(0xdedad1),
+    guide: c(0xd8d3c9),
+    nav: c(0xe7e3db),
+    sel: c(0xffffff),
+    sel_edge: c(0xdedad1),
+    badge: c(0xc35039),
+    danger: c(0xbd4236),
+    pop_rule: c(0xe0dcd3),
+    lights: [c(0xff5f57), c(0xffbd2e), c(0x28c840)],
+    shadow: 1.,
+};
+
+pub const ASTRA_K3: Astra = Astra {
+    page: c(0x000000),
+    surface: c(0x0b0b0b),
+    shelf: c(0x111111),
+    line: c(0x222222),
+    edge: c(0x333333),
+    ink: c(0xefefed),
+    soft: c(0xc2c1bf),
+    muted: c(0x969593),
+    placeholder: c(0x838381),
+    hover: ca(0xffffff12),
+    selected: c(0x252525),
+    control: c(0x1c1c1c),
+    clay: c(0xc96442),
+    mark: c(0xe38866),
+    blue: c(0x76a7ff),
+    online: c(0x70b585),
+    ring: c(0x747474),
+    azure: (c(0x122239), c(0x89b2f6)),
+    violet: (c(0x251b36), c(0xb097ec)),
+    sand: (c(0x302116), c(0xd9a370)),
+    grey: (c(0x191919), c(0xb1afac)),
+    peach: (c(0x382116), c(0xf3a170)),
+    mint: (c(0x142b1f), c(0x70b585)),
+    rose: (c(0x2a1a14), c(0xe38866)),
+    side: c(0x0b0b0b),
+    rule: c(0x262626),
+    guide: c(0x343434),
+    nav: c(0x212121),
+    sel: c(0x1b1b1b),
+    sel_edge: c(0x262626),
+    badge: c(0xbd4934),
+    danger: c(0xff8479),
+    pop_rule: c(0x222222),
+    lights: [c(0xff5f57), c(0xffbd2e), c(0x28c840)],
+    shadow: 0.,
+};
+
+/// The popover shadow both designs share: (0, 10, 32, #36250717) and
+/// (0, 2, 6, #3625070a) in Calm; none in K3, where a 1px black keyline does
+/// the job.
+pub fn astra_float() -> Vec<gpui::BoxShadow> {
+    use gpui::{BoxShadow, point, px};
+    if is_dark() {
+        return vec![BoxShadow { color: ca(0x000000ff).into(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }];
+    }
+    vec![
+        BoxShadow { color: ca(0x36250717).into(), offset: point(px(0.), px(10.)), blur_radius: px(32.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: ca(0x3625070a).into(), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius: px(0.), inset: false },
+    ]
+}
+
+/// The New session composer's resting shadow: 0 8 28 #3625070a, 0 2 5 #36250707.
+pub fn astra_composer_shadow() -> Vec<gpui::BoxShadow> {
+    use gpui::{BoxShadow, point, px};
+    if is_dark() {
+        return Vec::new();
+    }
+    vec![
+        BoxShadow { color: ca(0x3625070a).into(), offset: point(px(0.), px(8.)), blur_radius: px(28.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: ca(0x36250707).into(), offset: point(px(0.), px(2.)), blur_radius: px(5.), spread_radius: px(0.), inset: false },
+    ]
+}

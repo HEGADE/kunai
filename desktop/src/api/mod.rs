@@ -25,6 +25,7 @@ pub mod reviews;
 pub mod settings;
 pub mod sidebar;
 pub mod sidebartree;
+pub mod busyfixture;
 pub mod tracefixture;
 pub mod tracesum;
 pub mod socket;

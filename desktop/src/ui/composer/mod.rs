@@ -13,7 +13,9 @@ mod field;
 mod menu;
 mod paste;
 mod send;
+mod sheet;
 pub(crate) mod voice;
+pub use sheet::chevron;
 
 use crate::api::wire::Attachment;
 use crate::assets::icon;
@@ -166,6 +168,8 @@ enum Menu {
     Mode,
     Account,
     Context,
+    /// The effort bars' own menu, on the New session sheet only (sheet.rs).
+    Effort,
 }
 
 actions!(
@@ -345,6 +349,9 @@ pub struct Composer {
     failover_dismissed: Option<String>,
     /// The mic: a hold in progress, its words, a failure to show (voice.rs).
     voice: voice::Mic,
+    /// The New session sheet (sheet.rs): drawn inside the shell's composer,
+    /// which owns the outer edge and the destination line under it.
+    embedded: bool,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -370,7 +377,15 @@ impl Composer {
             failover: None,
             failover_dismissed: None,
             voice: voice::Mic::default(),
+            embedded: false,
         }
+    }
+
+    /// The New session box: the sheet of the approved design, its menus
+    /// dropping below their buttons, the account left to the shell's
+    /// destination line.
+    pub fn embedded() -> Self {
+        Self { embedded: true, ..Self::new() }
     }
 
     /// A one-line answer box: just the text, Enter to submit.
@@ -523,7 +538,13 @@ impl Composer {
 
     fn field_element(&self, placeholder: &'static str, size: f32, line: f32, cx: &mut Context<Self>) -> FieldElement {
         let t = theme::calm();
-        let ink: gpui::Hsla = if self.bare.is_none() && self.choices.mode == YOLO { theme::calm().yolo.into() } else { t.text.into() };
+        let ink: gpui::Hsla = if self.bare.is_none() && self.choices.mode == YOLO {
+            theme::calm().yolo.into()
+        } else if self.embedded {
+            theme::astra().ink.into()
+        } else {
+            t.text.into()
+        };
         let mut text_font = font(theme::SANS);
         text_font.weight = FontWeight::NORMAL;
         FieldElement {
@@ -533,8 +554,9 @@ impl Composer {
             line_height: px(line),
             color: ink,
             placeholder: SharedString::new_static(placeholder),
-            placeholder_color: theme::calm().placeholder.into(),
-            cursor_color: if self.voice.listening() { rgb(voice::CLAY).into() } else { ink },
+            placeholder_color: if self.embedded { theme::astra().placeholder.into() } else { theme::calm().placeholder.into() },
+            // The New session draft's caret is clay, as the design draws it.
+            cursor_color: if self.voice.listening() || (self.embedded && self.choices.mode != YOLO) { rgb(voice::CLAY).into() } else { ink },
             selection_color: hsla(217. / 360., 0.7, 0.55, 0.22),
             interim_color: rgb(voice::INTERIM).into(),
         }
@@ -558,14 +580,14 @@ impl Render for Composer {
 
         let field = self.field_element(
             if self.choices.placeholder.is_empty() { "Reply to kunai\u{2026}" } else { self.choices.placeholder },
-            FIELD_SIZE,
-            FIELD_LINE,
+            if self.embedded { sheet::DRAFT_SIZE } else { FIELD_SIZE },
+            if self.embedded { sheet::DRAFT_LINE } else { FIELD_LINE },
             cx,
         );
 
         let yolo = self.choices.mode == YOLO;
 
-        let action = send::button(stop, send_enabled, listening, window, cx)
+        let action = send::button(stop, send_enabled, listening, self.embedded, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if listening {
                     return;
@@ -600,6 +622,9 @@ impl Render for Composer {
         }
         let attach = self.server.is_some();
         let chips = (!self.staged.is_empty() || !self.field.pastes.is_empty()).then(|| self.render_chips(cx));
+        if self.embedded {
+            return self.render_sheet(field, action, chips, cx);
+        }
         let loop_bar = self.loop_run.clone().map(|l| self.render_loop_bar(&l, cx));
         let failover = self.failover.clone().and_then(|(deciding, text)| self.render_failover(deciding, text, cx));
 

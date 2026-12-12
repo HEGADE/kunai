@@ -21,7 +21,15 @@ impl Composer {
     pub(super) fn render_menu(&self, which: Menu, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme::calm();
         let note = |s: &'static str| div().px(px(10.)).pt(px(8.)).pb(px(6.)).text_size(px(12.)).line_height(px(17.)).text_color(t.text3).child(s);
-        let heading = |label: &'static str| {
+        // The New session sheet's menus are the design's popovers (sheet.rs):
+        // headings 12/20 semibold, rows 34 high at 7 by 10, the checked one
+        // on the hover overlay, a 16px check.
+        let astra = self.embedded;
+        let a = theme::astra();
+        let heading = move |label: &'static str| {
+            if astra {
+                return div().px(px(9.)).py(px(5.)).text_size(px(12.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(a.muted).child(label);
+            }
             div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(label)
         };
         let row = |id: String, label: String, hint: &str, on: bool, ev: ComposerEvent, warn: bool| {
@@ -29,12 +37,15 @@ impl Composer {
                 .id(SharedString::from(id))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(if astra { 10. } else { 8. }))
                 .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
+                .py(px(if astra { 7. } else { 6. }))
+                .when(astra, |d| d.min_h(px(34.)))
+                .rounded(px(if astra { 7. } else { 8. }))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
+                .when(astra && on, move |d| d.bg(a.hover))
+                .when(astra, move |d| d.hover(move |s| s.bg(a.hover)))
+                .when(!astra, |d| d.hover(|s| s.bg(theme::calm().sunk)))
                 .child(
                     div()
                         .flex_1()
@@ -42,11 +53,20 @@ impl Composer {
                         .child(
                             div()
                                 .text_size(px(13.5))
+                                .line_height(px(if astra && !hint.is_empty() { 19. } else { 20. }))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if warn { theme::calm().yolo } else { t.text })
+                                .text_color(if warn { theme::calm().yolo } else if astra { a.ink } else { t.text })
                                 .child(label),
                         )
-                        .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(t.text3).child(hint.to_string()))),
+                        .when(!hint.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(if astra { a.muted } else { t.text3 })
+                                    .child(hint.to_string()),
+                            )
+                        }),
                 )
                 .when(warn, |d| {
                     d.child(
@@ -62,7 +82,9 @@ impl Composer {
                             .tooltip(|_, cx| tip(YOLO_TITLE, Some(YOLO_MORE.into()), cx)),
                     )
                 })
-                .child(div().w(px(16.)).when(on, |d| d.child(svg().path(icon("check")).size(px(15.)).text_color(t.text))))
+                .child(div().w(px(16.)).flex_none().when(on, |d| {
+                    d.child(svg().path(icon(if astra { "a-check-2" } else { "check" })).size(px(if astra { 16. } else { 15. })).text_color(if astra { a.ink } else { t.text }))
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     cx.emit(ev.clone());
@@ -75,15 +97,19 @@ impl Composer {
             .id("composer-menu")
             .max_h(px(560.))
             .overflow_y_scroll()
-            .w(px(296.))
-            .p(px(4.))
-            .rounded(px(12.))
-            .bg(t.box_bg)
-            .border_1()
-            .border_color(t.line)
-            .shadow_lg()
             .flex()
             .flex_col()
+            .when(!astra, |d| d.w(px(296.)).p(px(4.)).rounded(px(12.)).bg(t.box_bg).border_1().border_color(t.line).shadow_lg())
+            .when(astra, |d| {
+                d.w(px(if which == Menu::Model { 260. } else { 216. }))
+                    .p(px(6.))
+                    .rounded(px(15.))
+                    .bg(a.surface)
+                    .border_1()
+                    .border_color(a.edge)
+                    .shadow(theme::astra_float())
+                    .text_color(a.ink)
+            })
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                 this.menu = None;
                 this.closed = Some((which, std::time::Instant::now()));
@@ -128,7 +154,8 @@ impl Composer {
                     }
                 }
                 // Effort is a Claude setting; a provider's model never sees it.
-                if !self.choices.provider {
+                // On the New session sheet it has its own button (sheet.rs).
+                if !self.choices.provider && !astra {
                     // One segmented row rather than five: effort is a dial, and
                     // a list of five made the menu taller than a window could
                     // show, cutting off its last choice.
@@ -166,9 +193,12 @@ impl Composer {
                 }
             }
             Menu::Mode => {
-                list = list.child(heading("Permissions"));
+                list = list.child(heading(if astra { "Permission mode" } else { "Permissions" }));
+                // Nothing chosen on the New session sheet is the server's
+                // default, Auto, and is checked as that.
+                let mode = if astra && self.choices.mode.is_empty() { "auto" } else { self.choices.mode.as_str() };
                 for (id, label, hint) in MODES {
-                    let on = self.choices.mode == id;
+                    let on = mode == id;
                     list = list.child(row(format!("p-{id}"), label.into(), hint, on, ComposerEvent::SetMode(id.into()), id == YOLO));
                 }
             }
@@ -222,6 +252,21 @@ impl Composer {
                 }
             }
             Menu::Context => return self.render_context_menu(cx).into_any_element(),
+            Menu::Effort => {
+                list = list.child(heading("Effort"));
+                for (id, label, hint) in EFFORTS {
+                    let on = self.choices.effort == id;
+                    list = list.child(row(format!("e-{id}"), label.into(), hint, on, ComposerEvent::SetEffort(id.into()), false));
+                }
+            }
+        }
+        // On the New session sheet every menu drops 16 below its button and
+        // starts 4 left of it, inside the composer's column (the design).
+        if astra {
+            let corner = div().absolute().bottom_0().left(px(-4.));
+            return corner
+                .child(deferred(anchored().anchor(Anchor::TopLeft).snap_to_window_with_margin(px(8.)).child(div().mt(px(16.)).child(list))).priority(2))
+                .into_any_element();
         }
         // The menus on the right of the bar open leftward, so they stay inside
         // the box's column rather than running off the window's edge.
