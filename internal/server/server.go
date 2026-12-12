@@ -25,6 +25,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/hegade/kunai/internal/awake"
 	"github.com/hegade/kunai/internal/cliproxy/codex"
+	"github.com/hegade/kunai/internal/delegate"
 	"github.com/hegade/kunai/internal/dualwrite"
 	"github.com/hegade/kunai/internal/fsbrowse"
 	"github.com/hegade/kunai/internal/ghapp"
@@ -157,6 +158,8 @@ type Server struct {
 	// reviewCfg is which account and model reviews run on, kept apart from the
 	// session defaults so a review can never spend the window you are working in.
 	reviewCfg *reviewConfigStore
+	// delegates is the registry of delegations (internal/delegate, delegate.go).
+	delegates *delegate.Registry
 	// shares and gate are session sharing: a link worth one conversation, served
 	// on a listener of its own so a guest can never reach the routes above. See
 	// sharegate.go for why that is a separate mux rather than a middleware.
@@ -261,6 +264,7 @@ func New(cfg Config, mgr *session.Manager) *Server {
 	s.reviewCfg = newReviewConfigStore(cfg.DataDir)
 	s.failover = newFailoverController(s)
 	s.failover.load()            // re-apply the persisted opt-in on boot (default off)
+	s.registerDelegateTools()    // before any session exists: a toolset is fixed at spawn
 	go s.discoverModelVersions() // warm the model-version cache off the request path
 	go claudeVersion()           // and the CLI version, which the first stats request would otherwise shell for
 	s.sched = schedule.New(filepath.Join(cfg.DataDir, "schedule.json"), s.fireJob)
@@ -453,6 +457,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("POST /api/sessions/{id}/provider-model", s.handleSetProviderModel)
 	mux.HandleFunc("GET /api/providers/models", s.handleProviderModels)
+	mux.HandleFunc("GET /api/delegations", s.handleDelegations)
 	mux.HandleFunc("GET /api/providers/kinds", s.handleProviderKinds)
 	mux.HandleFunc("POST /api/providers/login/start", s.handleProviderLoginStart)
 	mux.HandleFunc("POST /api/providers/login/finish", s.handleProviderLoginFinish)
@@ -675,6 +680,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	metas := s.mgr.List()
 	s.worktrees.tagRepos(metas)
 	s.tagReviewRepos(metas)
+	s.tagDelegates(metas)
 	if s.sessionMeta != nil {
 		mergeMeta(metas, s.sessionMeta.all())
 	}

@@ -159,6 +159,7 @@ type Run struct {
 	Cwd       string    `json:"cwd"`
 	Branch    string    `json:"branch,omitempty"`
 	Worktree  string    `json:"worktree,omitempty"`
+	Title     string    `json:"title,omitempty"`
 	State     string    `json:"state"`
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at,omitempty"`
@@ -312,7 +313,7 @@ func (r *Registry) Delegate(ctx context.Context, callerID, toolUseID string, arg
 		ID: child.ID, Parent: caller.ID, ToolUseID: toolUseID,
 		Account: target.Account, Kind: target.Kind, Model: model, Mode: req.Mode,
 		Cwd: child.Cwd, Branch: child.Branch, Worktree: child.Worktree,
-		State: StateRunning, StartedAt: time.Now(),
+		Title: title(target, req.Task), State: StateRunning, StartedAt: time.Now(),
 	}
 	done := make(chan struct{})
 	r.mu.Lock()
