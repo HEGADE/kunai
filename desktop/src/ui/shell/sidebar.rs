@@ -223,6 +223,10 @@ impl Shell {
             .font_family(theme::SANS)
             .child(header)
             .child(nav)
+            // The rule over the pins runs the sidebar's full width, as the
+            // foot's does, so the two separators read as the same device. It
+            // used to be the pins' own border inside the list's 10 of inset.
+            .child(div().flex_none().mt(px(9.)).border_t_1().border_color(a.rule))
             .child(list)
             .child(view_all)
             .children(self.update_pill(cx))
