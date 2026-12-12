@@ -24,15 +24,6 @@ func IsTool(name string) bool { return name == FullToolName }
 const PromptLine = "The app the user reads you in draws charts natively: when numbers would be clearer as a picture, call the " +
 	FullToolName + " tool (the chart appears in your reply where you call it) instead of writing chart code, ASCII charts or image files."
 
-// WithPrompt composes the chart line with any other appended system prompt
-// (a worktree's brief), so neither displaces the other.
-func WithPrompt(other string) string {
-	if strings.TrimSpace(other) == "" {
-		return PromptLine
-	}
-	return PromptLine + "\n\n" + other
-}
-
 // Description carries the form heuristics, short, because it is read on every
 // turn: when a chart is the wrong answer, one axis, a series cap.
 const Description = "Draw a chart inline in your reply. Use it when a picture of numbers says more than prose: bar to compare categories, line or area for change over time, scatter for how two measures relate, pie only for up to 5 parts of one whole.\n" +

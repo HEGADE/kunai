@@ -167,6 +167,9 @@ type Session struct {
 	// guard confines what a guest's prompt can reach while this session is
 	// shared. Nil for an ordinary session. See guard.go.
 	guard ToolGuard
+	// autoAllow names kunai's own tools this session answers yes to without
+	// asking (KunaiTool.AutoAllow), fixed at spawn like the toolset itself.
+	autoAllow map[string]bool
 }
 
 // SetCheckpointHook registers the pre-turn working-tree snapshot callback. The hook
@@ -604,8 +607,8 @@ func (s *Session) onPermission(ask *claude.PermissionAsk) {
 	// without a human ever seeing it, which is the point: the owner should not be
 	// asked to adjudicate something the boundary already settles, and every ask
 	// they are shown is one they might approve by reflex.
-	if ownTool(ask.ToolName) {
-		// kunai's own display-only tool: see ownTool for why it skips the guard.
+	if s.ownTool(ask.ToolName) {
+		// One of kunai's own tools registered with AutoAllow; see KunaiTool.
 		_ = s.drv.Resolve(ask.RequestID, claude.PermissionResult{
 			Behavior:     "allow",
 			UpdatedInput: ask.Input, // an allow without it runs the tool with empty input

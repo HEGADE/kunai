@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hegade/kunai/internal/chart"
 	"github.com/hegade/kunai/internal/claude"
 )
 
@@ -34,10 +33,12 @@ type Manager struct {
 	// interleaved could both pass Create's check and leave two CLI processes
 	// resuming one transcript, the second one orphaned. See restart.
 	respawning IDLocks
+	// tools is kunai's own in-process MCP server's registry (kunaitools.go).
+	tools []KunaiTool
 }
 
 func NewManager() *Manager {
-	return &Manager{sessions: make(map[string]*Session)}
+	return &Manager{sessions: make(map[string]*Session), tools: builtinTools()}
 }
 
 // SetOnChange registers the list-changed callback. Called once at wiring time,
@@ -177,17 +178,16 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 		mode = DefaultPermissionMode
 	}
 
+	// kunai's own tools and their prompt lines, composed with whatever else was
+	// asked for (a worktree's brief). See kunaitools.go.
+	tools := m.toolsFor(id, opts.AppendSystemPrompt)
 	drvOpts := claude.Options{
 		Cwd: opts.Cwd, Model: opts.Model, Effort: opts.Effort, PermissionMode: CLIModeFor(mode),
-		Bin: opts.Bin, Env: envKV(opts.Env),
-		// The chart line rides on every session's system prompt, composed with
-		// whatever else was asked for (a worktree's brief), and the tool it
-		// names is served from this process. Composed HERE, at the one place a
-		// driver is configured, so a respawn (which re-enters with the raw
-		// appendPrompt) composes it again rather than doubling it.
-		AppendSystemPrompt: chart.WithPrompt(opts.AppendSystemPrompt),
-		MCPServers:         []claude.MCPServer{chartServer()},
-		DisallowedTools:    opts.DisallowedTools,
+		Bin: opts.Bin, Env: envKV(opts.Env), AppendSystemPrompt: tools.prompt,
+		DisallowedTools: opts.DisallowedTools,
+	}
+	if tools.server != nil {
+		drvOpts.MCPServers = []claude.MCPServer{tools.server}
 	}
 	switch {
 	case opts.ForkFrom != "":
@@ -207,7 +207,8 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 	s.cliName = opts.CLIName
 	s.cliBin = opts.Bin
 	s.cliEnv = opts.Env
-	s.appendPrompt = opts.AppendSystemPrompt
+	s.appendPrompt = opts.AppendSystemPrompt // raw: a respawn composes the tools' lines again
+	s.autoAllow = tools.autoAllow
 	s.disallowedTools = opts.DisallowedTools
 	s.toolsOwner = opts.ToolsOwner
 	s.unattended = opts.Unattended

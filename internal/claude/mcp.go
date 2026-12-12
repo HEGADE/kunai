@@ -35,19 +35,30 @@ type MCPTool struct {
 	// asked never would. Sent as _meta["anthropic/alwaysLoad"].
 	AlwaysLoad bool
 	// Call runs the tool and returns its text answer, or an error answer the
-	// model reads and corrects from.
-	Call func(args json.RawMessage) (text string, isError bool)
+	// model reads and corrects from. It runs on its own goroutine, so a tool
+	// may take as long as it needs; the CLI waits for the answer.
+	Call func(c ToolCall, args json.RawMessage) (text string, isError bool)
+}
+
+// ToolCall says who is calling: the kunai session whose model made the call
+// (one server is built per session, so this is always known) and the
+// tool_use id, which correlates the call with the transcript and the app.
+type ToolCall struct {
+	SessionID string
+	ToolUseID string
 }
 
 // ToolServer is a minimal MCP server offering a fixed list of tools.
 type ToolServer struct {
-	name  string
-	tools []MCPTool
+	name    string
+	session string
+	tools   []MCPTool
 }
 
-// NewToolServer makes a server named name offering tools.
-func NewToolServer(name string, tools ...MCPTool) *ToolServer {
-	return &ToolServer{name: name, tools: tools}
+// NewToolServer makes a server named name, serving the session sessionID,
+// offering tools.
+func NewToolServer(name, sessionID string, tools ...MCPTool) *ToolServer {
+	return &ToolServer{name: name, session: sessionID, tools: tools}
 }
 
 // Name is the server's name; the CLI exposes its tools as mcp__<name>__<tool>.
@@ -105,13 +116,16 @@ func (t *ToolServer) Handle(raw json.RawMessage) json.RawMessage {
 		var p struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
+			Meta      struct {
+				ToolUseID string `json:"claudecode/toolUseId"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(m.Params, &p); err != nil {
 			return reply(m.ID, nil, &rpcErr{Code: -32602, Message: "invalid params"})
 		}
 		for _, tl := range t.tools {
 			if tl.Name == p.Name {
-				text, isErr := tl.Call(p.Arguments)
+				text, isErr := tl.Call(ToolCall{SessionID: t.session, ToolUseID: p.Meta.ToolUseID}, p.Arguments)
 				return reply(m.ID, map[string]any{
 					"content": []map[string]any{{"type": "text", "text": text}},
 					"isError": isErr,

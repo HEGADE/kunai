@@ -153,13 +153,3 @@ func TestSchemaIsJSON(t *testing.T) {
 		t.Fatalf("schema: %v %v", err, v)
 	}
 }
-
-func TestWithPrompt(t *testing.T) {
-	if WithPrompt("") != PromptLine {
-		t.Fatal("empty other should be the chart line alone")
-	}
-	got := WithPrompt("You are in a worktree.")
-	if !strings.HasPrefix(got, PromptLine) || !strings.HasSuffix(got, "You are in a worktree.") {
-		t.Fatalf("composed: %q", got)
-	}
-}

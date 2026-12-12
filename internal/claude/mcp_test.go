@@ -7,10 +7,10 @@ import (
 )
 
 func testServer() *ToolServer {
-	return NewToolServer("kunai", MCPTool{
+	return NewToolServer("kunai", "sess-1", MCPTool{
 		Name: "echo", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`), AlwaysLoad: true,
-		Call: func(args json.RawMessage) (string, bool) {
-			return "got " + string(args), strings.Contains(string(args), "bad")
+		Call: func(c ToolCall, args json.RawMessage) (string, bool) {
+			return "got " + string(args) + " from " + c.SessionID + "/" + c.ToolUseID, strings.Contains(string(args), "bad")
 		},
 	})
 }
@@ -44,9 +44,9 @@ func TestToolServerSpeaksTheCLIsExchange(t *testing.T) {
 	if tl["name"] != "echo" || tl["_meta"].(map[string]any)["anthropic/alwaysLoad"] != true {
 		t.Fatalf("tools/list: %v", tl)
 	}
-	call := rpc(t, s, `{"method":"tools/call","params":{"name":"echo","arguments":{"a":1}},"jsonrpc":"2.0","id":2}`)
+	call := rpc(t, s, `{"method":"tools/call","params":{"name":"echo","arguments":{"a":1},"_meta":{"claudecode/toolUseId":"toolu_9","progressToken":2}},"jsonrpc":"2.0","id":2}`)
 	res := call["result"].(map[string]any)
-	if res["isError"] != false || !strings.Contains(res["content"].([]any)[0].(map[string]any)["text"].(string), `{"a":1}`) {
+	if res["isError"] != false || !strings.Contains(res["content"].([]any)[0].(map[string]any)["text"].(string), `{"a":1} from sess-1/toolu_9`) {
 		t.Fatalf("tools/call: %v", res)
 	}
 	bad := rpc(t, s, `{"method":"tools/call","params":{"name":"echo","arguments":{"bad":1}},"jsonrpc":"2.0","id":3}`)
