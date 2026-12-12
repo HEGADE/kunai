@@ -75,6 +75,13 @@ impl ChatState {
                             "thinking" if !b.text.trim().is_empty() => turn.blocks.push(Block::Thinking(b.text.trim().to_string())),
                             "tool_use" => {
                                 let input = b.input.clone().unwrap_or(Value::Null);
+                                // A chart that rendered is part of the reply, at
+                                // the place it was drawn; one in flight or refused
+                                // stays an ordinary step.
+                                if let Some(chart) = self.chart(&b.name, &input, &b.id) {
+                                    turn.blocks.push(Block::Chart(chart));
+                                    continue;
+                                }
                                 let step = self.step(&b.name, &input, &b.id);
                                 if matches!(b.name.as_str(), "Edit" | "MultiEdit" | "Write") {
                                     turn_edits.push((b.name.clone(), input));

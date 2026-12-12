@@ -26,6 +26,7 @@ impl ConversationView {
             // A run of diffs is its own row (RowKind::Changes); one reaching
             // here is drawn the same way, as a list of one.
             Block::Diff(_) => self.render_changes(ix, turn, block..block + 1, t, window, cx),
+            Block::Chart(c) => self.render_chart(ix, c.clone(), t, cx),
         }
     }
 

@@ -1728,6 +1728,7 @@ fn debug_dump(conv: &Conversation, status: ConnStatus) {
                 }
                 Block::Diff(d) => out.push_str(&format!("    diff: {} +{} -{}\n", d.path, d.added, d.removed)),
                 Block::Thinking(t) => out.push_str(&format!("    thinking: {:?}\n", t.chars().take(80).collect::<String>())),
+                Block::Chart(c) => out.push_str(&format!("    chart: {:?} {:?}\n", c.spec.kind, c.spec.title)),
             }
         }
     }

@@ -31,6 +31,7 @@ mod cards;
 mod sheet;
 mod pointer;
 mod userfold;
+mod chart;
 use rows::*;
 use cards::*;
 
@@ -133,6 +134,10 @@ pub struct ConversationView {
     user_open: HashSet<u64>,
     /// The changed-file row under the pointer, which shows its actions.
     file_hover: Option<(u64, u64)>,
+    /// The chart under the pointer and its hover slot, by tool call id.
+    chart_hover: Option<(String, usize)>,
+    /// Charts whose spec the reader opened, by tool call id.
+    chart_spec_open: HashSet<String>,
     /// When the current conversation arrived, so running clocks can tick
     /// between updates.
     received: Instant,
@@ -192,6 +197,8 @@ impl ConversationView {
             changes_all: HashSet::new(),
             user_open: HashSet::new(),
             file_hover: None,
+            chart_hover: None,
+            chart_spec_open: HashSet::new(),
             received: Instant::now(),
             sel: Rc::new(RefCell::new(Selection::default())),
             focus: OnceCell::new(),
