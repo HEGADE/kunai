@@ -23,6 +23,27 @@ pub struct Finding {
     pub project: String,
     pub call: i64,
     pub target: String,
+    /// The numbers the prose was written from (newer servers only): with
+    /// them the screen phrases a finding its own way, without them it shows
+    /// the server's words.
+    pub facts: Option<Facts>,
+}
+
+/// A finding's numbers. Which are set depends on the kind (see
+/// internal/usagestats/xray.go `Facts`); a missing one is zero.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Facts {
+    pub n: i64,
+    pub tokens: i64,
+    pub calls: i64,
+    pub compactions: i64,
+    pub threshold: i64,
+    pub idle: i64,
+    pub repeats: i64,
+    pub tool: String,
+    pub per_10k: f64,
+    pub types: std::collections::BTreeMap<String, i64>,
 }
 
 /// A rollup row (by project, model or session kind).
@@ -176,6 +197,9 @@ pub struct SessionXray {
     pub agents: Vec<AgentStat>,
     pub compactions: Vec<Compaction>,
     pub findings: Vec<Finding>,
+    /// Calls that rebuilt the cache over the session's life; the timeline's
+    /// flags mark runs of calls and so count fewer.
+    pub misses: i64,
     pub took_ms: i64,
 }
 

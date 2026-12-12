@@ -25,21 +25,21 @@
 pub mod palette;
 pub mod quota;
 pub mod report;
+mod toolbar;
 pub mod xray;
 
 use crate::api::Client;
 use crate::api::usage::{Machine, UsageReport};
 use quota::Quota;
-use crate::assets::icon;
 use crate::theme::{self, Theme};
 use crate::ui::conversation::spinner::Spinner;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, Hsla, IntoElement, Render, Rgba, SharedString, Task, Window,
-    deferred, div, prelude::*, px, svg,
+    AnyElement, Context, Entity, FontWeight, IntoElement, Render, Rgba, SharedString, Task, Window,
+    deferred, div, prelude::*, px,
 };
 use xray::XrayView;
 use palette::agent_color;
-use report::{Metric, PERIODS, compact, day_label, money, percent, signed_pct, tick, total_tokens};
+use report::{Metric, compact, day_label, money, percent, signed_pct, tick, total_tokens};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -114,12 +114,16 @@ pub struct UsageView {
     /// When the oldest report on screen was read (unix ms), for the button.
     read_at: i64,
     hover: Option<usize>,
-    menu: bool,
     /// Bumped by every load, so an answer to an older question is dropped.
     generation: u64,
     quota_generation: u64,
     tab: Tab,
     xray: Entity<XrayView>,
+    /// Which picker in the toolbar is open.
+    pick: Option<toolbar::Pick>,
+    /// The shell draws the toolbar in its own top bar; standalone (the
+    /// screens example) the view draws it itself.
+    hosted: bool,
     _load: Option<Task<()>>,
     _quota: Option<Task<()>>,
     _poll: Option<Task<()>>,
@@ -127,10 +131,6 @@ pub struct UsageView {
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-pub(crate) fn ico(name: &str, size: f32, color: impl Into<Hsla>) -> impl IntoElement {
-    svg().path(icon(name)).size(px(size)).flex_none().text_color(color)
 }
 
 /// "14:32", the time a reading was taken, in the machine's own zone.
@@ -152,6 +152,8 @@ impl UsageView {
         Self {
             tab: Tab::Report,
             xray,
+            pick: None,
+            hosted: false,
             client,
             machines: Vec::new(),
             picked: None,
@@ -163,7 +165,6 @@ impl UsageView {
             loading: true,
             read_at: 0,
             hover: None,
-            menu: false,
             generation: 0,
             quota_generation: 0,
             _load: None,
@@ -249,7 +250,7 @@ impl UsageView {
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
-            self.menu = false;
+            self.pick = None;
             self.load(false, cx);
             cx.notify();
         }
@@ -368,7 +369,7 @@ impl UsageView {
 
     fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.picked = Some(scope);
-        self.menu = false;
+        self.pick = None;
         self.sources.clear();
         self.quotas.clear();
         self.load(false, cx);
@@ -488,7 +489,7 @@ impl Render for UsageView {
             .bg(t.canvas)
             .text_color(t.text)
             .font_family(theme::SANS)
-            .child(self.header(&answered, &t, cx))
+            .when(!self.hosted, |d| d.child(self.toolbar(cx)))
             .child(match self.tab {
                 Tab::Report => div().id("usage-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().child(body).into_any_element(),
                 Tab::Xray => div().flex_1().min_w_0().min_h_0().child(self.xray.clone()).into_any_element(),
@@ -506,194 +507,6 @@ impl UsageView {
                 self.machines.iter().find(|m| m.id == id).map(Self::name_of).unwrap_or_else(|| "this machine".into())
             }
         }
-    }
-
-    fn header(&self, answered: &[&Source], t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut filters = div().flex().items_center().gap(px(8.)).flex_none();
-        // The page: the cost report, or X-ray's account of where it went.
-        filters = filters.child(seg_toggle(
-            "usage-tab",
-            &[("Report", self.tab == Tab::Report), ("X-ray", self.tab == Tab::Xray)],
-            cx.listener(|this, i: &usize, _, cx| this.set_tab(if *i == 0 { Tab::Report } else { Tab::Xray }, cx)),
-            t,
-        ));
-        if self.machines.len() > 1 {
-            let label = match self.scope() {
-                Scope::All => "All machines".to_string(),
-                Scope::One(id) => self.machines.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_default(),
-            };
-            let mut pick = div()
-                .id("usage-machine")
-                .relative()
-                .h(px(30.))
-                .pl(px(11.))
-                .pr(px(8.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(t.line)
-                .bg(t.box_bg)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk))
-                .child(ico("hard-drives", 14., t.text3))
-                .child(label)
-                .child(ico("caret-down", 12., t.text3))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.menu = !this.menu;
-                    cx.notify();
-                }));
-            if self.menu {
-                pick = pick.child(self.machine_menu(t, cx));
-            }
-            filters = filters.child(pick);
-        }
-        // The period as a segmented control: three choices, all visible.
-        let mut seg = div().flex().items_center().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(t.sunk);
-        for d in PERIODS {
-            let on = self.period == d;
-            seg = seg.child(
-                div()
-                    .id(SharedString::from(format!("period-{d}")))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(7.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(on, |s| s.bg(theme::calm().box_bg).text_color(theme::calm().text).shadow_sm())
-                    .when(!on, |s| s.text_color(theme::calm().text2).hover(|s| s.text_color(theme::calm().text)))
-                    .child(format!("Last {d} days"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.period = d;
-                        this.hover = None;
-                        // The report slices what it holds; X-ray asks again.
-                        if this.tab == Tab::Xray {
-                            this.load_xray(false, cx);
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        filters = filters.child(seg);
-        // Re-reading is an act, not a timer, and the label is an absolute
-        // time: a relative one would have to tick to stay true.
-        let (loading, read_at) = match self.tab {
-            Tab::Report => (self.loading, self.read_at),
-            Tab::Xray => {
-                let x = self.xray.read(cx);
-                (x.loading(), x.read_at())
-            }
-        };
-        let label = if loading {
-            "Reading\u{2026}".to_string()
-        } else if read_at > 0 {
-            format!("Read at {}", clock_of(read_at))
-        } else {
-            "Read again".to_string()
-        };
-        filters = filters.child(
-            div()
-                .id("usage-reload")
-                .h(px(30.))
-                .px(px(10.))
-                .rounded(px(9.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .text_color(t.text2)
-                .font_family(theme::MONO)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::calm().sunk).text_color(theme::calm().text))
-                .child(ico("arrows-clockwise", 14., t.text3))
-                .child(label)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let busy = match this.tab {
-                        Tab::Report => this.loading,
-                        Tab::Xray => this.xray.read(cx).loading(),
-                    };
-                    if !busy {
-                        this.load(true, cx);
-                    }
-                })),
-        );
-
-        // The header shares the content's column (the same width and padding
-        // as the body), so the title lines up with the cards; only the rule
-        // under it runs the full width.
-        let row = div()
-            .w_full()
-            .max_w(px(940.))
-            .mx_auto()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(24.))
-            .h(px(58.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("Usage"))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(t.text3)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(self.where_(answered)),
-                    ),
-            )
-            .child(filters);
-        div().flex_none().border_b_1().border_color(t.line).child(row)
-    }
-
-    fn machine_menu(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let scope = self.scope();
-        let mut items: Vec<(Scope, String)> = vec![(Scope::All, "All machines".into())];
-        for m in &self.machines {
-            let label = if m.is_self { format!("{} \u{b7} this machine", m.label) } else { m.label.clone() };
-            items.push((Scope::One(m.id.clone()), label));
-        }
-        let mut list = div()
-            .absolute()
-            .top(px(34.))
-            .left(px(0.))
-            .w(px(230.))
-            .p(px(4.))
-            .rounded(px(12.))
-            .bg(t.box_bg)
-            .border_1()
-            .border_color(t.line)
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = false;
-                cx.notify();
-            }));
-        for (i, (s, label)) in items.into_iter().enumerate() {
-            let on = s == scope;
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("machine-{i}")))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(theme::calm().sunk))
-                    .hover(|d| d.bg(theme::calm().sunk))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_scope(s.clone(), cx))),
-            );
-        }
-        deferred(list).priority(1)
     }
 
     fn band(&self, v: &View, today: jiff::civil::Date, t: &Theme) -> impl IntoElement {

@@ -1,6 +1,5 @@
 // The X-ray arithmetic, pure so it can be tested without a window: folding
-// several machines' reports into one, and a long timeline into the columns a
-// chart has room for.
+// several machines' reports into one, and counting.
 
 use crate::api::xray::{Finding, Point, Rollup, SessionStat, ToolStat, XrayReport};
 
@@ -82,33 +81,6 @@ pub fn merge(reports: &[(usize, &XrayReport)]) -> Fleet {
     f
 }
 
-/// At most `max` columns: consecutive points folded together, keeping the
-/// largest context (the peak is what a reader looks for), the summed cost,
-/// and whether any call in the group missed the cache or compacted.
-pub fn fold_points(points: &[Point], max: usize) -> Vec<Point> {
-    if points.len() <= max || max == 0 {
-        return points.to_vec();
-    }
-    let per = points.len().div_ceil(max);
-    points
-        .chunks(per)
-        .map(|g| {
-            let peak = g.iter().max_by_key(|p| p.context).unwrap_or(&g[0]);
-            Point {
-                call: g[0].call,
-                n: g.iter().map(|p| p.n.max(1)).sum(),
-                at: g[0].at,
-                context: peak.context,
-                cost: g.iter().map(|p| p.cost).sum(),
-                carried: g.iter().map(|p| p.carried).sum(),
-                tool: peak.tool.clone(),
-                miss: g.iter().any(|p| p.miss),
-                compact: g.iter().any(|p| p.compact),
-            }
-        })
-        .collect()
-}
-
 /// A session's name on screen: its title, else the start of its id.
 pub fn session_name(title: &str, id: &str) -> String {
     let t = title.trim();
@@ -117,20 +89,6 @@ pub fn session_name(title: &str, id: &str) -> String {
     }
     let short: String = id.chars().take(8).collect();
     if short.is_empty() { "Untitled session".into() } else { format!("Session {short}") }
-}
-
-/// A short label for a finding's kind, for the tag beside its dollars.
-pub fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "repeat_read" => "repeat reads",
-        "big_result" => "big result",
-        "long_context" => "long context",
-        "compacts_often" => "compactions",
-        "overhead" => "overhead",
-        "fanout" => "subagents",
-        "cache_miss" => "cache misses",
-        _ => "finding",
-    }
 }
 
 /// Counts with no thousands noise at a glance: 19765 -> "19,765".
@@ -149,13 +107,6 @@ pub fn count(n: i64) -> String {
 /// "1 call", "5,617 calls".
 pub fn plural(n: i64, one: &str) -> String {
     format!("{} {one}{}", count(n), if n == 1 { "" } else { "s" })
-}
-
-/// A cost as it may honestly be printed: work that cost nothing because its
-/// model has no published rate is "not priced", never "$0", which reads as
-/// free.
-pub fn priced(cost: f64, calls: i64) -> String {
-    if cost == 0. && calls > 0 { "not priced".into() } else { crate::ui::usage::report::money(cost) }
 }
 
 /// How many points of the timeline carry a mark, by kind, for the legend.
@@ -196,30 +147,12 @@ mod tests {
     }
 
     #[test]
-    fn folds_a_timeline_keeping_peaks_and_marks() {
-        let pts: Vec<Point> = (0..10)
-            .map(|i| Point { call: i, n: 1, context: i * 10, cost: 1., miss: i == 3, compact: i == 8, ..Default::default() })
-            .collect();
-        let f = fold_points(&pts, 4);
-        assert_eq!(f.len(), 4);
-        assert_eq!(f[0].context, 20);
-        assert_eq!(f[0].cost, 3.);
-        assert!(f[1].miss);
-        assert!(f[2].compact);
-        assert_eq!(f.iter().map(|p| p.n).sum::<i64>(), 10);
-        assert_eq!(fold_points(&pts, 20).len(), 10);
-    }
-
-    #[test]
     fn names_and_counts() {
         assert_eq!(session_name("  ", "34369e8e-2534"), "Session 34369e8e");
         assert_eq!(session_name("Fix it", "x"), "Fix it");
         assert_eq!(count(19765), "19,765");
         assert_eq!(count(976), "976");
-        assert_eq!(kind_label("cache_miss"), "cache misses");
         assert_eq!(plural(1, "call"), "1 call");
         assert_eq!(plural(2, "call"), "2 calls");
-        assert_eq!(priced(0., 3), "not priced");
-        assert_eq!(priced(0., 0), "$0");
     }
 }

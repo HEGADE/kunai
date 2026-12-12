@@ -90,6 +90,10 @@ pub fn progress(at: Instant, duration: Duration, ease: fn(f32) -> f32, cx: &App)
 
 /// Hover and press feedback: fast enough to feel attached to the pointer.
 pub const INSTANT: Duration = Duration::from_millis(90);
+/// How long the pointer rests on a ranked finding before the preview beside
+/// it follows: quick enough to read as following, slow enough that sweeping
+/// across the list to somewhere else does not flick through every one.
+pub const DWELL: Duration = Duration::from_millis(110);
 /// Small things changing state: a chip, a check mark replacing Copy.
 pub const QUICK: Duration = Duration::from_millis(160);
 /// Things arriving or leaving: a card, a menu, a toast.

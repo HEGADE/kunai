@@ -137,6 +137,12 @@ impl Shell {
                 }
             }
             strip.into_any_element()
+        } else if self.screen == Screen::Usage
+            && let Some(v) = self.usage_view.clone()
+        {
+            // The Usage screen's own controls ride in the bar, so the screen
+            // has one band of chrome rather than a bar over a header.
+            v.update(cx, |v, cx| v.toolbar(cx))
         } else {
             title_el.into_any_element()
         };
@@ -175,16 +181,18 @@ impl Shell {
 
         // Closed, the bar starts just after the rail, which holds the window
         // buttons and the expand button itself.
-        let left_pad = if self.collapsed { super::rail::bar_pad(window) } else { 16. };
+        let usage = self.screen == Screen::Usage && self.usage_view.is_some();
+        let left_pad = if self.collapsed { super::rail::bar_pad(window) } else if usage { 25. } else { 16. };
         // The empty part of the bar is the window's title bar: it drags.
         self.drag_area(div().id("topbar"), cx)
-            .h(px(54.))
+            .h(px(if usage { 64. } else { 54. }))
+            .when(usage, |d| d.border_b_1().border_color(theme::astra().line))
             .flex_none()
             .flex()
             .items_center()
             .gap(px(6.))
             .pl(px(left_pad))
-            .pr(px(14. + if crate::ui::wincontrols::SHOWN && !self.settings_open() { crate::ui::wincontrols::RESERVE } else { 0. }))
+            .pr(px(if usage { 20. } else { 14. } + if crate::ui::wincontrols::SHOWN && !self.settings_open() { crate::ui::wincontrols::RESERVE } else { 0. }))
             .child(left)
             .child(right)
             .into_any_element()

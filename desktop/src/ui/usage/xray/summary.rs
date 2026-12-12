@@ -1,17 +1,23 @@
-// The X-ray summary: the period's spend and what it was made of, the waste
-// ranked by dollars with a fix for each, the rollups, and the sessions that
-// cost the most. A finding about one session, and every top session, opens
-// that session's drill-down.
+// The X-ray summary: what to fix, ranked by what it cost. The ranking sits
+// beside a preview of the selected finding (its fix, the evidence drawn from
+// its session, the session it lives in), and under both the period's spend,
+// its breakdown and the sessions that cost the most.
+//
+// A finding measures attributed API cost. Findings overlap, so they are never
+// added up into a "savings" figure, and the ranking is the server's.
 
-use super::fold::{self, count, kind_label, plural, priced, session_name};
-use super::{Source, XrayView, column, waiting};
+use super::fold::{self, count, session_name};
+use super::ink::Ink;
+use super::parts::{glyph, mono, note, segment, sheet, tabs, tile, tint};
+use super::trace::{self, Focus};
+use super::words::{self, Card, date, pct, usd};
+use super::{DrillState, XrayView, waiting};
 use crate::api::xray::{Finding, SessionStat, XrayReport};
-use crate::theme::{self, Theme};
-use crate::ui::usage::report::{compact, money, percent};
-use crate::ui::usage::{card, card_head, ico, seg_toggle, tile};
-use gpui::{ClickEvent, Context, FontWeight, IntoElement, Rgba, SharedString, div, prelude::*, px};
+use crate::theme;
+use crate::ui::motion;
+use gpui::{ClickEvent, Context, FontWeight, IntoElement, KeyDownEvent, SharedString, div, prelude::*, px, relative};
 
-/// Which rollup the breakdown card shows.
+/// Which rollup the Breakdown tab shows.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum By {
     #[default]
@@ -21,448 +27,511 @@ pub(super) enum By {
     Kind,
 }
 
-/// The caption the Usage report puts under its headline, word for word: the
-/// number is not a bill, and saying so is part of the number.
-pub(super) const NOT_A_BILL: &str =
-    "What these tokens would have cost at API rates. It is not your bill: this work ran on subscriptions.";
+/// The estimate's caption, on both pages: the number is not a bill, and
+/// saying so is part of the number.
+pub(super) const NOT_A_BILL: &str = "This is an estimate at API prices, not a bill. Your sessions ran on subscriptions.";
+
+/// Rows the ranking shows before "Show more": as many as the preview is tall.
+const RANKED: usize = 7;
+const ROW_H: f32 = 62.;
 
 impl XrayView {
-    pub(super) fn summary_body(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let answered: Vec<(usize, &XrayReport)> =
-            self.sources.iter().enumerate().filter_map(|(i, s)| s.report.as_ref().map(|r| (i, r))).collect();
+    pub(super) fn summary_body(&mut self, k: &Ink, cx: &mut Context<Self>) -> gpui::Div {
+        let answered: Vec<(usize, &XrayReport)> = self.sources.iter().enumerate().filter_map(|(i, s)| s.report.as_ref().map(|r| (i, r))).collect();
         let fleet = fold::merge(&answered);
-        let mut body = column();
+        let mut body = div().flex().flex_col();
 
         let error = (!self.loading && !self.sources.is_empty() && answered.is_empty())
             .then(|| self.sources[0].error.clone())
             .map(|e| if e.is_empty() { "could not read X-ray".into() } else { e });
         if let Some(e) = error {
-            return body.child(div().my(px(24.)).text_size(px(13.)).text_color(t.del).child(e));
+            return body.child(div().my(px(24.)).text_size(px(13.)).text_color(k.a.danger).child(e));
         }
         if answered.is_empty() {
-            return body.child(waiting("xray-loading", "Reading transcripts\u{2026}".into(), t));
+            return body.child(waiting("xray-loading", "Reading transcripts\u{2026}".into(), k));
         }
         let r = &fleet.total;
         if r.scanning {
             let text = if fleet.findings.is_empty() {
                 "The first scan is still reading transcripts. Findings appear when it finishes."
             } else {
-                "Still reading transcripts \u{2014} these numbers are still growing."
+                "Still reading transcripts. These numbers are still growing."
             };
-            body = body.child(div().mb(px(4.)).child(waiting("xray-scanning", text.into(), t)));
+            body = body.child(waiting("xray-scanning", text.into(), k));
             if fleet.findings.is_empty() && r.spend == 0. {
                 return body;
             }
         }
-        let missing: Vec<(&str, bool)> =
-            self.sources.iter().filter(|s| s.report.is_none()).map(|s| (s.target.label.as_str(), s.older)).collect();
-        if let Some(note) = crate::ui::usage::report::missing_note(&missing) {
+        let missing: Vec<(&str, bool)> = self.sources.iter().filter(|s| s.report.is_none()).map(|s| (s.target.label.as_str(), s.older)).collect();
+        if let Some(text) = crate::ui::usage::report::missing_note(&missing) {
             body = body.child(
                 div()
-                    .mb(px(16.))
+                    .mt(px(16.))
                     .px(px(12.))
                     .py(px(9.))
                     .rounded(px(10.))
                     .border_1()
-                    .border_l_2()
-                    .border_color(t.ask)
-                    .bg(t.box_bg)
+                    .border_color(k.a.line)
+                    .bg(k.a.surface)
                     .text_size(px(12.5))
                     .line_height(px(19.))
-                    .text_color(t.text2)
-                    .child(note),
+                    .text_color(k.a.soft)
+                    .child(text),
             );
         }
         if r.calls == 0 && r.spend == 0. {
-            return body.child(
-                div()
-                    .mt(px(50.))
-                    .mx_auto()
-                    .max_w(px(420.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Nothing recorded yet"))
-                    .child(div().text_size(px(13.)).line_height(px(21.)).text_color(t.text2).text_center().child(format!(
-                        "No agent work in the last {} days. X-ray reads the same transcripts as the report, so it fills in on its own as soon as a session runs.",
-                        self.period
-                    ))),
-            );
-        }
-        let where_ = where_label(&self.sources);
-        body.child(self.band(r, t))
-            .child(split_card(r, t))
-            .child(self.findings_card(&fleet.findings, &fleet.sessions, t, cx))
-            .child(self.rollup_card(r, t, cx))
-            .child(self.sessions_card(&fleet.sessions, t, cx))
-            .child(foot(r, &where_, t))
-    }
-
-    fn band(&self, r: &XrayReport, t: &Theme) -> impl IntoElement {
-        let hero = card(t)
-            .mb(px(0.))
-            .flex_1()
-            .min_w_0()
-            .child(div().font_family(theme::MONO).text_size(px(10.5)).text_color(t.text3).child("WHERE YOUR TOKENS WENT"))
-            .child(div().mt(px(8.)).font_family(theme::MONO).text_size(px(42.)).line_height(px(46.)).child(money(r.spend)))
-            .child(div().mt(px(9.)).font_family(theme::MONO).text_size(px(12.5)).text_color(t.text3).child(format!(
-                "{} session{} \u{b7} {} calls \u{b7} last {} days",
-                count(r.sessions),
-                if r.sessions == 1 { "" } else { "s" },
-                count(r.calls),
+            return body.child(self.lead(r, k)).child(div().mt(px(30.)).text_size(px(14.)).line_height(px(22.)).text_color(k.a.soft).child(format!(
+                "No agent work in the last {} days. X-ray reads the same transcripts as the report, so it fills in on its own as soon as a session runs.",
                 self.period
-            )))
-            .child(div().flex_1().min_h(px(12.)))
-            .child(div().mt(px(14.)).max_w(px(400.)).text_size(px(12.5)).line_height(px(19.)).text_color(t.text2).child(NOT_A_BILL));
-        let carried_share = if r.read > 0. { percent(r.carried / r.read) } else { "0%".into() };
-        let sub_share = if r.spend > 0. { percent(r.subagents / r.spend) } else { "0%".into() };
-        let tiles = div()
-            .w(px(330.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(tile("Carried tool results", money(r.carried), format!("{carried_share} of cache reads re-read old results"), t))
-            .child(tile("Subagents", money(r.subagents), format!("{sub_share} of the spend"), t));
-        div().flex().gap(px(14.)).mb(px(14.)).child(hero).child(tiles)
-    }
-
-    fn findings_card(
-        &self,
-        findings: &[(usize, Finding)],
-        sessions: &[(usize, SessionStat)],
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let spend = self.sources.iter().filter_map(|s| s.report.as_ref()).map(|r| r.spend).sum::<f64>();
-        let mut c = card(t).child(card_head("What to fix", Some("ranked by what it cost"), t));
-        if findings.is_empty() {
-            return c.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(t.text2)
-                    .child("Nothing stood out in this period: no repeated reads, oversized results or runaway contexts worth a change."),
-            );
+            )));
         }
-        for (i, (src, f)) in findings.iter().enumerate() {
-            // The drill-down is titled with the session's name, not the
-            // finding's, while its own answer loads.
-            let name = sessions
-                .iter()
-                .find(|(s, x)| s == src && x.id == f.session)
-                .map(|(_, x)| session_name(&x.title, &x.id))
-                .unwrap_or_else(|| session_name("", &f.session));
-            let open = (!f.session.is_empty()).then(|| (*src, f.session.clone(), name));
-            let share = if spend > 0. { Some(f.dollars / spend) } else { None };
-            c = c.child(finding_row(SharedString::from(format!("xf-{i}")), f, share, i == 0, open.is_some(), t).when_some(
-                open,
-                |row, (src, id, title)| {
-                    row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_session(src, id.clone(), title.clone(), false, cx)
-                    }))
-                },
+        if self.selected >= fleet.findings.len() {
+            self.selected = 0;
+        }
+        if let Some((src, f)) = fleet.findings.get(self.selected) {
+            let (src, id) = (*src, f.session.clone());
+            self.ensure_preview(src, &id, cx);
+        }
+        body = body.child(self.lead(r, k));
+        body = if fleet.findings.is_empty() {
+            body.child(
+                div()
+                    .pb(px(8.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(k.a.soft)
+                    .child("Nothing stood out in this period: no repeated reads, oversized results or runaway contexts worth a change."),
+            )
+        } else {
+            body.child(div().flex().gap(px(28.)).items_start().child(self.ranking(&fleet.findings, k, cx)).child(self.preview_sheet(
+                &fleet.findings,
+                &fleet.sessions,
+                k,
+                cx,
+            )))
+        };
+        let right =
+            (r.scanned_at > 0).then(|| div().text_size(px(12.5)).text_color(k.a.muted).child(format!("Read {}", date(r.scanned_at, true))).into_any_element());
+        let this = cx.entity().downgrade();
+        let pick = move |i: usize, _: &mut gpui::Window, cx: &mut gpui::App| {
+            let _ = this.update(cx, |v, cx| {
+                v.sum_tab = i;
+                cx.notify();
+            });
+        };
+        let n = fleet.sessions.len();
+        body = body
+            .child(div().mt(px(23.)).child(tabs(
+                "xray-sum-tab",
+                &[("Spend", None), ("Breakdown", None), ("Top sessions", Some(n))],
+                self.sum_tab,
+                right,
+                pick,
+                k,
+            )))
+            .child(match self.sum_tab {
+                0 => spend(r, k).into_any_element(),
+                1 => self.breakdown(r, k, cx).into_any_element(),
+                _ => self.top_sessions(&fleet.sessions, k, cx).into_any_element(),
+            });
+        if r.unpriced > 0 {
+            body = body.child(note(
+                format!("{} used unpriced models. They count toward calls and are excluded from the API estimate.", fold::plural(r.unpriced, "call")),
+                k,
             ));
         }
-        c
+        body
     }
 
-    fn rollup_card(&self, r: &XrayReport, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let by = self.by;
-        let toggle = seg_toggle(
-            "xray-by",
-            &[("Project", by == By::Project), ("Model", by == By::Model), ("Tool", by == By::Tool), ("Kind", by == By::Kind)],
-            cx.listener(|this, i: &usize, _, cx| {
-                this.by = match i {
-                    0 => By::Project,
-                    1 => By::Model,
-                    2 => By::Tool,
-                    _ => By::Kind,
-                };
-                cx.notify();
-            }),
-            t,
-        );
-        let mut table = div().flex().flex_col();
-        match by {
-            By::Tool => {
-                // A tool's cost is what its results cost by staying in
-                // context: re-read on every later call until a compaction.
-                let total: f64 = r.by_tool.iter().map(|x| x.carried).sum();
-                table = table.child(row(div().child("TOOL"), "CARRIED", Some((0., "SHARE".into())), &["CALLS", "ERRORS"], true, t));
-                for x in &r.by_tool {
-                    let f = if total > 0. { x.carried / total } else { 0. };
-                    table = table.child(row(
-                        name_cell(&x.name),
-                        &money(x.carried),
-                        Some((f, percent(f))),
-                        &[&count(x.calls), &if x.errors > 0 { count(x.errors) } else { "\u{2014}".into() }],
-                        false,
-                        t,
-                    ));
-                }
-            }
-            _ => {
-                let (head, rows) = match by {
-                    By::Project => ("PROJECT", &r.by_project),
-                    By::Model => ("MODEL", &r.by_model),
-                    _ => ("KIND", &r.by_kind),
-                };
-                let sessions = by != By::Model;
-                let cols: &[&str] = if sessions { &["CALLS", "SESSIONS"] } else { &["CALLS"] };
-                table = table.child(row(div().child(head), "COST", Some((0., "SHARE".into())), cols, true, t));
-                for x in rows.iter() {
-                    let f = if r.spend > 0. { x.cost / r.spend } else { 0. };
-                    // Work on a model with no published rate is "not priced",
-                    // never $0, which would read as free.
-                    let unpriced = x.cost == 0. && x.calls > 0;
-                    let cost = priced(x.cost, x.calls);
-                    let pct = if unpriced { "\u{2014}".to_string() } else { percent(f) };
-                    let calls = count(x.calls);
-                    let ses = count(x.sessions);
-                    let cells: Vec<&str> = if sessions { vec![&calls, &ses] } else { vec![&calls] };
-                    table = table.child(row(name_cell(&x.name), &cost, Some((f, pct)), &cells, false, t));
-                }
-            }
-        }
-        let hint = match by {
-            By::Tool => "what each tool's results cost by being re-read later",
-            By::Kind => "ordinary sessions, loops, reviews",
-            _ => "",
+    /// "What to fix" and, on the right, the period's estimate.
+    fn lead(&self, r: &XrayReport, k: &Ink) -> impl IntoElement {
+        let figure = |n: String, word: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(mono(n, 14., FontWeight::MEDIUM, k.a.ink))
+                .child(div().text_size(px(14.)).text_color(k.a.soft).child(word.to_string()))
         };
-        card(t)
+        div()
+            .h(px(120.))
+            .pb(px(25.))
+            .flex()
+            .justify_between()
+            .items_end()
+            .gap(px(24.))
+            .child(
+                div().flex().flex_col().child(div().font_family(theme::SERIF).text_size(px(40.)).line_height(px(46.)).child("What to fix")).child(
+                    div().text_size(px(13.5)).line_height(px(20.)).text_color(k.a.soft).child("Ranked by cost. Findings can overlap, and savings vary."),
+                ),
+            )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .mb(px(12.))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text2).child("Breakdown"))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(t.text3).child(hint))
-                    .child(toggle),
+                    .flex_col()
+                    .items_end()
+                    .child(
+                        div()
+                            .mb(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(mono(usd(r.spend), 24., FontWeight::MEDIUM, k.a.ink).line_height(px(32.)))
+                            .child(div().mx(px(3.)).w(px(1.)).h(px(15.)).bg(k.a.line))
+                            .child(figure(count(r.sessions), if r.sessions == 1 { "session" } else { "sessions" }))
+                            .child(super::parts::sep(k))
+                            .child(figure(count(r.calls), if r.calls == 1 { "call" } else { "calls" })),
+                    )
+                    .child(div().text_size(px(13.)).text_color(k.a.muted).child(NOT_A_BILL)),
             )
-            .child(table)
     }
 
-    fn sessions_card(&self, sessions: &[(usize, SessionStat)], t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut c = card(t).child(card_head("Top sessions", Some("the whole session, opened to see each call"), t));
-        for (i, (src, s)) in sessions.iter().take(12).enumerate() {
-            let name = session_name(&s.title, &s.id);
-            let mut meta = vec![s.project.clone(), s.model.clone(), plural(s.calls, "call")];
-            meta.retain(|m| !m.is_empty());
-            if s.max_context > 0 {
-                meta.push(format!("peak {}", compact(s.max_context as f64)));
+    fn ranking(&self, findings: &[(usize, Finding)], k: &Ink, cx: &mut Context<Self>) -> impl IntoElement {
+        let spend = self.sources.iter().filter_map(|s| s.report.as_ref()).map(|r| r.spend).sum::<f64>();
+        let shown = if self.all_findings { findings.len() } else { findings.len().min(RANKED) };
+        let sel = self.selected;
+        let mut list = div().id("xray-ranks").track_focus(&self.rank_focus).flex().flex_col().on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+            let n = if this.all_findings { usize::MAX } else { RANKED };
+            match e.keystroke.key.as_str() {
+                "down" => this.select((this.selected + 1).min(n.min(this.findings_len()).saturating_sub(1)), cx),
+                "up" => this.select(this.selected.saturating_sub(1), cx),
+                "enter" => this.open_selected(cx),
+                _ => return,
             }
-            if s.compactions > 0 {
-                meta.push(format!("{} compaction{}", s.compactions, if s.compactions == 1 { "" } else { "s" }));
-            }
-            if s.subagents > 0 {
-                meta.push(format!("{} subagent{}", s.subagents, if s.subagents == 1 { "" } else { "s" }));
-            }
-            let (src, id, title) = (*src, s.id.clone(), name.clone());
-            c = c.child(
+            cx.stop_propagation();
+        }));
+        for (i, (_, f)) in findings.iter().take(shown).enumerate() {
+            let c = words::card(f, self.period);
+            let on = i == sel;
+            // A hairline between two rows, unless either is the selected one.
+            let rule = i > 0 && !on && i - 1 != sel;
+            let (fill, glyph_ink) = if on { (k.a.surface, k.tag) } else { tint(c.tone, k) };
+            let hover = k.a.hover;
+            list = list.child(
                 div()
-                    .id(SharedString::from(format!("xs-{i}")))
+                    .id(SharedString::from(format!("xr-rank-{i}")))
+                    .relative()
+                    .h(px(ROW_H))
+                    .flex_none()
+                    .px(px(13.))
+                    .rounded(px(12.))
                     .flex()
                     .items_center()
-                    .gap(px(14.))
-                    .mx(px(-8.))
-                    .px(px(8.))
-                    .py(px(9.))
-                    .rounded(px(8.))
-                    .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                    .gap(px(13.))
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme::calm().sunk))
+                    .when(on, |d| d.bg(k.focus))
+                    .when(!on, move |d| d.hover(move |s| s.bg(hover)))
+                    .when(rule, |d| d.child(div().absolute().top_0().left(px(60.)).right(px(12.)).h(px(1.)).bg(k.a.line)))
+                    .child(tile(c.icon, (fill, glyph_ink), 34., 10., 19.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.))
-                            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
-                            .child(
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(11.))
-                                    .text_color(t.text3)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(meta.join(" \u{b7} ")),
-                            ),
+                            .child(div().text_size(px(14.5)).line_height(px(21.)).font_weight(FontWeight::MEDIUM).truncate().child(c.name.clone()))
+                            .child(div().mt(px(2.)).text_size(px(12.5)).line_height(px(18.)).text_color(k.a.muted).truncate().child(c.sub.clone())),
                     )
-                    .child(div().w(px(96.)).flex_none().flex().justify_end().font_family(theme::MONO).text_size(px(14.)).child(priced(s.cost, s.calls)))
-                    .child(ico("caret-right", 13., t.text3))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_session(src, id.clone(), title.clone(), false, cx))),
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .child(mono(usd(f.dollars), 15., FontWeight::MEDIUM, k.a.ink).line_height(px(20.)))
+                            .child(mono(pct(f.dollars, spend), 13., FontWeight::NORMAL, k.a.muted).line_height(px(18.))),
+                    )
+                    .child(glyph(if on { "x-right-b" } else { "x-right" }, 15., if on { k.tag } else { k.a.muted }))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if !*over {
+                            this._dwell = None;
+                            return;
+                        }
+                        // The preview follows a pointer that rests, not one passing through.
+                        this._dwell = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(motion::DWELL).await;
+                            let _ = this.update(cx, |this, cx| this.select(i, cx));
+                        }));
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.focus(&this.rank_focus, cx);
+                        this.selected = i;
+                        this.open_selected(cx);
+                    })),
             );
         }
-        if sessions.is_empty() {
-            c = c.child(div().text_size(px(12.5)).text_color(t.text2).child("No sessions in this period."));
+        if findings.len() > RANKED {
+            let label = if self.all_findings { "Show fewer".to_string() } else { format!("Show {} more", findings.len() - RANKED) };
+            list = list.child(
+                div()
+                    .id("xr-rank-more")
+                    .mt(px(6.))
+                    .h(px(38.))
+                    .px(px(13.))
+                    .rounded(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(k.a.soft)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::astra().hover))
+                    .child(label)
+                    .child(glyph(if self.all_findings { "x-up" } else { "x-down" }, 14., k.a.muted))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.all_findings = !this.all_findings;
+                        if !this.all_findings && this.selected >= RANKED {
+                            this.selected = 0;
+                        }
+                        cx.notify();
+                    })),
+            );
         }
-        c
+        div().w(relative(0.41)).flex_none().child(list)
     }
-}
 
-/// "this machine", the one machine's name, or "3 machines".
-fn where_label(sources: &[Source]) -> String {
-    match sources.len() {
-        0 | 1 => sources.first().map(|s| s.target.label.clone()).unwrap_or_else(|| "this machine".into()),
-        n => format!("{n} machines"),
+    fn findings_len(&self) -> usize {
+        self.sources.iter().filter_map(|s| s.report.as_ref()).map(|r| r.findings.len()).sum()
     }
-}
 
-/// What the spend was made of: one bar in four greys (no hue: these are
-/// kunai's own numbers, not somebody else's product), every part named
-/// and repeated as text.
-fn split_card(r: &XrayReport, t: &Theme) -> impl IntoElement {
-    let parts: [(&str, f64, Rgba, &str); 4] = [
-        ("Fresh input", r.fresh, t.line_strong, "new text"),
-        ("Cache writes", r.write, t.text3, "stored to re-read"),
-        ("Cache reads", r.read, t.text2, "re-read each call"),
-        ("Output", r.output, t.text, "written"),
-    ];
-    let total = parts.iter().map(|p| p.1).sum::<f64>();
-    let mut bar = div().flex().gap(px(2.)).h(px(9.)).mb(px(15.));
-    let mut legend = div().flex().gap(px(18.));
-    for (label, v, color, what) in parts {
-        let share = if total > 0. { v / total } else { 0. };
-        if share > 0. {
-            bar = bar.child(div().h_full().rounded(px(5.)).bg(color).flex_basis(gpui::relative(share.max(0.012) as f32)));
+    fn select(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.selected != i {
+            self.selected = i;
+            cx.notify();
         }
-        legend = legend.child(
+    }
+
+    /// Opens the selected finding's session with that finding pinned.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let answered: Vec<(usize, &XrayReport)> = self.sources.iter().enumerate().filter_map(|(i, s)| s.report.as_ref().map(|r| (i, r))).collect();
+        let fleet = fold::merge(&answered);
+        let Some((src, f)) = fleet.findings.get(self.selected).cloned() else {
+            return;
+        };
+        if f.session.is_empty() {
+            return;
+        }
+        let title = fleet
+            .sessions
+            .iter()
+            .find(|(s, x)| *s == src && x.id == f.session)
+            .map(|(_, x)| session_name(&x.title, &x.id))
+            .unwrap_or_else(|| session_name("", &f.session));
+        self.open_session(src, f.session.clone(), title, Some(f), false, cx);
+    }
+
+    fn preview_sheet(&self, findings: &[(usize, Finding)], sessions: &[(usize, SessionStat)], k: &Ink, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((src, f)) = findings.get(self.selected) else {
+            return div();
+        };
+        let c: Card = words::card(f, self.period);
+        let fan = f.kind == "fanout";
+        let ready = self.preview.as_ref().filter(|p| p.source == *src && p.id == f.session).and_then(|p| match &p.state {
+            DrillState::Ready(s) => Some(s.clone()),
+            _ => None,
+        });
+        let failed = self.preview.as_ref().is_some_and(|p| p.source == *src && p.id == f.session && matches!(p.state, DrillState::Failed(_)));
+        let graph = match (&ready, f.session.is_empty()) {
+            (_, true) => None,
+            (Some(s), _) if fan => Some(trace::agent_bars(s.clone(), *k).w_full().h(px(145.)).into_any_element()),
+            (Some(s), _) => Some(trace::compact(s.clone(), Focus::Finding(Box::new(f.clone())), *k).w_full().h(px(145.)).into_any_element()),
+            (None, _) if failed => Some(
+                div()
+                    .h(px(145.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.5))
+                    .text_color(k.a.muted)
+                    .child("This session could not be read for a preview.")
+                    .into_any_element(),
+            ),
+            (None, _) => {
+                Some(div().h(px(145.)).flex().items_center().child(waiting("xr-preview-wait", "Reading this session\u{2026}".into(), k)).into_any_element())
+            }
+        };
+        let proof = div()
+            .mt_auto()
+            .mx(px(26.))
+            .mb(px(18.))
+            .when_some(graph, |d, g| {
+                d.child(
+                    div()
+                        .mb(px(6.))
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(if fan { "Cost by subagent" } else { "Context per call" })
+                        .child(div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(k.a.muted).child(if fan {
+                            "Ranked by cost"
+                        } else {
+                            "Whole session"
+                        })),
+                )
+                .child(g)
+            })
+            .when(!c.proof.is_empty(), |d| d.child(div().mt(px(9.)).text_size(px(12.5)).line_height(px(18.)).text_color(k.a.soft).child(c.proof.clone())));
+        let session = (!f.session.is_empty()).then(|| {
+            let found = sessions.iter().find(|(s, x)| s == src && x.id == f.session).map(|(_, x)| x);
+            let name = found.map(|x| session_name(&x.title, &x.id)).unwrap_or_else(|| session_name("", &f.session));
+            let project = found.map(|x| x.project.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| f.project.clone());
+            let control = k.a.control;
             div()
+                .id("xr-open")
+                .h(px(68.))
+                .flex_none()
+                .pl(px(25.))
+                .pr(px(22.))
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .bg(k.a.shelf)
+                .border_t_1()
+                .border_color(k.a.line)
+                .cursor_pointer()
+                .hover(move |s| s.bg(control))
+                .child(tile("a-folder", (k.a.surface, k.neutral.1), 34., 10., 19.).border_1().border_color(k.a.line))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(13.5)).line_height(px(21.)).font_weight(FontWeight::MEDIUM).truncate().child(name))
+                        .child(mono(project, 12., FontWeight::NORMAL, k.a.muted).line_height(px(18.))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(k.a.soft)
+                        .child("View session")
+                        .child(glyph("x-arrow", 18., k.a.soft)),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_selected(cx)))
+        });
+        sheet(k)
+            .flex_1()
+            .min_w_0()
+            .h(px(RANKED as f32 * ROW_H))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(26.))
+                    .pt(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().font_family(theme::SERIF).text_size(px(29.)).line_height(px(36.)).child(c.action.clone()))
+                    .child(div().text_size(px(14.5)).line_height(px(22.)).text_color(k.a.soft).child(c.fix.clone())),
+            )
+            .child(proof)
+            .children(session)
+    }
+
+    fn top_sessions(&self, sessions: &[(usize, SessionStat)], k: &Ink, cx: &mut Context<Self>) -> impl IntoElement {
+        super::tables::top_sessions(sessions, k, cx)
+    }
+}
+
+/// What the spend was made of: one bar in three neutrals and the context
+/// blue, every part named and repeated as text (the width is proportional to
+/// the dollars; the figures are printed independently of it).
+fn spend(r: &XrayReport, k: &Ink) -> impl IntoElement {
+    let parts = [
+        ("Fresh input", r.fresh, k.light, "New text"),
+        ("Cache writes", r.write, k.meas, "Stored for later"),
+        ("Cache reads", r.read, k.plot, "Reread on each call"),
+        ("Output", r.output, k.bold, "Generated text"),
+    ];
+    let mut bar = div().flex().gap(px(3.)).h(px(10.));
+    let mut keys = div().mt(px(16.)).flex();
+    for (i, (label, v, color, what)) in parts.into_iter().enumerate() {
+        if v > 0. {
+            bar = bar.child(div().h_full().rounded(px(3.)).bg(color).flex_basis(relative(0.)).flex_grow(v as f32).flex_shrink(1.).min_w(px(2.)));
+        }
+        keys = keys.child(
+            div()
+                .id(SharedString::from(format!("xr-spend-{i}")))
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(4.))
+                .tooltip(move |_, cx| crate::ui::tip::tip(label, Some(what.into()), cx))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
-                        .text_size(px(12.5))
-                        .text_color(t.text2)
-                        .child(div().size(px(9.)).flex_none().rounded(px(3.)).bg(color))
+                        .gap(px(8.))
+                        .text_size(px(13.5))
+                        .text_color(k.a.soft)
+                        .child(div().size(px(9.)).flex_none().rounded(px(2.5)).bg(color))
                         .child(label),
                 )
-                .child(div().font_family(theme::MONO).text_size(px(18.)).child(money(v)))
-                .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(t.text3).child(format!("{} \u{b7} {what}", percent(share)))),
+                .child(div().flex().items_baseline().gap(px(9.)).child(mono(usd(v), 19., FontWeight::MEDIUM, k.a.ink).line_height(px(26.))).child(mono(
+                    pct(v, r.spend),
+                    12.5,
+                    FontWeight::NORMAL,
+                    k.a.muted,
+                ))),
         );
     }
-    let carried = if r.read > 0. {
-        format!(
-            "Of the cache reads, {} ({}) was re-reading earlier tool results that stayed in context.",
-            money(r.carried),
-            percent(r.carried / r.read)
-        )
-    } else {
-        String::new()
-    };
-    card(t)
-        .child(card_head("What the spend was made of", Some("share of dollars"), t))
-        .child(bar)
-        .child(legend)
-        .when(!carried.is_empty(), |c| c.child(div().mt(px(12.)).text_size(px(12.)).line_height(px(18.)).text_color(t.text3).child(carried)))
-}
-
-/// One finding: the dollars, then the claim, the evidence and the fix, each
-/// on its own line so the eye can run down any one of them.
-pub(super) fn finding_row(id: SharedString, f: &Finding, share: Option<f64>, first: bool, link: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
-    let left = div()
-        .w(px(104.))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .child(div().font_family(theme::MONO).text_size(px(16.)).child(money(f.dollars)))
-        .children(share.map(|s| {
-            div().font_family(theme::MONO).text_size(px(10.5)).text_color(t.text3).child(format!("{} of spend", percent(s)))
-        }))
-        .child(div().font_family(theme::MONO).text_size(px(10.5)).text_color(t.text3).child(kind_label(&f.kind)));
-    let label = |s: &str| div().w(px(30.)).flex_none().font_family(theme::MONO).text_size(px(10.)).pt(px(2.)).text_color(t.text3).child(s.to_string());
-    let line = |tag: &str, text: &str, color: Rgba| {
+    let fact = |icon: &str, label: &str, v: f64, share: String| {
         div()
             .flex()
-            .gap(px(6.))
-            .child(label(tag))
-            .child(div().flex_1().min_w_0().text_size(px(12.5)).line_height(px(19.)).text_color(color).child(text.to_string()))
+            .items_center()
+            .gap(px(8.))
+            .child(glyph(icon, 16., k.a.muted))
+            .child(label.to_string())
+            .child(mono(usd(v), 13.5, FontWeight::MEDIUM, k.a.ink))
+            .child(div().text_size(px(13.)).text_color(k.a.muted).child(share))
     };
-    let right = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(5.))
-        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).line_height(px(19.)).child(f.title.clone()))
-        .when(!f.evidence.is_empty(), |d| d.child(line("SEEN", &f.evidence, t.text2)))
-        .when(!f.fix.is_empty(), |d| d.child(line("FIX", &f.fix, t.text)));
-    div()
-        .id(id)
-        .flex()
-        .gap(px(14.))
-        .mx(px(-8.))
-        .px(px(8.))
-        .py(px(12.))
-        .rounded(px(8.))
-        .when(!first, |d| d.border_t_1().border_color(t.line))
-        .when(link, |d| d.cursor_pointer().hover(|d| d.bg(theme::calm().sunk)))
-        .child(left)
-        .child(right)
-        .when(link, |d| d.child(div().pt(px(2.)).child(ico("caret-right", 13., t.text3))))
+    div().mt(px(22.)).child(bar).child(keys).child(
+        div()
+            .mt(px(20.))
+            .pt(px(15.))
+            .border_t_1()
+            .border_color(k.a.line)
+            .flex()
+            .flex_wrap()
+            .gap(px(28.))
+            .text_size(px(13.5))
+            .text_color(k.a.soft)
+            .child(fact("x-box", "Carried tool results", r.carried, format!("{} of cache reads", pct(r.carried, r.read))))
+            .child(fact("x-agents", "Subagents", r.subagents, format!("{} of spend", pct(r.subagents, r.spend)))),
+    )
 }
 
-pub(super) fn name_cell(name: &str) -> gpui::Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name.to_string())
-}
-
-/// A table row in the Usage report's shape: a name, a money column, an
-/// optional share bar with its percent, then plain number columns.
-pub(super) fn row(name: gpui::Div, money: &str, share: Option<(f64, String)>, cols: &[&str], head: bool, t: &Theme) -> impl IntoElement {
-    let text = if head { t.text3 } else { t.text };
-    let mut r = div()
-        .flex()
-        .items_center()
-        .gap(px(14.))
-        .py(px(if head { 0. } else { 7. }))
-        .pb(px(8.))
-        .when(!head, |d| d.border_t_1().border_color(theme::calm().line))
-        .font_family(if head { theme::MONO } else { theme::SANS })
-        .text_size(px(if head { 10.5 } else { 12.5 }))
-        .text_color(text)
-        .child(name.flex_1().min_w_0().when(!head, |d| d.font_family(theme::MONO)))
-        .child(div().w(px(100.)).flex_none().flex().justify_end().font_family(theme::MONO).child(money.to_string()));
-    if let Some((f, pct)) = share {
-        let mut el = div().w(px(150.)).flex_none().flex().items_center().gap(px(8.)).font_family(theme::MONO).text_color(if head { t.text3 } else { t.text2 });
-        if !head {
-            el = el.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(5.))
-                    .rounded(px(3.))
-                    .bg(t.sunk)
-                    .overflow_hidden()
-                    .child(div().h_full().w(gpui::relative(f.clamp(0., 1.) as f32)).bg(t.text3)),
-            );
-        }
-        r = r.child(el.child(div().w(px(52.)).flex_none().flex().justify_end().child(pct)));
+impl XrayView {
+    fn breakdown(&self, r: &XrayReport, k: &Ink, cx: &mut Context<Self>) -> impl IntoElement {
+        let by = self.by;
+        let this = cx.entity().downgrade();
+        let seg = segment(
+            "xr-by",
+            &[("Project", None), ("Model", None), ("Tool", None), ("Kind", None)],
+            by as usize,
+            true,
+            move |i, _, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    v.by = match i {
+                        0 => By::Project,
+                        1 => By::Model,
+                        2 => By::Tool,
+                        _ => By::Kind,
+                    };
+                    cx.notify();
+                });
+            },
+            k,
+        );
+        super::tables::breakdown(r, by, seg.into_any_element(), k)
     }
-    for c in cols {
-        r = r.child(div().w(px(76.)).flex_none().flex().justify_end().font_family(theme::MONO).text_color(t.text3).child(c.to_string()));
-    }
-    r
-}
-
-fn foot(r: &XrayReport, where_: &str, t: &Theme) -> impl IntoElement {
-    let mut text = format!("Read from {} session{} on {where_}.", count(r.sessions), if r.sessions == 1 { "" } else { "s" });
-    if r.unpriced > 0 {
-        text.push_str(&format!(
-            " {} call{} ran on a model with no published rate: counted, not costed.",
-            count(r.unpriced),
-            if r.unpriced == 1 { "" } else { "s" }
-        ));
-    }
-    div().mt(px(4.)).px(px(2.)).text_size(px(12.)).line_height(px(18.)).text_color(t.text3).child(text)
 }

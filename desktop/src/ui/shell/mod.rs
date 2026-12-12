@@ -1498,7 +1498,20 @@ impl Shell {
         let client = self.view_client.clone();
         match screen {
             Screen::Usage => {
-                let v = self.usage_view.get_or_insert_with(|| cx.new(|cx| UsageView::new(client, cx))).clone();
+                let v = self
+                    .usage_view
+                    .get_or_insert_with(|| {
+                        let v = cx.new(|cx| {
+                            let mut v = UsageView::new(client, cx);
+                            v.set_hosted();
+                            v
+                        });
+                        // Its toolbar is drawn in this bar, so it is redrawn
+                        // whenever the screen changes.
+                        cx.observe(&v, |_, _, cx| cx.notify()).detach();
+                        v
+                    })
+                    .clone();
                 v.update(cx, |v, cx| v.refresh(cx));
             }
             Screen::Reviews => {

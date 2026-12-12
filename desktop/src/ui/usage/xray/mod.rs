@@ -16,17 +16,24 @@
 // server says it is still scanning.
 
 pub(crate) mod fold;
+mod ink;
+mod parts;
 mod session;
 mod summary;
+mod tables;
+mod trace;
+mod words;
 
 use crate::api::Client;
-use crate::api::xray::{SessionXray, XrayReport};
-use crate::theme::{self, Theme};
+use crate::api::xray::{Finding, SessionXray, XrayReport};
+use crate::theme;
 use crate::ui::conversation::spinner::Spinner;
-use gpui::{Context, IntoElement, Render, Task, Window, div, prelude::*, px};
+use gpui::{Context, FocusHandle, IntoElement, Render, ScrollHandle, Task, Window, div, point, prelude::*, px};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use trace::Focus;
 
 /// How long a summary is reused: the server rebuilds its index at most this
 /// often, so asking sooner cannot return anything newer.
@@ -88,8 +95,17 @@ struct Source {
 
 enum DrillState {
     Loading,
-    Ready(Box<SessionXray>),
+    Ready(Rc<SessionXray>),
     Failed(String),
+}
+
+/// Which finding is open on the session page: one of the session's own, or
+/// the summary's finding when the session has no whole-session twin of it
+/// (prompt overhead is counted per period, so it is shown scoped as such).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Active {
+    Session(usize),
+    Period,
 }
 
 /// The session being looked at, and on which machine.
@@ -99,7 +115,49 @@ struct Drill {
     /// The name it had in the list, shown while its own answer loads.
     title: String,
     state: DrillState,
-    hover: Option<usize>,
+    /// The summary finding it was opened from, if any.
+    origin: Option<Finding>,
+    /// The bucket under the pointer or the keyboard.
+    probe: Option<usize>,
+    tab: usize,
+    active: Option<Active>,
+    focus: Focus,
+    /// The carried result marked in its table.
+    result: Option<usize>,
+    /// Every subagent, not the first twelve.
+    all_agents: bool,
+}
+
+impl Drill {
+    /// Once the answer is in: the finding it was opened for is open and
+    /// pinned on the trace; opened from a session list, the first finding is
+    /// open and the peak stays pinned.
+    fn arm(&mut self) {
+        let DrillState::Ready(s) = &self.state else {
+            return;
+        };
+        match &self.origin {
+            Some(o) => {
+                let at = s.findings.iter().position(|f| f.kind == o.kind && f.call == o.call && f.target == o.target);
+                self.active = Some(at.map(Active::Session).unwrap_or(Active::Period));
+                self.focus = Focus::Finding(Box::new(at.map(|i| s.findings[i].clone()).unwrap_or_else(|| o.clone())));
+                if o.kind == "big_result" {
+                    self.result = trace::item_for(s, o).and_then(|it| s.carried_items.iter().position(|r| r == it));
+                }
+            }
+            None => {
+                self.active = (!s.findings.is_empty()).then_some(Active::Session(0));
+                self.focus = Focus::None;
+            }
+        }
+    }
+}
+
+/// The session behind the summary's selected finding, read for its preview.
+struct Preview {
+    source: usize,
+    id: String,
+    state: DrillState,
 }
 
 pub struct XrayView {
@@ -110,14 +168,26 @@ pub struct XrayView {
     read_at: i64,
     generation: u64,
     drill: Option<Drill>,
+    /// The summary: the selected finding, which tab, which breakdown, and
+    /// whether the ranking shows every finding.
+    selected: usize,
+    sum_tab: usize,
     by: summary::By,
+    all_findings: bool,
+    preview: Option<Preview>,
+    rank_focus: FocusHandle,
+    trace_focus: FocusHandle,
+    want_focus: bool,
+    session_scroll: ScrollHandle,
     _load: Option<Task<()>>,
     _poll: Option<Task<()>>,
     _drill: Option<Task<()>>,
+    _preview: Option<Task<()>>,
+    _dwell: Option<Task<()>>,
 }
 
 impl XrayView {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             targets: Vec::new(),
             period: 30,
@@ -126,10 +196,20 @@ impl XrayView {
             read_at: 0,
             generation: 0,
             drill: None,
+            selected: 0,
+            sum_tab: 0,
             by: summary::By::default(),
+            all_findings: false,
+            preview: None,
+            rank_focus: cx.focus_handle(),
+            trace_focus: cx.focus_handle(),
+            want_focus: true,
+            session_scroll: ScrollHandle::new(),
             _load: None,
             _poll: None,
             _drill: None,
+            _preview: None,
+            _dwell: None,
         }
     }
 
@@ -151,13 +231,15 @@ impl XrayView {
         if !same_scope {
             self.sources.clear();
             self.drill = None;
+            self.preview = None;
+            self.selected = 0;
         }
         self.targets = targets;
         self.period = period;
         self.load(force, false, cx);
         if force && let Some(d) = &self.drill {
-            let (source, id, title) = (d.source, d.id.clone(), d.title.clone());
-            self.open_session(source, id, title, true, cx);
+            let (source, id, title, origin) = (d.source, d.id.clone(), d.title.clone(), d.origin.clone());
+            self.open_session(source, id, title, origin, true, cx);
         }
     }
 
@@ -219,28 +301,51 @@ impl XrayView {
     }
 
     /// Opens a session's drill-down, read from the machine `source`.
-    fn open_session(&mut self, source: usize, id: String, title: String, force: bool, cx: &mut Context<Self>) {
-        let Some(target) = self.sources.get(source).map(|s| s.target.clone()) else { return };
-        if !force && let Some(s) = cached_session(&target.id, &id) {
-            self.drill = Some(Drill { source, id, title, state: DrillState::Ready(Box::new(s)), hover: None });
+    /// `origin` is the summary finding it was opened from.
+    fn open_session(&mut self, source: usize, id: String, title: String, origin: Option<Finding>, force: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.sources.get(source).map(|s| s.target.clone()) else {
+            return;
+        };
+        let hit = if force { None } else { cached_session(&target.id, &id) };
+        let mut d = Drill {
+            source,
+            id: id.clone(),
+            title,
+            state: DrillState::Loading,
+            origin,
+            probe: None,
+            tab: 0,
+            active: None,
+            focus: Focus::None,
+            result: None,
+            all_agents: false,
+        };
+        self.session_scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(s) = hit {
+            d.state = DrillState::Ready(Rc::new(s));
+            d.arm();
+            self.drill = Some(d);
             cx.notify();
             return;
         }
-        self.drill = Some(Drill { source, id: id.clone(), title, state: DrillState::Loading, hover: None });
+        self.drill = Some(d);
         cx.notify();
         self._drill = Some(cx.spawn(async move |this, cx| {
             let machine = target.id.clone();
             let want = id.clone();
             let res = cx.background_spawn(async move { target.client.xray_session(&want) }).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(d) = this.drill.as_mut().filter(|d| d.id == id) else { return };
+                let Some(d) = this.drill.as_mut().filter(|d| d.id == id) else {
+                    return;
+                };
                 d.state = match res {
                     Ok(s) => {
                         remember_session(&machine, &s);
-                        DrillState::Ready(Box::new(s))
+                        DrillState::Ready(Rc::new(s))
                     }
                     Err(e) => DrillState::Failed(session_error(&format!("{e:#}"))),
                 };
+                d.arm();
                 cx.notify();
             });
         }));
@@ -249,7 +354,43 @@ impl XrayView {
     fn close_session(&mut self, cx: &mut Context<Self>) {
         self.drill = None;
         self._drill = None;
+        self.want_focus = true;
         cx.notify();
+    }
+
+    /// Reads the session behind the selected finding for its preview, from
+    /// the drill-down cache when it is there.
+    fn ensure_preview(&mut self, source: usize, id: &str, cx: &mut Context<Self>) {
+        if id.is_empty() || self.preview.as_ref().is_some_and(|p| p.source == source && p.id == id) {
+            return;
+        }
+        let Some(target) = self.sources.get(source).map(|s| s.target.clone()) else {
+            return;
+        };
+        if let Some(s) = cached_session(&target.id, id) {
+            self.preview = Some(Preview { source, id: id.to_string(), state: DrillState::Ready(Rc::new(s)) });
+            return;
+        }
+        self.preview = Some(Preview { source, id: id.to_string(), state: DrillState::Loading });
+        let id = id.to_string();
+        self._preview = Some(cx.spawn(async move |this, cx| {
+            let machine = target.id.clone();
+            let want = id.clone();
+            let res = cx.background_spawn(async move { target.client.xray_session(&want) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(p) = this.preview.as_mut().filter(|p| p.id == id && p.source == source) else {
+                    return;
+                };
+                p.state = match res {
+                    Ok(s) => {
+                        remember_session(&machine, &s);
+                        DrillState::Ready(Rc::new(s))
+                    }
+                    Err(e) => DrillState::Failed(session_error(&format!("{e:#}"))),
+                };
+                cx.notify();
+            });
+        }));
     }
 }
 
@@ -264,29 +405,36 @@ fn session_error(e: &str) -> String {
 }
 
 impl Render for XrayView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::calm();
-        let body = if self.drill.is_some() { self.session_body(&t, cx).into_any_element() } else { self.summary_body(&t, cx).into_any_element() };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let k = ink::ink();
+        if self.want_focus && self.drill.is_none() {
+            self.want_focus = false;
+            window.focus(&self.rank_focus, cx);
+        }
+        // The column is 1032 wide, or the main region less 88 below that
+        // (less 54 on a narrow window).
+        let narrow = f32::from(window.viewport_size().width) <= 1300.;
+        let body = if self.drill.is_some() { self.session_body(&k, cx).into_any_element() } else { self.summary_body(&k, cx).into_any_element() };
+        let column =
+            div().w_full().px(px(if narrow { 27. } else { 44. })).child(div().w_full().max_w(px(1032.)).mx_auto().pb(px(28.)).flex().flex_col().child(body));
         // Two scroll areas, so coming back from a session lands where the
         // summary was left.
-        let id = if self.drill.is_some() { "xray-session-scroll" } else { "xray-scroll" };
-        div().id(id).size_full().overflow_y_scroll().child(body)
+        let page = div().size_full().bg(k.a.page).text_color(k.a.ink).font_family(theme::SANS);
+        if self.drill.is_some() {
+            page.child(div().id("xray-session-scroll").size_full().overflow_y_scroll().track_scroll(&self.session_scroll).child(column))
+        } else {
+            page.child(div().id("xray-scroll").size_full().overflow_y_scroll().child(column))
+        }
     }
 }
 
-/// The column every X-ray page is laid out in: the Usage report's.
-fn column() -> gpui::Div {
-    div().w_full().max_w(px(940.)).mx_auto().px(px(24.)).pt(px(22.)).pb(px(48.)).flex().flex_col()
+fn waiting(id: &'static str, text: String, k: &ink::Ink) -> impl IntoElement {
+    div().my(px(18.)).flex().items_center().gap(px(9.)).text_size(px(13.)).text_color(k.a.soft).child(Spinner::new(id, k.a.line, k.a.muted)).child(text)
 }
 
-fn waiting(id: &'static str, text: String, t: &Theme) -> impl IntoElement {
-    div()
-        .my(px(18.))
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .text_size(px(13.))
-        .text_color(t.text2)
-        .child(Spinner::new(id, t.line, t.text3))
-        .child(text)
+/// The lifted segment's ground and shadow, for the Usage toolbar's switch,
+/// which is the same control as X-ray's own.
+pub fn ink_for_toolbar() -> (gpui::Rgba, Vec<gpui::BoxShadow>) {
+    let k = ink::ink();
+    (k.seg_on, ink::seg_shadow(k.dark))
 }
