@@ -79,7 +79,8 @@ impl Shell {
             .gap(px(6.))
             .min_w_0()
             .text_size(px(15.))
-            .font_weight(FontWeight::MEDIUM)
+            // The New session screen's title is the design's 15 semibold.
+            .font_weight(if self.screen == Screen::Home { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .when(title.is_empty(), |d| d.invisible())
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
             .children(project.map(|p| div().flex_none().font_weight(FontWeight::NORMAL).text_color(t.text3).child(p)))

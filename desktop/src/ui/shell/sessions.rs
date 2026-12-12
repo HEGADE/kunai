@@ -192,7 +192,8 @@ impl Shell {
     fn tree_machines(&self) -> Vec<MachineIn> {
         let facts = self.session_facts();
         let one = |key: String, label: String, sidebar: Sidebar| MachineIn {
-            reach: if key.is_empty() && self.offline.is_none() { Reach::Online } else { self.machine_reach(&key) },
+            // Unknown is never drawn green, this machine included (api/reach.rs).
+            reach: self.machine_reach(&key),
             laptop: sidebartree::looks_like_laptop(&label) || (key.is_empty() && cfg!(target_os = "macos")),
             key,
             label,

@@ -142,7 +142,7 @@ impl Shell {
             .machine_entries()
             .into_iter()
             .map(|(key, label, _)| {
-                let reach = if key.is_empty() { Reach::Online } else { self.machine_reach(&key) };
+                let reach = self.machine_reach(&key);
                 let working = self
                     .live
                     .iter()
@@ -384,7 +384,8 @@ impl Shell {
                 let lone = rows.len() <= 1;
                 for (i, m) in rows.into_iter().enumerate() {
                     let on = m.key == self.target;
-                    let off = m.reach.is_offline();
+                    // Only a machine that answers can start a session; this one always can.
+                    let off = !m.key.is_empty() && m.reach != Reach::Online;
                     let lead = tile(if m.laptop { "a-laptop" } else { "a-server" }, a.grey, 30., 8., 17.).when(off, |d| d.opacity(0.64)).into_any_element();
                     let detail = machine_detail(&m, self.fixture_rows.is_some(), true);
                     let status = div()
@@ -540,7 +541,8 @@ impl Shell {
         let mut machines = div().flex_1().min_w_0().flex().flex_col().child(label("Machines"));
         let fixture = self.fixture_rows.is_some();
         for (i, m) in self.machine_rows().into_iter().take(LIST_ROWS).enumerate() {
-            let off = m.reach.is_offline();
+            // Only a machine that answers can start a session; this one always can.
+            let off = !m.key.is_empty() && m.reach != Reach::Online;
             let status = div()
                 .flex()
                 .flex_none()
