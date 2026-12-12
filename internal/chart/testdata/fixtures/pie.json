@@ -1,0 +1,43 @@
+{
+  "name": "pie of four slices",
+  "spec": {
+    "type": "pie",
+    "title": "Where the week went",
+    "x": {
+      "field": "activity"
+    },
+    "y": {
+      "field": "hours",
+      "unit": "h"
+    },
+    "rows": [
+      {
+        "activity": "Coding",
+        "hours": 21
+      },
+      {
+        "activity": "Review",
+        "hours": 8
+      },
+      {
+        "activity": "Meetings",
+        "hours": 6
+      },
+      {
+        "activity": "Other",
+        "hours": 5
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "nominal",
+    "series": [],
+    "categories": [
+      "Coding",
+      "Review",
+      "Meetings",
+      "Other"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+{"name": "donut", "spec": {"type": "donut", "title": "T", "x": {"field": "a"}, "y": {"field": "b"}, "rows": [{"a": "Mon", "b": 1}]}, "valid": false, "errors": ["use \"pie\""]}

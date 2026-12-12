@@ -1,0 +1,1 @@
+{"name": "two values for one x", "spec": {"type": "line", "title": "T", "x": {"field": "a"}, "y": {"field": "b"}, "rows": [{"a": "Mon", "b": 1}, {"a": "Tue", "b": 2}, {"a": "Mon", "b": 3}]}, "valid": false, "errors": ["rows[0] and rows[2] both have a=Mon"]}

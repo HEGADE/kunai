@@ -1,0 +1,1 @@
+{"name": "no title", "spec": {"type": "bar", "x": {"field": "a"}, "y": {"field": "b"}, "rows": [{"a": "x", "b": 1}]}, "valid": false, "errors": ["\"title\" is required"]}

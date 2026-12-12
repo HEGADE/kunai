@@ -1,0 +1,1 @@
+{"name": "scatter with five series", "spec": {"type": "scatter", "title": "T", "x": {"field": "a"}, "y": {"field": "b"}, "series": {"field": "s"}, "rows": [{"a": 1, "b": 1, "s": "p"}, {"a": 2, "b": 1, "s": "q"}, {"a": 3, "b": 1, "s": "r"}, {"a": 4, "b": 1, "s": "t"}, {"a": 5, "b": 1, "s": "u"}]}, "valid": false, "errors": ["5 series on a scatter"]}

@@ -1,0 +1,49 @@
+{
+  "name": "bar with negatives keeps zero inside the domain; years stay categories",
+  "spec": {
+    "type": "bar",
+    "title": "Change in build time",
+    "x": {
+      "field": "year"
+    },
+    "y": {
+      "field": "delta",
+      "unit": "%"
+    },
+    "rows": [
+      {
+        "year": 2023,
+        "delta": -12.5
+      },
+      {
+        "year": 2021,
+        "delta": 4
+      },
+      {
+        "year": 2022,
+        "delta": 18
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "nominal",
+    "series": [],
+    "categories": [
+      "2023",
+      "2021",
+      "2022"
+    ],
+    "yDomain": [
+      -20,
+      20
+    ],
+    "yTicks": [
+      "-20%",
+      "-10%",
+      "0%",
+      "10%",
+      "20%"
+    ]
+  }
+}

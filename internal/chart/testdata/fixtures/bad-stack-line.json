@@ -1,0 +1,1 @@
+{"name": "stack on a line", "spec": {"type": "line", "title": "T", "x": {"field": "a"}, "y": {"field": "b"}, "series": {"field": "s"}, "stack": true, "rows": [{"a": "Mon", "b": 1, "s": "p"}]}, "valid": false, "errors": ["\"stack\" applies to bar and area charts only"]}

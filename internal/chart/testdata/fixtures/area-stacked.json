@@ -1,0 +1,71 @@
+{
+  "name": "area, stacked, compact ticks",
+  "spec": {
+    "type": "area",
+    "title": "Tokens by model",
+    "x": {
+      "field": "month"
+    },
+    "y": {
+      "field": "tokens"
+    },
+    "series": {
+      "field": "model"
+    },
+    "stack": true,
+    "rows": [
+      {
+        "month": "2026-09",
+        "model": "opus",
+        "tokens": 1200000
+      },
+      {
+        "month": "2026-09",
+        "model": "sonnet",
+        "tokens": 800000
+      },
+      {
+        "month": "2026-10",
+        "model": "opus",
+        "tokens": 1500000
+      },
+      {
+        "month": "2026-10",
+        "model": "sonnet",
+        "tokens": 950000
+      },
+      {
+        "month": "2026-11",
+        "model": "opus",
+        "tokens": 2100000
+      },
+      {
+        "month": "2026-11",
+        "model": "sonnet",
+        "tokens": 700000
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "temporal",
+    "series": [
+      "opus",
+      "sonnet"
+    ],
+    "yDomain": [
+      0,
+      3000000
+    ],
+    "yTicks": [
+      "0",
+      "1M",
+      "2M",
+      "3M"
+    ],
+    "xDomain": [
+      1788220800000,
+      1793491200000
+    ]
+  }
+}

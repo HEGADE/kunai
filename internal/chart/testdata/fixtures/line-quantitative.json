@@ -1,0 +1,64 @@
+{
+  "name": "line over numbers gets a numeric x scale",
+  "spec": {
+    "type": "line",
+    "title": "Throughput by worker count",
+    "x": {
+      "field": "workers"
+    },
+    "y": {
+      "field": "rps"
+    },
+    "rows": [
+      {
+        "workers": 1,
+        "rps": 1800
+      },
+      {
+        "workers": 2,
+        "rps": 3500
+      },
+      {
+        "workers": 4,
+        "rps": 6600
+      },
+      {
+        "workers": 8,
+        "rps": 11800
+      },
+      {
+        "workers": 16,
+        "rps": 14250
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "quantitative",
+    "series": [],
+    "yDomain": [
+      0,
+      15000
+    ],
+    "yTicks": [
+      "0",
+      "2.5K",
+      "5.0K",
+      "7.5K",
+      "10.0K",
+      "12.5K",
+      "15.0K"
+    ],
+    "xDomain": [
+      0,
+      20
+    ],
+    "xTicks": [
+      "0",
+      "5",
+      "10",
+      "15",
+      "20"
+    ]
+  }
+}

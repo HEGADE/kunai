@@ -1,0 +1,1 @@
+{"name": "pie with too many slices", "spec": {"type": "pie", "title": "T", "x": {"field": "a"}, "y": {"field": "b"}, "rows": [{"a": "1", "b": 1}, {"a": "2", "b": 1}, {"a": "3", "b": 1}, {"a": "4", "b": 1}, {"a": "5", "b": 1}, {"a": "6", "b": 1}]}, "valid": false, "errors": ["a pie of 6 slices"]}

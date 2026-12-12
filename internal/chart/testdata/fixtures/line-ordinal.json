@@ -1,0 +1,53 @@
+{
+  "name": "line over labels that are not dates stays in row order",
+  "spec": {
+    "type": "line",
+    "title": "Binary size by release",
+    "x": {
+      "field": "release"
+    },
+    "y": {
+      "field": "mb",
+      "unit": "MB"
+    },
+    "rows": [
+      {
+        "release": "v1.18",
+        "mb": 22.8
+      },
+      {
+        "release": "v1.19",
+        "mb": 23.1
+      },
+      {
+        "release": "v1.20",
+        "mb": 23.4
+      },
+      {
+        "release": "v1.20.1",
+        "mb": 23.35
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "ordinal",
+    "series": [],
+    "categories": [
+      "v1.18",
+      "v1.19",
+      "v1.20",
+      "v1.20.1"
+    ],
+    "yDomain": [
+      22.8,
+      23.4
+    ],
+    "yTicks": [
+      "22.8",
+      "23.0",
+      "23.2",
+      "23.4"
+    ]
+  }
+}

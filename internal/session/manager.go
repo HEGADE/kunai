@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hegade/kunai/internal/chart"
 	"github.com/hegade/kunai/internal/claude"
 )
 
@@ -178,8 +179,15 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 
 	drvOpts := claude.Options{
 		Cwd: opts.Cwd, Model: opts.Model, Effort: opts.Effort, PermissionMode: CLIModeFor(mode),
-		Bin: opts.Bin, Env: envKV(opts.Env), AppendSystemPrompt: opts.AppendSystemPrompt,
-		DisallowedTools: opts.DisallowedTools,
+		Bin: opts.Bin, Env: envKV(opts.Env),
+		// The chart line rides on every session's system prompt, composed with
+		// whatever else was asked for (a worktree's brief), and the tool it
+		// names is served from this process. Composed HERE, at the one place a
+		// driver is configured, so a respawn (which re-enters with the raw
+		// appendPrompt) composes it again rather than doubling it.
+		AppendSystemPrompt: chart.WithPrompt(opts.AppendSystemPrompt),
+		MCPServers:         []claude.MCPServer{chartServer()},
+		DisallowedTools:    opts.DisallowedTools,
 	}
 	switch {
 	case opts.ForkFrom != "":

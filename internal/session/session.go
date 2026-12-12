@@ -604,6 +604,15 @@ func (s *Session) onPermission(ask *claude.PermissionAsk) {
 	// without a human ever seeing it, which is the point: the owner should not be
 	// asked to adjudicate something the boundary already settles, and every ask
 	// they are shown is one they might approve by reflex.
+	if ownTool(ask.ToolName) {
+		// kunai's own display-only tool: see ownTool for why it skips the guard.
+		_ = s.drv.Resolve(ask.RequestID, claude.PermissionResult{
+			Behavior:     "allow",
+			UpdatedInput: ask.Input, // an allow without it runs the tool with empty input
+			ToolUseID:    ask.ToolUseID,
+		})
+		return
+	}
 	if v := s.judge(ask); v.denied {
 		_ = s.drv.Resolve(ask.RequestID, claude.PermissionResult{
 			Behavior:  "deny",

@@ -1,0 +1,82 @@
+{
+  "name": "scatter, two series, neither axis forced to zero",
+  "spec": {
+    "type": "scatter",
+    "title": "Build time against bundle size",
+    "x": {
+      "field": "kb",
+      "label": "Bundle",
+      "unit": "KB"
+    },
+    "y": {
+      "field": "s",
+      "label": "Build",
+      "unit": "s"
+    },
+    "series": {
+      "field": "target"
+    },
+    "rows": [
+      {
+        "kb": 410,
+        "s": 12.4,
+        "target": "web"
+      },
+      {
+        "kb": 455,
+        "s": 13.1,
+        "target": "web"
+      },
+      {
+        "kb": 520,
+        "s": 15.8,
+        "target": "web"
+      },
+      {
+        "kb": 610,
+        "s": 18.2,
+        "target": "desktop"
+      },
+      {
+        "kb": 700,
+        "s": 21.5,
+        "target": "desktop"
+      },
+      {
+        "kb": 655,
+        "s": 19.9,
+        "target": "desktop"
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "quantitative",
+    "series": [
+      "web",
+      "desktop"
+    ],
+    "yDomain": [
+      12,
+      22
+    ],
+    "yTicks": [
+      "12",
+      "14",
+      "16",
+      "18",
+      "20",
+      "22"
+    ],
+    "xDomain": [
+      400,
+      700
+    ],
+    "xTicks": [
+      "400",
+      "500",
+      "600",
+      "700"
+    ]
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "name": "bar, grouped series, currency unit on ticks",
+  "spec": {
+    "type": "bar",
+    "title": "Revenue by quarter",
+    "x": {
+      "field": "quarter"
+    },
+    "y": {
+      "field": "revenue",
+      "unit": "$"
+    },
+    "series": {
+      "field": "region"
+    },
+    "rows": [
+      {
+        "quarter": "Q1",
+        "region": "EU",
+        "revenue": 120
+      },
+      {
+        "quarter": "Q1",
+        "region": "US",
+        "revenue": 180
+      },
+      {
+        "quarter": "Q2",
+        "region": "EU",
+        "revenue": 140
+      },
+      {
+        "quarter": "Q2",
+        "region": "US",
+        "revenue": 165
+      },
+      {
+        "quarter": "Q3",
+        "region": "EU",
+        "revenue": 152.5
+      },
+      {
+        "quarter": "Q3",
+        "region": "US",
+        "revenue": 201
+      }
+    ]
+  },
+  "valid": true,
+  "model": {
+    "xType": "nominal",
+    "series": [
+      "EU",
+      "US"
+    ],
+    "categories": [
+      "Q1",
+      "Q2",
+      "Q3"
+    ],
+    "yDomain": [
+      0,
+      250
+    ],
+    "yTicks": [
+      "$0",
+      "$50",
+      "$100",
+      "$150",
+      "$200",
+      "$250"
+    ]
+  }
+}
