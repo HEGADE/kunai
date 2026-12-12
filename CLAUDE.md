@@ -3043,6 +3043,25 @@ workspace and is not part of the Go build or the release workflow yet.
   `theme::astra()`, kept apart from `Theme` so the conversation keeps its own.
   `--fixture` is the busy sample (`api/busyfixture.rs`), drawn through the real
   sidebar rules.
+- **Usage and X-ray** (`ui/usage/toolbar.rs`, `ui/usage/xray/`): the Usage
+  toolbar is drawn INSIDE the shell's top bar (`UsageView::toolbar`, the shell
+  observes the view so the bar repaints), so the screen has one 64px band of
+  chrome; the screens example has no shell and lets the view draw it
+  (`set_hosted`). X-ray is a ranking of what to fix beside a preview of the
+  selected finding, and a session page whose context trace is drawn in a canvas
+  (`trace.rs`): the x axis is CALLS, not time (dates label only the ends), the
+  y scale is a fixed 1M, the local space is the design's (986 x 260, x stretched
+  to the width, height never), and only context (blue) and rebuilds (orange)
+  wear a hue. A finding is phrased on the client from its `facts`
+  (`words.rs`); a server too old to send them keeps its own sentences, and
+  nothing is computed that the facts do not carry. Findings overlap, so they
+  are never summed into savings, and the ranking is the server's. The
+  preview's evidence is the finding's own session, read in the background and
+  shared with the drill-down's cache. Opened from a finding, the session page
+  opens that finding first and pins it on the trace; a summary finding with no
+  whole-session twin (prompt overhead is per period) is shown as its own row
+  scoped to the period. Tabs and table headers do not stick (GPUI has no
+  sticky positioning), and type carries no tracking (no letter spacing).
 - **The quick panel** (`ui/quick/`, `ui/shell/quick.rs`, `src/hotkey.rs`): a
   system-wide shortcut (Cmd+Shift+Space / Ctrl+Shift+Space, changed in
   Settings > This app by pressing the keys) opens a floating panel over
