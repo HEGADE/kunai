@@ -12,7 +12,7 @@ func supply(fsys fstest.MapFS, dir string, files map[string]string) {
 	}
 }
 
-// Captured from the ASUS laptop this was written on: on power, held at its 80%
+// Captured from the Linux laptop this was written on: on power, held at its 80%
 // charge limit, reporting cycle_count 0 (unsupported, not new).
 func asusOnPower() fstest.MapFS {
 	fsys := fstest.MapFS{}
