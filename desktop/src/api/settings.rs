@@ -572,6 +572,9 @@ pub struct Api {
     long: ureq::Agent,
 }
 
+/// How long a machine has to accept a connection before it reads as offline.
+pub const PROBE_CONNECT: Duration = Duration::from_secs(3);
+
 fn agent(global: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(global)
@@ -635,6 +638,29 @@ impl Api {
             return Ok(Value::Null);
         }
         serde_json::from_str(&body).map_err(|e| anyhow!("unexpected answer from {}: {e}", r.path))
+    }
+
+    /// GET /api/stats with a short connect deadline, for finding out whether
+    /// a machine is there at all. An offline tailnet peer does not refuse a
+    /// connection, it never answers one, so the ordinary deadline kept its
+    /// row reading "online" for the full 15s before saying otherwise. A
+    /// tailnet connection is made in well under a second when the peer is
+    /// up (even relayed); only the handshake is cut short, never a slow
+    /// answer from a busy machine.
+    pub fn probe_stats(&self) -> Result<MachineStats> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .timeout_connect(Some(PROBE_CONNECT))
+            .user_agent(super::rest::USER_AGENT)
+            .http_status_as_error(false)
+            .build()
+            .into();
+        self.fetch_with(&req::stats(), &agent)
+    }
+
+    fn fetch_with<T: for<'de> Deserialize<'de>>(&self, r: &Req, agent: &ureq::Agent) -> Result<T> {
+        let v = self.raw(r, agent)?;
+        serde_json::from_value(v).map_err(|e| anyhow!("unexpected answer from {}: {e}", r.path))
     }
 
     /// Sends a request and decodes the answer.

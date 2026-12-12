@@ -26,6 +26,7 @@ impl SettingsView {
             api: Api::new(url),
             online,
             stats: online.then(|| stats.clone()),
+            answered: true,
         };
         // Offline one listed before an online one, as a hub can: the tree
         // must still put it last.

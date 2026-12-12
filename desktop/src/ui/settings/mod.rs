@@ -46,6 +46,7 @@ mod network;
 mod server;
 mod page;
 mod fixture;
+mod fleet;
 pub mod tree;
 mod treeview;
 mod permissions;
@@ -146,6 +147,9 @@ pub struct Machine {
     pub api: Api,
     pub online: bool,
     pub stats: Option<MachineStats>,
+    /// Its own stats request has finished since the app started: `online`
+    /// is what it said, not what was remembered from last time.
+    pub answered: bool,
 }
 
 /// The text fields, one entity each so each keeps its own cursor and focus.
@@ -305,11 +309,14 @@ impl SettingsView {
         .detach();
 
         let hub = Api::new(client.base());
+        // The fleet as last seen, so this machine's pages draw before any
+        // request is made (fleet.rs).
+        let machines = fleet::seed(client.base());
         SettingsView {
             client,
             hub,
             tab: Tab::Accounts,
-            machines: Vec::new(),
+            machines,
             machines_loaded: false,
             picked: None,
             menu: None,
@@ -571,27 +578,58 @@ impl SettingsView {
             return;
         }
         let hub = self.hub.clone();
-        let base = self.client.base().to_string();
-        let known: Vec<(MachineInfo, Api)> = self.machines.iter().map(|m| (m.info.clone(), m.api.clone())).collect();
+        let started = Instant::now();
+        // The open tab reads this machine straight away: it is already in the
+        // list (seeded, or from the last read), and waiting on the registry
+        // to ask it the same question again would only add a round trip.
+        if tab {
+            self.load_tab(cx);
+            self.load_channels(cx);
+        }
         self.spawn(
             cx,
-            move || Ok(machines::fetch_fleet(&hub, &base, known)),
-            move |this, res: anyhow::Result<Vec<Machine>>, cx| {
-                if let Ok(list) = res {
-                    let before = this.sel_id();
-                    this.machines = list;
-                    this.machines_loaded = true;
-                    if this.sel_id() != before && !before.is_empty() {
-                        this.clear_machine_state();
+            move || hub.fetch::<Vec<MachineInfo>>(&req::machines()),
+            move |this, res, cx| {
+                trace("registry", started);
+                // A blipped answer keeps the list we have rather than empty it.
+                let list = match res {
+                    Ok(infos) => fleet::with_registry(&this.machines, infos, this.client.base()),
+                    Err(_) => {
+                        this.machines_loaded = true;
+                        return;
                     }
-                    this.after_machines(cx);
+                };
+                let (before, before_self) = (this.sel_id(), this.sel().is_some_and(|m| m.info.is_self));
+                this.machines = list;
+                this.machines_loaded = true;
+                // This machine getting its real name is not a different machine.
+                let renamed_self = before_self && this.picked.is_none();
+                if this.sel_id() != before && !before.is_empty() && !renamed_self {
+                    this.clear_machine_state();
                     if tab {
                         this.load_tab(cx);
-                        this.load_channels(cx);
                     }
                 }
+                fleet::save(this.client.base(), &this.machines);
+                this.read_each_machine(started, cx);
             },
         );
+    }
+
+    /// Asks every machine for its stats at once and takes each answer as it
+    /// lands: a machine that is offline turns offline when its own request
+    /// gives up, and holds no other machine (least of all this one) back.
+    fn read_each_machine(&mut self, started: Instant, cx: &mut Context<Self>) {
+        let each: Vec<(Api, String)> = self.machines.iter().map(|m| (m.api.clone(), m.info.id.clone())).collect();
+        for (api, id) in each {
+            self.spawn(cx, move || api.probe_stats(), move |this, res, cx| {
+                trace(&format!("stats {id} {}", if res.is_ok() { "ok" } else { "failed" }), started);
+                let Some(m) = this.machines.iter_mut().find(|m| m.info.id == id) else { return };
+                fleet::with_stats(m, res.map_err(|_| ()));
+                fleet::save(this.client.base(), &this.machines);
+                this.after_machines(cx);
+            });
+        }
     }
 
     /// Re-reads one machine's stats after something changed it.
@@ -604,11 +642,8 @@ impl SettingsView {
         self.spawn(cx, move || api.fetch::<MachineStats>(&req::stats()), move |this, res, _| {
             if let Some(m) = this.machines.iter_mut().find(|m| m.info.id == id) {
                 match res {
-                    Ok(s) => {
-                        m.stats = Some(s);
-                        m.online = true;
-                    }
-                    Err(_) => m.online = false,
+                    Ok(s) => fleet::with_stats(m, Ok(s)),
+                    Err(_) => fleet::with_stats(m, Err(())),
                 }
             }
         });
@@ -617,6 +652,14 @@ impl SettingsView {
     /// The machine's thermal policy, for the rows that change part of it.
     fn thermal(&self) -> Option<ThermalConfig> {
         self.sel_stats().map(ThermalConfig::of)
+    }
+}
+
+/// With KUNAI_DESKTOP_PERF set, when each step of reading the fleet landed,
+/// counted from the moment Settings asked.
+fn trace(what: &str, started: Instant) {
+    if crate::perf::enabled() {
+        eprintln!("kunai-perf: settings fleet: {what} after {:?}", started.elapsed());
     }
 }
 

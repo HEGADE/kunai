@@ -11,7 +11,7 @@
 use super::look::{self, look};
 use super::rows::{self, Dot, Item};
 use super::{Machine, SettingsView, Tab, fail};
-use crate::api::settings::{Api, MachineInfo, MachineStats, latest_version, req, update_available};
+use crate::api::settings::{MachineInfo, MachineStats, latest_version, req, update_available};
 use futures::StreamExt;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use std::collections::HashMap;
@@ -369,50 +369,4 @@ impl SettingsView {
         let actions = div().flex().items_center().gap(px(16.)).child(find.text_size(px(look::LABEL))).child(add);
         rows::section("Machines", Some(actions.into_any_element()), div().flex().flex_col().child(group).child(note)).into_any_element()
     }
-}
-
-/// The machine list, with this machine always in it and each one's stats.
-/// The self entry is reached at the address this app is talking to, which is
-/// the one proven reachable (the registry's URL for it is its tailnet name).
-pub(super) fn fetch_fleet(hub: &Api, base: &str, known: Vec<(MachineInfo, Api)>) -> Vec<Machine> {
-    let infos: Vec<MachineInfo> = match hub.fetch::<Vec<MachineInfo>>(&req::machines()) {
-        Ok(v) => v,
-        // Keep whatever we had; a blipped answer must not empty the list.
-        Err(_) if !known.is_empty() => known.iter().map(|(i, _)| i.clone()).collect(),
-        Err(_) => Vec::new(),
-    };
-    let mut infos = infos;
-    if !infos.iter().any(|m| m.is_self) {
-        infos.insert(0, MachineInfo { id: "self".into(), label: String::new(), url: String::new(), is_self: true });
-    }
-    let handles: Vec<_> = infos
-        .into_iter()
-        .map(|info| {
-            let api = if info.is_self || info.url.is_empty() { Api::new(base) } else { Api::new(&info.url) };
-            std::thread::spawn(move || {
-                let stats = api.fetch::<MachineStats>(&req::stats());
-                (info, api, stats)
-            })
-        })
-        .collect();
-    handles
-        .into_iter()
-        .filter_map(|h| h.join().ok())
-        .map(|(mut info, api, stats)| {
-            let online = stats.is_ok();
-            let stats = stats.ok();
-            if info.label.is_empty() {
-                info.label = stats.as_ref().map(|s| s.hostname.clone()).unwrap_or_default();
-            }
-            // A host name, not a domain: "MacBook-Pro.local" is "MacBook-Pro",
-            // the way the sidebar names it. An address stays whole.
-            if info.label.parse::<std::net::IpAddr>().is_err() {
-                info.label = info.label.split('.').next().unwrap_or("").trim().to_string();
-            }
-            if info.label.is_empty() {
-                info.label = "This machine".into();
-            }
-            Machine { info, api, online, stats }
-        })
-        .collect()
 }
