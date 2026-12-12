@@ -165,15 +165,19 @@
         <div class="pane"></div>
       {/if}
     {:else}
-      {#if !app.sidebarOpen}
-        <!-- Reopen affordance, shown only while collapsed: when the sidebar is
-             open its own header holds the collapse button, so showing this too
-             was two toggles at once. -->
-        <button class="rail-toggle" onclick={() => app.toggleSidebar()} aria-label="Show sidebar" title="Show sidebar">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9.5 4v16" /></svg>
-        </button>
-      {/if}
-      <div class="dashtheme"><ThemeToggle size={32} /></div>
+      <!-- The New session screen's own bar, as the desktop draws it: the
+           screen's name, and the moon or sun at the far right. With the
+           sidebar collapsed it also holds the way back to it, since the
+           sidebar's own header (where the toggle lives) is gone. -->
+      <header class="dashbar">
+        {#if !app.sidebarOpen}
+          <button class="rail-toggle" onclick={() => app.toggleSidebar()} aria-label="Show sidebar" title="Show sidebar">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5" /><path d="M9 4v16" /></svg>
+          </button>
+        {/if}
+        <span class="dtitle">New session</span>
+        <span class="dashtheme"><ThemeToggle size={30} /></span>
+      </header>
       <div class="dash"><Home /></div>
     {/if}
   </main>
@@ -196,7 +200,7 @@
     grid-template-columns: var(--sidebar-w) 1fr;
   }
   .sidebar {
-    border-right: 1px solid var(--border);
+    border-right: 1px solid var(--a-rule);
     min-width: 0;
     overflow: hidden;
   }
@@ -219,40 +223,46 @@
     flex: 1;
     min-height: 0;
   }
+  .dashbar {
+    flex: none;
+    height: 54px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 9px 0 25px;
+    color: var(--a-ink);
+  }
+  .dtitle {
+    flex: 1;
+    min-width: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    letter-spacing: -0.18px;
+  }
   .rail-toggle {
-    display: none;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    margin-left: -12px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    color: var(--a-soft);
   }
-  @media (min-width: 861px) {
-    .rail-toggle {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      position: absolute;
-      top: 13px;
-      left: 14px;
-      z-index: 20;
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      color: var(--text-3);
-    }
-    .rail-toggle:hover {
-      color: var(--text);
-      border-color: var(--border-2);
-    }
+  .rail-toggle:hover {
+    background: var(--a-hover);
   }
-  /* The moon and sun, top right of the dashboard as in the desktop app. The
-     phone's home is the sidebar, which carries its own. */
   .dashtheme {
-    position: absolute;
-    top: 13px;
-    right: 16px;
-    z-index: 20;
+    display: flex;
+  }
+  .dashtheme :global(.tt) {
+    border-color: var(--a-line);
+    background: var(--a-surface);
+    color: var(--a-soft);
   }
   @media (max-width: 860px) {
-    .dashtheme {
+    .dashbar {
       display: none;
     }
   }

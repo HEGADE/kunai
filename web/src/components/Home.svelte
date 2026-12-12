@@ -1,12 +1,18 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
-  import { usage } from '../lib/api'
+  import { getProviderModels, uploadFile, usage } from '../lib/api'
   import { fetchQuery, keys, peek, SLOW_TTL, USAGE_TTL } from '../lib/query.svelte'
-  import type { Usage, UsageWindow } from '../lib/types'
+  import type { Attachment, PermissionMode, Usage, UsageWindow } from '../lib/types'
+  import { MODELS, EFFORTS, DEFAULT_MODEL, DEFAULT_EFFORT, modelOptionLabel, effortLabel } from '../lib/models'
+  import { PERMISSION_MODES, BYPASS, permissionLabel } from '../lib/permissions'
+  import { chosenCli, isProvider, providerModelChoices, providerModelToSend } from '../lib/spawnoptions'
+  import { inMachineOrder, type Reach } from '../lib/sidebarTree'
+  import { markFor } from '../lib/providerMarks'
+  import Glyph from './Glyph.svelte'
+  import Hint from './Hint.svelte'
   import { noWorktree, worktreeBranches, type BranchList, type WorktreeChoice } from '../lib/worktrees'
   import Schedules from './Schedules.svelte'
   import PullRequests from './PullRequests.svelte'
-  import Spinner from './Spinner.svelte'
   import WorktreeChoicePicker from './WorktreeChoice.svelte'
   import ElsewhereChoice from './ElsewhereChoice.svelte'
 
@@ -293,7 +299,8 @@
     // worktrees exist for, and it was unreachable from here: the folder
     // disappeared from the launcher exactly when you had it open.
     for (const s of app.sessions) if (s.machineId === sel.id) add(s.cwd)
-    for (const h of app.history) if (h.machineId === sel.id) add(h.cwd)
+    // A folder that is gone was a probe (a test's temp dir): nothing to start in.
+    for (const h of app.history) if (h.machineId === sel.id && !h.cwd_gone) add(h.cwd)
     return out
   })
 
@@ -302,7 +309,6 @@
   // folder, land in a session, then type) was three steps for one thought.
   let brief = $state('')
   let dir = $state('')
-  let dirOpen = $state(false)
   let dirQuery = $state('')
   // Matching on the whole path, not just the leaf: two checkouts can share a name
   // ("work"), and the thing that tells them apart is the path.
@@ -320,7 +326,6 @@
   // the folder changes: a base branch and a name chosen for one repository mean
   // nothing in the next.
   let wt = $state<WorktreeChoice>(noWorktree())
-  let wtOpen = $state(false)
   let lastDir = ''
   $effect(() => {
     if (targetDir !== lastDir) {
@@ -333,6 +338,9 @@
   // worktree picker, which meant the one fact you check before starting work was
   // the one thing the bar did not say.
   let onBranch = $state('')
+  // Whether the folder is a git repository: the third part of the destination
+  // line (this checkout or a worktree) is offered only where it means something.
+  let isRepoDir = $state(false)
   let branchFor = ''
   $effect(() => {
     const dir = targetDir
@@ -346,11 +354,15 @@
     const wtBase = app.baseForMachine(sel?.id ?? '')
     const known = peek<BranchList>(keys.branches(wtBase, dir))?.data
     onBranch = known ? (known.refs.find((r) => r.current)?.name ?? known.default) : ''
+    isRepoDir = !!known
     fetchQuery(keys.branches(wtBase, dir), () => worktreeBranches(wtBase, dir), { ttl: SLOW_TTL })
       .then((b) => {
-        if (branchFor === dir) onBranch = b.refs.find((r) => r.current)?.name ?? b.default
+        if (branchFor !== dir) return
+        onBranch = b.refs.find((r) => r.current)?.name ?? b.default
+        isRepoDir = true
       })
       .catch(() => {
+        if (branchFor === dir) isRepoDir = false
         // Not a repository, or a machine that cannot answer. The pill then says
         // where the work happens without naming a branch there is not.
       })
@@ -359,19 +371,29 @@
   // What the pill says. Armed, it names the branch the new worktree comes off,
   // because that is the choice that was made; otherwise it names the branch the
   // work will actually run on, which is what you would check before starting.
-  const wtLabel = $derived(
-    wt.on
-      ? `worktree of ${wt.base || onBranch || 'the default branch'}`
-      : onBranch || 'this checkout',
-  )
+  const wtLabel = $derived(wt.on ? `New worktree of ${wt.base || onBranch || 'the default branch'}` : 'This checkout')
 
   async function launch() {
     const text = brief.trim()
     if (!text || !sel || !targetDir || launching) return
     launching = true
     try {
-      await app.startWork(sel.id, targetDir, text, { cli: acct, wt })
+      await app.startWork(
+        sel.id,
+        targetDir,
+        text,
+        {
+          cli: acct || undefined,
+          wt,
+          mode: mode || undefined,
+          model: onProvider ? undefined : model,
+          effort: onProvider ? undefined : effort,
+          providerModel: providerModelToSend(account, providerModelOf, providerModel),
+        },
+        files,
+      )
       brief = ''
+      files = []
       wt = noWorktree()
     } finally {
       launching = false
@@ -388,14 +410,12 @@
   // Machines are chosen from a list, not cycled through. Cycling was fine for two
   // and useless for ten: you cannot see what you are choosing between, and reaching
   // the last one takes nine taps.
-  let machOpen = $state(false)
   // Which account (or provider) the work runs on. Empty means the machine's default.
   // Worth choosing at the start rather than switching after: accounts differ in what
   // they have left, and a session started on a spent one stops on its first turn.
   let acct = $state('')
-  let acctOpen = $state(false)
   const acctNames = $derived<string[]>(st?.clis ?? [])
-  const acctLabel = $derived(acct || acctNames[0] || '')
+  const acctLabel = $derived(acct || acctNames[0] || 'Claude')
   // Remaining headroom per account, so the choice is made with the number that
   // decides it rather than by remembering which one you burned this morning.
   function acctLeft(name: string): string {
@@ -415,222 +435,505 @@
     if (left < 2) return 'var(--alert)'
     return left < 20 ? 'var(--busy)' : 'var(--live)'
   }
+
+  // --- the composer's own choices: permission mode, model, effort ---------
+  // All spawn-time flags, so they are chosen here, before the session exists.
+  // Nothing chosen sends nothing, and the server's default (Auto) applies.
+  let mode = $state<PermissionMode | ''>('')
+  let model = $state(DEFAULT_MODEL)
+  let effort = $state(DEFAULT_EFFORT)
+  const shownMode = $derived<PermissionMode>(mode || 'auto')
+  const yolo = $derived(shownMode === BYPASS)
+  // A provider (Codex, Grok) serves one real model: the Claude tiers and the
+  // effort would change nothing there, so it offers its own models instead.
+  const providerModelOf = $derived<Record<string, string>>(st?.provider_models ?? {})
+  const account = $derived(chosenCli(acct, acctNames))
+  const onProvider = $derived(isProvider(account, providerModelOf))
+  let served = $state<string[]>([])
+  let providerModel = $state('')
+  let servedFor = ''
+  $effect(() => {
+    const name = account
+    if (!onProvider || servedFor === name) return
+    servedFor = name
+    providerModel = providerModelOf[name] ?? ''
+    const base = app.baseForMachine(sel?.id ?? '')
+    served = peek<string[]>(keys.providerModels(base, name))?.data ?? []
+    fetchQuery(keys.providerModels(base, name), () => getProviderModels(base, name))
+      .then((ms) => (served = ms))
+      .catch(() => {})
+  })
+  const modelText = $derived(onProvider ? providerModel || account : modelOptionLabel(model))
+  const brandMark = $derived(markFor(onProvider ? account : 'Claude'))
+  // How many of the four bars an effort fills: X-High and Max both fill them
+  // all, and the menu names which.
+  const effortBars = $derived(effort === 'low' ? 1 : effort === 'medium' ? 2 : effort === 'high' || !effort ? 3 : 4)
+
+  // --- files ---------------------------------------------------------------
+  // Uploaded to the machine the work will run on, so they travel with the
+  // first prompt; a different machine is a different upload, so changing it
+  // drops them rather than sending ids the new machine never saw.
+  let files = $state<Attachment[]>([])
+  let uploading = $state(0)
+  let fileInput = $state<HTMLInputElement | null>(null)
+  let filesFor = ''
+  $effect(() => {
+    const id = sel?.id ?? ''
+    if (id !== filesFor) {
+      filesFor = id
+      files = []
+    }
+  })
+  async function onFiles(e: Event) {
+    const input = e.currentTarget as HTMLInputElement
+    const picked = [...(input.files ?? [])]
+    input.value = ''
+    const base = app.baseForMachine(sel?.id ?? '')
+    for (const f of picked) {
+      uploading += 1
+      try {
+        files = [...files, await uploadFile(base, f)]
+      } catch (err) {
+        app.actionError = `Could not attach ${f.name}: ${(err as Error).message}`
+      } finally {
+        uploading -= 1
+      }
+    }
+  }
+
+  // --- where: machines and folders ------------------------------------------
+  function reachOf(m: { self?: boolean; online: boolean; checked?: boolean }): Reach {
+    if (m.self || m.online) return 'online'
+    return m.checked ? 'offline' : 'checking'
+  }
+  const thisWord = $derived(app.machines.find((m) => m.self)?.stats?.os === 'darwin' ? 'This Mac' : 'This machine')
+  // Every machine, in the order every list of them shows: this one, those that
+  // answer, those being asked, those that do not. With the folder a session is
+  // working in right now, which is what a machine is busy with.
+  const machineRows = $derived(
+    inMachineOrder(
+      app.machines.map((m) => {
+        const busy = app.sessions.find((s) => s.machineId === m.id && app.liveState(s) === 'running')
+        const where = busy ? (busy.repo || busy.project || busy.cwd).replace(/\/+$/, '').split('/').pop() || '' : ''
+        return { m, self: !!m.self, reach: reachOf(m), working: where, laptop: looksLaptop(m.label) || (!!m.self && m.stats?.os === 'darwin') }
+      }),
+      (x) => x,
+    ),
+  )
+  function looksLaptop(label: string) {
+    const l = label.toLowerCase()
+    return ['mac', 'book', 'laptop', 'air', 'thinkpad'].some((w) => l.includes(w))
+  }
+  const selRow = $derived(machineRows.find((r) => r.m.id === sel?.id))
+  const reachWord = (r: Reach) => (r === 'online' ? 'Online' : r === 'checking' ? 'Checking' : 'Offline')
+  // "/home/me/coding/kunai" -> "~/coding/kunai", for any machine's home.
+  function compactPath(p: string): string {
+    for (const root of ['/Users/', '/home/']) {
+      if (p.startsWith(root)) {
+        const rest = p.slice(root.length)
+        const i = rest.indexOf('/')
+        return i < 0 ? '~' : '~' + rest.slice(i)
+      }
+    }
+    return p
+  }
+  const TINTS = ['azure', 'violet', 'sand']
+  function pickMachine(id: string) {
+    picked = id
+    dir = ''
+    pick = null
+  }
+  function pickFolder(cwd: string) {
+    dir = cwd
+    dirQuery = ''
+    pick = null
+    briefEl?.focus()
+  }
+
+  // --- pickers ----------------------------------------------------------------
+  // Every picker opens from its own button and hangs under it (16 below the
+  // destination line, or just under the sheet for the toolbar's), the machine
+  // list lined up with the composer and the account with its button's right
+  // edge, clamped to the composer; the lists under it fade while one is open.
+  type Pick = 'machine' | 'folder' | 'worktree' | 'account' | 'mode' | 'model' | 'effort'
+  let pick = $state<Pick | null>(null)
+  let popAt = $state({ x: 0, y: 0, w: 0 })
+  let composerEl = $state<HTMLElement | null>(null)
+  let sheetEl = $state<HTMLElement | null>(null)
+  let briefEl = $state<HTMLTextAreaElement | null>(null)
+  const WIDTHS: Record<Pick, number> = { machine: 389, folder: 368, worktree: 296, account: 216, mode: 260, model: 216, effort: 216 }
+  function openPick(which: Pick, e: MouseEvent) {
+    if (pick === which) {
+      pick = null
+      return
+    }
+    const c = composerEl?.getBoundingClientRect()
+    const b = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    if (!c) return
+    const w = Math.min(WIDTHS[which], c.width)
+    let x = b.left - c.left - 4
+    if (which === 'machine') x = 0
+    if (which === 'account' || which === 'model' || which === 'effort') x = b.right - c.left + 4 - w
+    x = Math.max(0, Math.min(x, c.width - w))
+    const toolbar = which === 'mode' || which === 'model' || which === 'effort'
+    const y = toolbar ? (sheetEl?.offsetHeight ?? 0) + 1 : c.height + 16
+    popAt = { x, y, w }
+    pick = which
+    if (which === 'folder') dirQuery = ''
+  }
+
+  // The mountain print, loaded only where it is drawn (not the phone's
+  // compact copy) and inlined so the theme can turn its sun into a moon.
+  let ridge = $state('')
+  $effect(() => {
+    if (compact || ridge) return
+    import('../assets/ridge.svg?raw').then((m) => (ridge = m.default))
+  })
+
+  // Aimed from elsewhere (the sidebar's New session, a machine's +): point
+  // there and be ready to type. Both copies of this screen hear it; only the
+  // one on screen takes the focus.
+  let aimedN = 0
+  $effect(() => {
+    const t = app.launchTarget
+    if (!t || t.n === aimedN) return
+    aimedN = t.n
+    if (t.machineId) picked = t.machineId
+    if (t.cwd) dir = t.cwd
+    pick = null
+    const phone = typeof matchMedia === 'function' && matchMedia('(max-width: 860px)').matches
+    if (phone === compact) queueMicrotask(() => briefEl?.focus())
+  })
 </script>
 
-<!-- Every scope control opens something, and without a mark saying so they read as
-     labels: the folder and branch above the field state a fact, and nothing about
-     them suggests the fact can be changed. -->
-{#snippet chev()}
-  <svg class="pchev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+<!-- An ambient wash behind the home screen, dark only: two very low-contrast
+     radial pools that drift on a slow cycle. Fixed and pointer-transparent, so
+     it never intercepts a tap. -->
+<div class="ambient" aria-hidden="true"></div>
+
+{#snippet chev(open: boolean)}
+  <span class="chev"><Glyph name={open ? 'up-c' : 'down-c'} size={14} /></span>
 {/snippet}
 
-<!-- An ambient wash behind the home screen: two very low-contrast radial pools that
-     drift on a slow cycle. It is the one gradient in the app, deliberately kept
-     under the content and near-invisible (a few percent of white on the near-black
-     canvas), so the page still reads as flat monochrome and nothing competes with
-     the data. Fixed and pointer-transparent, so it never intercepts a tap. -->
-<div class="ambient" aria-hidden="true"></div>
+{#snippet reachDot(r: Reach, halo: boolean)}
+  <span class="rdot {r}" class:halo aria-hidden="true"></span>
+{/snippet}
+
+<!-- The New session screen, as the desktop draws it: the question beside a
+     small mountain print that turns to night with the theme; the composer,
+     whose white sheet takes the task and whose shelf under it says where it
+     will run and on which account; then the machine's recent folders and the
+     fleet side by side, either of which is a place to start. What the machine
+     is doing (its quota, its vitals, its pull requests, its schedules) follows
+     underneath, where it is reference rather than the first thing you see. -->
 <div class="home" class:compact>
-  <!-- An unreachable machine and an available update are the two things worth
-       interrupting for, so they sit above the status line rather than in the quiet
-       reference block. Both were lost when this screen was restructured; the update
-       banner is the only way to update a machine from the app, so its absence was a
-       dead end, not a cosmetic one. -->
+  <!-- An unreachable machine is worth interrupting for, so it sits above
+       everything rather than in the quiet reference block. -->
   {#if !st && sel}
-    <div class="offline">
+    <div class="offbanner">
       <span class="odot"></span>
       {sel.label} is offline — no stats to show.
     </div>
   {/if}
 
-  <!-- The update banner used to sit here. It now lives in the sidebar, above the
-       configuration nav (UpdateNudge.svelte): the sidebar is the only chrome that
-       is always on screen, and this is the one way to update a machine from the
-       app, so making it something you had to come to the home screen to find was
-       the wrong shape for it. -->
-
-  <!-- Status is a sentence, not a panel: it answers "can I work" in one line. A
-       session stuck on a permission gate takes the line over, because an agent
-       waiting on a click you never saw is the worst state this product has. -->
-  {#if !compact}
-    <!-- The desktop app's new-session screen opens on this question, in the
-         reply's serif. -->
-    <h1 class="ask">What should kunai work on?</h1>
-  {/if}
-  <p class="pulse" class:needs={!!waiting} class:working={!waiting && liveSessions.length > 0}>
-    <span class="pdot2" aria-hidden="true"></span>
-    {#if waiting}
-      <button class="plink" onclick={() => app.open(waiting.machineId, waiting.id)}>
-        {waiting.title || waiting.cwd.split('/').slice(-1)[0]} is waiting on you →
-      </button>
-    {:else}
-      <span>{hero.head}{hero.sub ? ` · ${hero.sub}` : ''}</span>
-    {/if}
-  </p>
-
-  <!-- The launcher IS the page: one field, plus the things a task needs to run.
-       It reads top to bottom as the sentence you are composing. WHERE it runs sits
-       above the field, because it is what you check before you start typing and it
-       is true of the run rather than of the words: folder, branch, machine. The
-       field is then only the field. WHO runs it and the Start action sit inside the
-       bottom edge, against the text they act on.
-       Everything used to be crammed into one row inside the box, which read as a
-       toolbar of unrelated controls and left the scope you were about to commit to
-       as the least prominent thing on the page. -->
-  <!-- Scope and field are one control, so they are one flex child: left as two,
-       the column's 20px gap pushed the folder and branch away from the box they
-       describe and they read as a stray row belonging to nothing. -->
-  <div class="starter">
   <!-- A resume held back because the conversation is open in a terminal: the
        choice sits on the composer, which is where the next thing happens.
        Only on the dashboard copy, never the sidebar's compact one. -->
   {#if app.resumeChoice && !compact && !app.chat}
     <ElsewhereChoice mode="resume" />
   {/if}
-  <div class="scope">
-    <div class="dirwrap">
-      <button class="pick" class:on={dirOpen} onclick={() => (dirOpen = !dirOpen)} title={targetDir}>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
-        <span class="pname mono">{targetName || 'Choose a folder'}</span>
-        {@render chev()}
-      </button>
-        {#if dirOpen}
-          <button class="scrim2" onclick={() => (dirOpen = false)} aria-label="Close"></button>
-          <div class="dirpop">
-            <!-- Typing beats scrolling once there are more folders than fit, and the
-                 filter matches the path as well as the name because two checkouts
-                 can share a leaf ("work") and only the path distinguishes them. -->
-            {#if selProjects.length > 5}
-              <input
-                class="dirq"
-                bind:value={dirQuery}
-                placeholder="Filter folders"
-                aria-label="Filter folders"
-                autocomplete="off"
-              />
-            {/if}
-            <div class="dirlist">
-              {#each dirMatches as pr (pr.cwd)}
-                <button class:active={pr.cwd === targetDir} onclick={() => { dir = pr.cwd; dirOpen = false; dirQuery = '' }}>
-                  <span class="dn">{pr.name}</span>
-                  <span class="dp mono">{pr.cwd}</span>
-                </button>
-              {/each}
-              {#if dirMatches.length === 0}
-                <p class="dirempty">Nothing matches “{dirQuery}”. Browse for it below.</p>
-              {/if}
-            </div>
-            <!-- Pinned, never scrolled away: it is the escape hatch for every folder
-                 the list does not know about, and it used to sit under all of them. -->
-            <button class="browse2" onclick={() => { dirOpen = false; dirQuery = ''; app.newSession() }}>
-              Browse for a folder…
-            </button>
-          </div>
-        {/if}
-      </div>
-      {#if multi}
-        <div class="dirwrap">
-          <button class="pick" class:on={machOpen} onclick={() => (machOpen = !machOpen)} title={sel?.url}>
-            <span class="mdot2" class:live={sel?.online}></span>
-            <span class="pname">{sel?.label}</span>
-            {@render chev()}
-          </button>
-          {#if machOpen}
-            <button class="scrim2" onclick={() => (machOpen = false)} aria-label="Close"></button>
-            <div class="dirpop">
-              <div class="dirlist">
-                {#each app.machines as m (m.id)}
-                  <button class:active={m.id === sel?.id} onclick={() => { picked = m.id; machOpen = false }}>
-                    <span class="dn">
-                      <span class="mdot2" class:live={m.online}></span>
-                      {m.label}{m.online ? '' : ' · offline'}
-                    </span>
-                    <span class="dp mono">{m.url}</span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
+
+  <!-- Status is a sentence, not a panel: it answers "can I work" in one line. A
+       session stuck on a permission gate takes the line over, because an agent
+       waiting on a click you never saw is the worst state this product has. -->
+  {#snippet pulseLine()}
+    <p class="pulse" class:needs={!!waiting} class:working={!waiting && liveSessions.length > 0}>
+      <span class="pdot2" aria-hidden="true"></span>
+      {#if waiting}
+        <button class="plink" onclick={() => app.open(waiting.machineId, waiting.id)}>
+          {waiting.title || waiting.cwd.split('/').slice(-1)[0]} is waiting on you →
+        </button>
+      {:else}
+        <span>{hero.head}{hero.sub ? ` · ${hero.sub}` : ''}</span>
+      {/if}
+    </p>
+  {/snippet}
+
+  <div class="stage">
+  {#if !compact}
+    <div class="intro">
+      {@render pulseLine()}
+      {#if ridge}<div class="ridge-art" aria-hidden="true">{@html ridge}</div>{/if}
+      <h1 class="ask">What should kunai work on?</h1>
+    </div>
+  {:else}
+    {@render pulseLine()}
+  {/if}
+
+  <div class="composer" class:yolo class:busy={launching} bind:this={composerEl}>
+    <div class="sheet" bind:this={sheetEl}>
+      {#if files.length || uploading}
+        <div class="files">
+          {#each files as f (f.id)}
+            <span class="file">
+              <span class="fname mono">{f.name}</span>
+              {#if f.note}<span class="fnote">{f.note}</span>{/if}
+              <button class="fx" onclick={() => (files = files.filter((x) => x.id !== f.id))} aria-label="Remove {f.name}">
+                <Glyph name="close" size={12} />
+              </button>
+            </span>
+          {/each}
+          {#if uploading}<span class="file up">Attaching…</span>{/if}
         </div>
       {/if}
-      <div class="dirwrap">
+      <textarea
+        class="draft"
+        bind:this={briefEl}
+        bind:value={brief}
+        onkeydown={onBriefKey}
+        rows={compact ? 2 : 3}
+        placeholder={compact ? 'What should Claude work on?' : 'Describe a task…'}
+        aria-label="Describe the task to start"
+        title="Enter to start, Shift Enter for a new line"
+      ></textarea>
+      <div class="tbar">
+        <button class="sq attach" onclick={() => fileInput?.click()} aria-label="Attach files" title="Attach files">
+          <Glyph name="plus" size={21} />
+        </button>
+        <input type="file" multiple hidden bind:this={fileInput} onchange={onFiles} />
+        <button class="ctl" class:on={pick === 'mode'} class:yoloink={yolo} onclick={(e) => openPick('mode', e)} title="Permission mode">
+          <Glyph name="auto" size={18} />
+          <span>{permissionLabel(shownMode)}</span>
+          {@render chev(pick === 'mode')}
+        </button>
+        <span class="grow"></span>
+        <button class="ctl model" class:on={pick === 'model'} onclick={(e) => openPick('model', e)} title={onProvider ? 'Model served by this provider' : 'Model'}>
+          <svg class="bm" width="18" height="18" viewBox="0 0 24 24" style="color:{brandMark.color}" aria-hidden="true"><path fill="currentColor" d={brandMark.d} /></svg>
+          <span class="mtext" class:mono={onProvider}>{modelText}</span>
+          {@render chev(pick === 'model')}
+        </button>
+        {#if !onProvider}
+          <button class="ctl effort" class:on={pick === 'effort'} onclick={(e) => openPick('effort', e)} title="Effort · {effortLabel(effort)}" aria-label="Effort, {effortLabel(effort)}">
+            <span class="bars" aria-hidden="true">
+              {#each [0, 1, 2, 3] as i (i)}<i class:dim={i >= effortBars}></i>{/each}
+            </span>
+          </button>
+        {/if}
         <button
-          class="pick wtpick"
-          class:on={wtOpen}
-          class:armed={wt.on}
-          onclick={() => (wtOpen = !wtOpen)}
-          title={wt.on ? 'A checkout of its own' : 'Runs on this branch, in this checkout'}
+          class="send"
+          disabled={!brief.trim() || !targetDir || launching || uploading > 0}
+          onclick={launch}
+          aria-label={launching ? 'Starting…' : 'Start'}
+          title={launching ? 'Starting…' : 'Start (Enter). Shift Enter for a new line'}
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 3v12M6 21a2 2 0 100-4 2 2 0 000 4zM6 7a2 2 0 100-4 2 2 0 000 4zM18 11a2 2 0 100-4 2 2 0 000 4zM18 9v2a4 4 0 01-4 4H6" /></svg>
-          <span class="pname" class:mono={!wt.on && !!onBranch}>{wtLabel}</span>
-          {@render chev()}
+          {#if launching}<span class="sspin"></span>{:else}<Glyph name="up-send" size={22} />{/if}
         </button>
       </div>
-      <!-- The worktree popover hangs off the scope row's right edge rather than off
-           the button: anchored to the button it overflowed whichever edge it was
-           pointed at, right on a narrow window and left on a wide one, because the
-           button sits in the middle of a row whose width changes. -->
-      {#if wtOpen}
-        <button class="scrim2" onclick={() => (wtOpen = false)} aria-label="Close"></button>
-        <div class="dirpop wtpop">
-          <WorktreeChoicePicker
-            base={app.baseForMachine(sel?.id ?? '')}
-            repo={targetDir}
-            bind:value={wt}
-            ondone={() => (wtOpen = false)}
-          />
-        </div>
-      {/if}
-  </div>
+    </div>
 
-  <div class="launch" class:busy={launching}>
-    <textarea
-      class="brief"
-      bind:value={brief}
-      onkeydown={onBriefKey}
-      rows="2"
-      placeholder={compact ? 'What should Claude work on?' : 'Describe a task…'}
-      aria-label="Describe the task to start"
-    ></textarea>
-    <div class="lbar">
-      {#if acctNames.length > 1}
-        <div class="dirwrap up">
-          <button class="pick" class:on={acctOpen} onclick={() => (acctOpen = !acctOpen)} title="Account or provider">
-            <span class="adot" style:background={acctDot(acctLabel)}></span>
-            <span class="pname">{acctLabel}</span>
-            {@render chev()}
-          </button>
-          {#if acctOpen}
-            <button class="scrim2" onclick={() => (acctOpen = false)} aria-label="Close"></button>
-            <div class="dirpop">
-              <div class="dirlist">
-                {#each acctNames as name (name)}
-                  <button class:active={name === acctLabel} onclick={() => { acct = name; acctOpen = false }}>
-                    <span class="dn">{name}</span>
-                    <span class="dp mono">{acctLeft(name) || 'no quota reported'}</span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </div>
-      {:else}
-        <!-- With one account there is no choice to offer, so the space says the one
-             thing a first-timer does not know: Enter starts it. -->
-        <span class="lkey">Enter to start, Shift Enter for a new line</span>
+    <!-- Where it runs, read left to right as a path, and who runs it at the
+         far end. -->
+    <div class="dest">
+      <button class="dbtn" class:on={pick === 'machine'} onclick={(e) => openPick('machine', e)} title={sel?.url}>
+        <span class="device">
+          <Glyph name={selRow?.laptop ? 'laptop' : 'server'} size={18} />
+          {@render reachDot(selRow?.reach ?? 'online', true)}
+        </span>
+        <span class="dval">{sel?.self ? thisWord : (sel?.label ?? thisWord)}</span>
+        {@render chev(pick === 'machine')}
+      </button>
+      <span class="slash" aria-hidden="true">/</span>
+      <button class="dbtn folder" class:on={pick === 'folder'} onclick={(e) => openPick('folder', e)} title={targetDir ? `Folder · ${compactPath(targetDir)}` : 'Choose a folder'}>
+        <span class="ink"><Glyph name="folder" size={18} /></span>
+        <span class="dval strong">{targetName || 'Choose a folder'}</span>
+        {@render chev(pick === 'folder')}
+      </button>
+      {#if isRepoDir}
+        <span class="dgroup">
+        <span class="slash" aria-hidden="true">/</span>
+        <button
+          class="dbtn wt"
+          class:on={pick === 'worktree'}
+          class:armed={wt.on}
+          onclick={(e) => openPick('worktree', e)}
+          title={wt.on ? 'A checkout of its own' : `Runs on ${onBranch || 'this branch'}, in this checkout`}
+        >
+          <Glyph name="git" size={18} />
+          <span class="dval">{wtLabel}</span>
+          {@render chev(pick === 'worktree')}
+        </button>
+        </span>
       {/if}
-      <span class="lspacer"></span>
-      <button class="go" disabled={!brief.trim() || !targetDir || launching} onclick={launch}>
-        {#if launching}<Spinner />{/if}
-        {launching ? 'Starting…' : 'Start'}
+      <span class="grow"></span>
+      <button class="dbtn acct" class:on={pick === 'account'} onclick={(e) => openPick('account', e)} title="Account or provider">
+        <span class="device">
+          <Glyph name="account" size={18} />
+          <!-- Its headroom, not decoration: which account can still finish the
+               work is worth knowing before you type rather than after it stops.
+               Unknown stays grey rather than guessing green. -->
+          <span class="adot" style:background={acctDot(acctLabel)} aria-hidden="true"></span>
+        </span>
+        <span class="dval">{acctLabel}</span>
+        {@render chev(pick === 'account')}
       </button>
     </div>
-  </div>
+
+    {#if pick}
+      <button class="scrim" onclick={() => (pick = null)} aria-label="Close"></button>
+      <div class="pop" style="left:{popAt.x}px;top:{popAt.y}px;width:{popAt.w}px" role="menu">
+        {#if pick === 'machine'}
+          <div class="phead">Machine</div>
+          {#each machineRows as r (r.m.id)}
+            {@const off = !r.self && r.reach !== 'online'}
+            <button class="prow two" class:checked={r.m.id === sel?.id} disabled={off} onclick={() => pickMachine(r.m.id)} title={r.m.url}>
+              <span class="tile grey t30" class:faded={off}><Glyph name={r.laptop ? 'laptop' : 'server'} size={17} /></span>
+              <span class="pl">
+                <span class="pn">{r.m.label}</span>
+                {#if r.self}<span class="pd">{thisWord}</span>
+                {:else if r.working}<span class="pd work"><Glyph name="ring-ns" size={12} />Working in {r.working}</span>{/if}
+              </span>
+              <span class="pstat">{@render reachDot(r.reach, false)}{reachWord(r.reach)}</span>
+              <span class="pchk">{#if r.m.id === sel?.id}<Glyph name="check-2" size={16} />{/if}</span>
+            </button>
+          {/each}
+          {#if app.machines.length <= 1}
+            <p class="pnote">Other machines on your tailnet that run kunai appear here.</p>
+          {/if}
+        {:else if pick === 'folder'}
+          <div class="phead">Recent folders on {sel?.self ? thisWord.replace('This', 'this') : sel?.label}</div>
+          <!-- Typing beats scrolling once there are more folders than fit, and
+               the filter matches the path as well as the name because two
+               checkouts can share a leaf ("work"). -->
+          {#if selProjects.length > 5}
+            <input class="pq" bind:value={dirQuery} placeholder="Filter folders" aria-label="Filter folders" autocomplete="off" />
+          {/if}
+          <div class="plist">
+            {#each dirMatches as pr, i (pr.cwd)}
+              <button class="prow two" class:checked={pr.cwd === targetDir} onclick={() => pickFolder(pr.cwd)}>
+                <span class="tile {TINTS[i % 3]} t30"><Glyph name="folder" size={17} /></span>
+                <span class="pl"><span class="pn">{pr.name}</span><span class="pd mono">{compactPath(pr.cwd)}</span></span>
+                <span class="pchk">{#if pr.cwd === targetDir}<Glyph name="check-2" size={16} />{/if}</span>
+              </button>
+            {/each}
+            {#if selProjects.length === 0}
+              <p class="pnote">No folders yet</p>
+            {:else if dirMatches.length === 0}
+              <p class="pnote">Nothing matches “{dirQuery}”. Browse for it below.</p>
+            {/if}
+          </div>
+          <div class="psep"></div>
+          <!-- Pinned, never scrolled away: the escape hatch for every folder the
+               list does not know about. -->
+          <button class="prow" onclick={() => { pick = null; dirQuery = ''; app.newSession() }}>
+            <span class="soft"><Glyph name="browse" size={18} /></span>
+            <span class="pl"><span class="pn">Browse folders…</span></span>
+          </button>
+        {:else if pick === 'worktree'}
+          <div class="phead">Where it runs</div>
+          <div class="wtbody">
+            <WorktreeChoicePicker base={app.baseForMachine(sel?.id ?? '')} repo={targetDir} bind:value={wt} ondone={() => (pick = null)} />
+          </div>
+        {:else if pick === 'account'}
+          <div class="phead">Account</div>
+          {#each acctNames.length ? acctNames : [acctLabel] as name (name)}
+            <button class="prow" class:checked={name === acctLabel} onclick={() => { acct = name; pick = null }}>
+              <span class="pl"><span class="pn">{name}</span></span>
+              <span class="pstat">{acctLeft(name) || 'no quota reported'}</span>
+              <span class="pchk">{#if name === acctLabel}<Glyph name="check-2" size={16} />{/if}</span>
+            </button>
+          {/each}
+        {:else if pick === 'mode'}
+          <div class="phead">Permissions</div>
+          {#each PERMISSION_MODES as m (m.id)}
+            <div class="prow-wrap">
+              <button class="prow two" class:checked={shownMode === m.id} class:grave={m.grave} onclick={() => { mode = m.id; pick = null }}>
+                <span class="pl"><span class="pn">{m.label}</span><span class="pd">{m.hint}</span></span>
+                <span class="pchk">{#if shownMode === m.id}<Glyph name="check-2" size={16} />{/if}</span>
+              </button>
+              {#if m.more}
+                <Hint title={m.label} body={m.more}>
+                  <button class="pinfo" aria-label="About {m.label}"><Glyph name="info" size={15} /></button>
+                </Hint>
+              {/if}
+            </div>
+          {/each}
+        {:else if pick === 'model'}
+          <div class="phead">Model</div>
+          {#if onProvider}
+            {#each providerModelChoices(providerModel, served) as m (m)}
+              <button class="prow" class:checked={m === providerModel} onclick={() => { providerModel = m; pick = null }}>
+                <span class="pl"><span class="pn mono">{m}</span></span>
+                <span class="pchk">{#if m === providerModel}<Glyph name="check-2" size={16} />{/if}</span>
+              </button>
+            {:else}
+              <p class="pnote">Loading models…</p>
+            {/each}
+          {:else}
+            {#each MODELS as m (m.id)}
+              <button class="prow" class:checked={m.id === model} onclick={() => { model = m.id; pick = null }}>
+                <span class="pl"><span class="pn">{modelOptionLabel(m.id)}</span></span>
+                {#if m.hint}<span class="pstat">{m.hint}</span>{/if}
+                <span class="pchk">{#if m.id === model}<Glyph name="check-2" size={16} />{/if}</span>
+              </button>
+            {/each}
+          {/if}
+        {:else if pick === 'effort'}
+          <div class="phead">Effort</div>
+          {#each EFFORTS as e (e.id)}
+            <button class="prow" class:checked={e.id === effort} onclick={() => { effort = e.id; pick = null }}>
+              <span class="pl"><span class="pn">{e.label}</span></span>
+              {#if e.hint}<span class="pstat">{e.hint}</span>{/if}
+              <span class="pchk">{#if e.id === effort}<Glyph name="check-2" size={16} />{/if}</span>
+            </button>
+          {/each}
+        {/if}
+      </div>
+    {/if}
   </div>
 
-  <!-- Reference below: dense and quiet, one line each. These answer questions you
-       ask occasionally, so they take the space that deserves. -->
-  <div class="ref">
+  {#if !compact}
+    <!-- The machine's recent folders and the fleet, side by side: either is a
+         place to start. They fade while a picker is open, so it reads first. -->
+    <div class="lists" class:faded={!!pick}>
+      <section class="lcol folders">
+        <div class="lhead">
+          <h2>Recent folders</h2>
+          <button class="lbrowse" onclick={() => app.newSession()}><Glyph name="browse" size={16} />Browse…</button>
+        </div>
+        {#if selProjects.length === 0}
+          <p class="lnote">Folders you work in show here. Browse to start in any folder.</p>
+        {/if}
+        {#each selProjects.slice(0, 5) as pr, i (pr.cwd)}
+          <button class="lrow" onclick={() => pickFolder(pr.cwd)} title={pr.cwd}>
+            <span class="tile {TINTS[i % 3]} t34"><Glyph name="folder" size={19} /></span>
+            <span class="ll"><span class="ln">{pr.name}</span><span class="ld mono">{compactPath(pr.cwd)}</span></span>
+            <span class="lgo"><Glyph name="right" size={16} /></span>
+          </button>
+        {/each}
+      </section>
+      <section class="lcol machines">
+        <div class="lhead"><h2>Machines</h2></div>
+        {#each machineRows.slice(0, 5) as r (r.m.id)}
+          {@const off = !r.self && r.reach !== 'online'}
+          <button class="lrow" class:off disabled={off} onclick={() => pickMachine(r.m.id)} title={r.m.url}>
+            <span class="tile grey t34" class:faded={off}><Glyph name={r.laptop ? 'laptop' : 'server'} size={19} /></span>
+            <span class="ll">
+              <span class="ln">{r.m.label}</span>
+              {#if r.self}<span class="ld">{thisWord}</span>
+              {:else if r.working}<span class="ld work"><Glyph name="ring-ns" size={12} />Working in {r.working}</span>{/if}
+            </span>
+            <span class="lstat">{@render reachDot(r.reach, false)}{reachWord(r.reach)}</span>
+          </button>
+        {/each}
+      </section>
+    </div>
+  {/if}
+
+  </div>
+
+  <!-- Reference below: dense and quiet, one line each. These answer questions
+       you ask occasionally, so they take the space that deserves. -->
+  <div class="ref" class:faded={!!pick && !compact}>
     {#if st}
       {#if st.thermal_trip}
         <p class="alarm">Ran too hot — the guard stopped every session here.</p>
@@ -667,14 +970,9 @@
           </button>
         {/each}
       </div>
-      <!-- Why, for the accounts that could not answer.
-           "no quota" alone is indistinguishable from "this provider has no quota
-           to show", and the server knows better than that: a stale login comes
-           back as "the Codex login has expired; sign in to Codex again". The
-           sentence is printed rather than classified into a shorter word, because
-           a title attribute is nothing on a phone and guessing the category from
-           the prose is a rule that rots. Only shown when a reason exists, so a
-           healthy machine gains no line. -->
+      <!-- Why, for the accounts that could not answer: the server's own
+           sentence, since "no quota" alone is indistinguishable from "this
+           provider has no quota to show". Only when a reason exists. -->
       {#each Object.entries(usageErrs).filter(([, m]) => m) as [cli, msg] (cli)}
         <p class="capwhy">
           <span class="cwho">{cli || 'Claude'}</span>{msg}
@@ -706,19 +1004,16 @@
       </p>
     {/if}
     <!-- The pull requests on the repositories this machine has open, each one a
-         click away from a review. Below the machine's own numbers, because it is
-         work you might pick up rather than the state of the box. -->
+         click away from a review, then the runs scheduled for later. -->
     <PullRequests repos={reviewRepos} />
     <Schedules />
   </div>
 </div>
 
 <style>
-  /* The ambient wash. Two pools, offset and drifting on different periods so the
-     motion never reads as a loop you can count. Amplitude is tiny on purpose: this
-     is atmosphere, not decoration, and the theme stays near-monochrome. */
-  /* Dark only: on the cream canvas the light it lifts the hero with does not
-     show, and the white card does that job instead. */
+  /* The ambient wash, dark only: on the cream canvas it does not show. Two
+     pools, offset and drifting on different periods so the motion never reads
+     as a loop you can count. */
   :global(:root:not([data-theme='dark'])) .ambient {
     display: none;
   }
@@ -728,11 +1023,8 @@
     z-index: 0;
     pointer-events: none;
     background:
-      /* The pool the launcher sits in. Centred and widest, so the hero is lifted off
-         the canvas by light rather than by a heavier border. */
-      radial-gradient(46rem 30rem at 50% 42%, rgba(255, 255, 255, 0.055), transparent 68%),
-      radial-gradient(58rem 38rem at 14% 6%, rgba(255, 255, 255, 0.03), transparent 70%),
-      radial-gradient(48rem 34rem at 90% 88%, rgba(255, 255, 255, 0.022), transparent 72%);
+      radial-gradient(46rem 30rem at 50% 42%, rgba(255, 255, 255, 0.035), transparent 68%),
+      radial-gradient(58rem 38rem at 14% 6%, rgba(255, 255, 255, 0.02), transparent 70%);
     animation: drift 42s ease-in-out infinite alternate;
   }
   @keyframes drift {
@@ -743,113 +1035,55 @@
       transform: translate3d(-2.5%, 1.5%, 0) scale(1.06);
     }
   }
-  /* Motion is atmosphere, so it is the first thing to go when it is unwelcome.
-     The wash itself stays: it costs nothing and carries no information. */
   @media (prefers-reduced-motion: reduce) {
     .ambient {
       animation: none;
     }
   }
+
+  /* The column: the desktop's 816, centred in the pane and lifted a little,
+     as its 1440 x 900 frame places it. */
   .home {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    /* Sit above the wash. */
     position: relative;
     z-index: 1;
+    display: flex;
+    flex-direction: column;
+    color: var(--a-ink);
+    letter-spacing: -0.18px;
   }
-  /* Full (desktop pane) variant centers a wider column */
   .home:not(.compact) {
-    max-width: 660px;
-    margin: 0 auto;
     width: 100%;
-    padding: 32px;
-    gap: 20px;
-    /* Center the column in the pane. The previous layout pinned everything to the
-       top and left a screenful of void underneath, which reads as unfinished;
-       space distributed evenly reads as composed. */
-    min-height: 100%;
-    justify-content: center;
+    max-width: 864px;
+    margin: 0 auto;
+    padding: 0 24px 56px;
   }
-  .hello h1 {
-    font-size: 26px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    margin: 0 0 6px;
-  }
-  .compact .hello h1 {
-    font-size: 21px;
-  }
-  .sub {
-    margin: 0;
+  /* The question, the composer and the two lists are placed as the desktop
+     places its 628-high block: centred in the pane under the 48 bar and lifted
+     45 (so the composer lands where its 1440 x 900 frame has it). What follows
+     is reference, under the fold on a laptop screen. */
+  .home:not(.compact) .stage {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    font-size: 11.5px;
+    flex-direction: column;
+    padding-top: max(16px, calc((100dvh - 682px) / 2 - 48px));
   }
-  .host {
-    color: var(--text-2);
-  }
-  .dim {
-    color: var(--text-4);
-  }
-  .mpick {
+  .compact .stage {
     display: flex;
-    gap: 7px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 12px;
   }
-  .mp {
-    max-width: 220px;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 13px;
-    border-radius: 100px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    color: var(--text-3);
-    font-size: 13px;
-    font-weight: 500;
+  .home.compact {
+    gap: 12px;
   }
-  .mp .pdot {
-    flex: none;
-  }
-  .plabel {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .mp:hover {
-    color: var(--text-2);
-    border-color: var(--border-2);
-  }
-  .mp.on {
-    color: var(--text);
-    background: var(--panel-3);
-    border-color: var(--border-2);
-  }
-  .mp.off {
-    opacity: 0.55;
-  }
-  .pdot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--text-4);
-  }
-  .pdot.live {
-    background: var(--live);
-  }
-  .offline {
+  .offbanner {
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 14px 16px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: var(--r-lg);
-    color: var(--text-3);
+    margin-bottom: 14px;
+    padding: 12px 16px;
+    background: var(--a-surface);
+    border: 1px solid var(--a-line);
+    border-radius: 14px;
+    color: var(--a-muted);
     font-size: 13px;
   }
   .odot {
@@ -858,497 +1092,82 @@
     border-radius: 50%;
     background: var(--alert);
   }
-  /* Quota: the page's one piece of weight. Reuses the track/fill and mono
-     numerals the context meter already uses, so a budget reads the same
-     everywhere in kunai. */
-  /* The multi-account roster: one line per account, and the meter IS the row's
-     fill, so a bar costs no vertical space at all. Three accounts read as three
-     lines rather than six bars. */
-  .qroster {
+
+  /* --- the question, beside the print ------------------------------------- */
+  .intro {
+    position: relative;
+    flex: none;
+    height: 150px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin-bottom: 20px;
-    max-width: 34rem;
+    justify-content: flex-end;
+    padding: 0 0 25px 2px;
   }
-  .qrow {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    text-align: left;
-    padding: 9px 12px;
-    border-radius: 8px;
-    overflow: hidden;
-    background: var(--panel);
-  }
-  .qrow:hover,
-  .qrow.open {
-    background: var(--panel-2);
-  }
-  /* The fill sits behind the text: positioned so it paints over the row's own
-     background, with the labels positioned after it so they stay on top. */
-  .qfill {
+  .ridge-art {
     position: absolute;
-    left: 0;
-    top: 0;
+    right: 2px;
     bottom: 0;
-    background: var(--panel-3);
+    width: 344px;
+    height: calc(344px * 150 / 390);
     pointer-events: none;
   }
-  .qrow.hot .qfill {
-    background: color-mix(in oklab, var(--busy) 20%, transparent);
-  }
-  .qname,
-  .qwhen,
-  .qpct {
-    position: relative;
-  }
-  .qname {
-    flex: 1;
-    min-width: 0;
-    font-size: 13.5px;
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .qwhen {
-    flex: none;
-    font-size: 11px;
-    color: var(--text-4);
-  }
-  .qpct {
-    flex: none;
-    font-size: 14px;
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
-    min-width: 2.6rem;
-    text-align: right;
-  }
-  .qrow.hot .qpct {
-    color: var(--busy);
-  }
-  .qpct small {
-    font-size: 0.72em;
-    opacity: 0.65;
-  }
-  /* Both windows, revealed under the row that asked for them. */
-  .qdetail {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 10px 12px 6px;
-  }
-  .quota {
-    display: flex;
-    flex-direction: column;
-    gap: 11px;
-    margin-bottom: 20px;
-    /* A row has to read as one unit. Left to fill the canvas, the eye travels
-       from bar to number to reset and the three stop belonging together. */
-    max-width: 34rem;
-  }
-  .q {
-    display: grid;
-    grid-template-columns: 3.4rem 1fr auto auto;
-    align-items: center;
-    gap: 12px;
-  }
-  .q-k {
-    font-size: 13px;
-    color: var(--text-2);
-  }
-  .q-track {
-    height: 6px;
-    border-radius: 100px;
-    background: var(--panel-3);
-    overflow: hidden;
-  }
-  .q-track i {
-    display: block;
-    height: 100%;
-    border-radius: 100px;
-    background: var(--text-2);
-  }
-  .q-track i.hot {
-    background: var(--busy);
-  }
-  /* The skeleton is the same row with nothing in it: an empty track and a dash.
-     No shimmer — a pulse here would be one more thing moving on a page whose
-     whole point is that a quiet machine looks quiet. */
-  .q.skel .q-pct {
-    color: var(--text-4);
-  }
-  .q-pct {
-    font-size: 15px;
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
-    min-width: 2.8rem;
-    text-align: right;
-  }
-  .q-pct small {
-    font-size: 0.72em;
-    color: var(--text-3);
-    margin-left: 1px;
-  }
-  .q-pct.hot {
-    color: var(--busy);
-  }
-  .q-when {
-    font-size: 12px;
-    color: var(--text-3);
-    text-align: right;
-    white-space: nowrap;
-  }
-  /* On a phone the reset earns its own row rather than squeezing the track. */
-  .home.compact .q {
-    grid-template-columns: 1fr auto;
-    row-gap: 7px;
-  }
-  .home.compact .q-k {
-    order: 1;
-  }
-  .home.compact .q-pct {
-    order: 2;
-  }
-  .home.compact .q-track {
-    order: 3;
-    grid-column: 1 / -1;
-  }
-  .home.compact .q-when {
-    order: 4;
-    grid-column: 1 / -1;
-    text-align: left;
-    min-width: 0;
-  }
   .ask {
-    margin: 0 0 -6px;
+    position: relative;
+    margin: 0;
+    font-optical-sizing: none;
     font-family: var(--serif);
     font-weight: 400;
-    font-size: 34px;
-    letter-spacing: -0.01em;
-    line-height: 1.15;
-    color: var(--text);
-    text-align: center;
+    font-size: 39px;
+    line-height: 46px;
+    letter-spacing: -1.15px;
+    color: var(--a-ink);
   }
   :global(:root[data-theme='dark']) .ask {
     font-family: var(--sans);
     font-weight: 500;
-    font-size: 28px;
-    letter-spacing: -0.02em;
+    font-size: 34px;
+    line-height: 44px;
+    letter-spacing: -1.35px;
   }
-  .alarm {
-    margin: 0 0 8px;
-    font-size: 13px;
-    color: var(--alert);
-  }
-  .status {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin-bottom: 26px;
-  }
-  .state {
-    margin: 0;
-    font-size: 13.5px;
-    color: var(--text-2);
-  }
-  .sresume {
-    color: var(--text-4);
-  }
-  .vitals {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0 8px;
-    font-size: 12px;
-    color: var(--text-4);
-  }
-  /* On the phone dashboard the vitals sit at the top of the session list, so a
-     poll that changes a number's width (uptime ticking, "Nominal"→"45°C") must
-     not wrap the line and shove every row below it. Pin it to one line; the
-     least-important tail (uptime) is what clips if space runs out. */
-  .home.compact .vitals {
-    flex-wrap: nowrap;
-    overflow: hidden;
-  }
-  /* The dots come from the layout, not the markup, so a vital that is absent
-     never leaves a separator stranded. */
-  .vitals span + span::before {
-    content: '·';
-    margin-right: 8px;
-    color: var(--text-4);
-    opacity: 0.5;
-  }
-  .state.live {
-    color: var(--text);
-  }
-  .sdot {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-right: 7px;
-    border-radius: 100px;
-    background: var(--text-4);
-    vertical-align: 1px;
-  }
-  .sdot.live {
-    background: var(--live);
-  }
-  .vitals .warn {
-    color: var(--busy);
-  }
-
-  .start {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-  }
-  .s-label {
-    font-size: 11.5px;
-    font-weight: 550;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--text-4);
-    padding: 0 2px;
-  }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px;
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 8px 13px;
-    border-radius: 100px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    color: var(--text-2);
-    font-size: 13px;
-    font-weight: 500;
-    max-width: 100%;
-  }
-  .chip:hover {
-    color: var(--text);
-    border-color: var(--border-2);
-  }
-  .chip.browse {
-    color: var(--text-3);
-    border-style: dashed;
-  }
-
-  /* --- the adaptive hero -------------------------------------------------- */
-  /* The dot carries the app's whole status language in one mark: amber while a
-     session is stuck on you, green while work is happening, grey when idle. */
-  .lede {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .ltop {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .ldot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-4);
-  }
-  .lede.working .ldot {
-    background: var(--live);
-  }
-  .lede.needs .ldot {
-    background: var(--busy);
-    animation: pulse 1.6s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.3;
+  @media (max-width: 1080px) {
+    .ridge-art {
+      opacity: 0.35;
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .lede.needs .ldot {
-      animation: none;
-    }
-  }
-  .lede h1 {
-    margin: 0;
-    font-size: 26px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-  .compact .lede h1 {
-    font-size: 21px;
-  }
-  .lsub {
-    margin: 0;
-    font-size: 14px;
-    color: var(--text-2);
-  }
-  /* The one call to action on the page, so the only thing allowed to read as a
-     link rather than a label. */
-  .lact {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 0;
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--text);
-  }
-  .lact:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .larr {
-    color: var(--text-3);
-  }
-  .lmeta {
-    margin: 2px 0 0;
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .lmeta .dim {
-    color: var(--text-4);
-  }
 
-  /* --- two columns -------------------------------------------------------- */
-  .cols {
-    display: grid;
-    gap: 24px 40px;
-    grid-template-columns: 1fr;
-  }
-  /* Split only when there is genuinely room for two readable columns. A phone
-     stacks act-then-know, the same priority the hero follows -- two columns at
-     390px is two cramped ones, not a layout. */
-  @media (min-width: 900px) {
-    .home:not(.compact) .cols {
-      grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-      align-items: start;
-    }
-  }
-  .col {
-    display: flex;
-    flex-direction: column;
-    gap: 22px;
-    min-width: 0;
-  }
-  .blk {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-  }
-  .blabel {
-    margin: 0;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-4);
-  }
-
-  /* --- running session rows ----------------------------------------------- */
-  .rows {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .srow {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    padding: 7px 9px;
-    border-radius: var(--r-sm);
-    text-align: left;
-    font-size: 13.5px;
-    color: var(--text-2);
-  }
-  .srow:hover {
-    background: var(--panel);
-    color: var(--text);
-  }
-  .sd {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--text-4);
-  }
-  .sd.live {
-    background: var(--live);
-  }
-  .stitle {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .srsp {
-    flex: 1;
-    min-width: 8px;
-  }
-  .scwd {
-    flex: none;
-    font-size: 11.5px;
-    color: var(--text-4);
-  }
-
-  /* Capacity: the fill is remaining headroom, so a long bar is good news. It stays
-     a low-contrast wash rather than a colour, because "how much is left" is a
-     quantity to read, not an alarm. */
-  .qhead {
-    margin-bottom: 1px;
-  }
-  .qrow .qfill {
-    background: var(--wash);
-  }
-  /* A spent account is not an error, it is simply unavailable: no bar, dimmed, and
-     the only thing it still owes you is when it comes back. */
-  .qrow.spent {
-    background: transparent;
-  }
-  .qrow.spent .qname,
-  .qrow.spent .qpct {
-    color: var(--text-4);
-  }
-  .qrow.spent .qwhen {
-    color: var(--text-3);
-  }
-
-  /* --- status: one line ---------------------------------------------------- */
+  /* The status line: quiet, at the top of the question's block. */
   .pulse {
+    margin: 0;
     display: flex;
     align-items: center;
-    gap: 9px;
-    margin: 0;
-    font-size: 14px;
-    color: var(--text);
+    gap: 8px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--a-muted);
+  }
+  .intro .pulse {
+    position: absolute;
+    top: 0;
+    left: 2px;
+    right: 360px;
   }
   .pdot2 {
     flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--text-3);
+    background: var(--a-ring);
   }
   .pulse.working .pdot2 {
-    background: var(--live);
+    background: var(--a-blue);
   }
   .pulse.needs .pdot2 {
-    background: var(--busy);
+    background: var(--a-peach);
     animation: hpulse 1.6s ease-in-out infinite;
   }
   @keyframes hpulse {
     50% {
-      opacity: 0.3;
+      opacity: 0.35;
     }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -1357,263 +1176,681 @@
     }
   }
   .plink {
-    padding: 0;
-    font-size: 13.5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
     font-weight: 500;
-    color: var(--text);
+    color: var(--a-peach);
+    text-align: left;
   }
   .plink:hover {
     text-decoration: underline;
-    text-underline-offset: 3px;
   }
 
-  /* --- the launcher: the one element with real presence -------------------- */
-  .launch {
-    position: relative; /* the account popover anchors to the card, not the pill */
-    display: flex;
-    flex-direction: column;
-    background: var(--panel);
-    /* The desktop app's composer: a white card on the cream canvas with a soft
-       lift; on black, a hairline that still clears the 3:1 UI-boundary floor. */
-    border: 1px solid var(--launch-line);
-    box-shadow: var(--launch-shadow);
-    border-radius: 18px;
-    padding: 15px 16px 10px;
-    transition: border-color 0.14s;
+  /* --- the composer ----------------------------------------------------------
+     An outer edge on the shelf colour, the white sheet set inside it, and the
+     destination line on the shelf under the sheet. */
+  .composer {
+    position: relative;
+    flex: none;
+    border: 1px solid var(--a-edge);
+    border-radius: 22px;
+    background: var(--a-shelf);
+    box-shadow: var(--a-composer-shadow);
   }
-  .launch:focus-within {
-    border-color: var(--text-3);
-    background: var(--panel-3);
+  .composer.yolo {
+    border-color: var(--yolo-ink);
   }
-  .launch.busy {
-    opacity: 0.65;
+  .composer.busy {
+    opacity: 0.8;
   }
-  .brief {
+  .sheet {
+    background: var(--a-surface);
+    border-radius: 21px 21px 16px 16px;
+    border-bottom: 1px solid var(--a-line);
+  }
+  .draft {
+    display: block;
     width: 100%;
-    resize: none;
-    background: none;
+    min-height: 107px;
+    padding: 20px 22px 8px;
     border: none;
     outline: none;
-    padding: 0;
-    color: var(--text);
+    resize: none;
+    background: none;
+    font-family: var(--sans);
     font-size: 17px;
-    line-height: 1.5;
-    min-height: 58px;
-    max-height: 220px;
+    line-height: 25px;
+    letter-spacing: -0.18px;
+    color: var(--a-ink);
+    caret-color: var(--a-clay);
   }
-  .brief::placeholder {
-    color: var(--text-3);
+  .composer.yolo .draft {
+    color: var(--yolo-ink);
+    caret-color: var(--yolo-ink);
   }
-  /* Where the run lands, above the field. No pill chrome and no separators: these
-     are a line of facts about the run you are about to start, so they should read
-     as a sentence rather than as a toolbar, and the chevron is what says each one
-     can be changed. The row is the popover anchor for everything in it. */
-  .starter {
+  .draft::placeholder {
+    color: var(--a-placeholder);
+  }
+  .files {
     display: flex;
-    flex-direction: column;
-  }
-  .scope {
-    position: relative;
-    display: flex;
-    align-items: center;
     flex-wrap: wrap;
-    gap: 2px;
-    margin: 0 0 9px;
-    padding: 0 4px;
+    gap: 6px;
+    padding: 14px 18px 0;
   }
-  .lbar {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    padding-top: 8px;
-  }
-  /* The keyboard hint takes the space the account picker would, so the bottom edge
-     is never a lone button floating against nothing. */
-  .lkey {
-    padding-left: 3px;
-    color: var(--text-4);
-    font-size: 11.5px;
-  }
-  /* A keyboard shortcut is not advice you can act on without a keyboard, and on a
-     phone the line runs right up against Start. */
-  @media (pointer: coarse) {
-    .lkey {
-      display: none;
-    }
-  }
-  .adot {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-  }
-  .pchev {
-    flex: none;
-    margin-left: -2px;
-    color: var(--text-4);
-  }
-  .pick:hover .pchev,
-  .pick.on .pchev {
-    color: var(--text-3);
-  }
-  .lspacer {
-    flex: 1;
-    min-width: 6px;
-  }
-  .pick {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    height: 30px;
-    padding: 0 9px;
-    border-radius: 8px;
-    color: var(--text-2);
-    font-size: 12.5px;
-    font-weight: 500;
-  }
-  .pick:hover,
-  .pick.on {
-    color: var(--text);
-    background: var(--panel-2);
-  }
-  .pname {
-    max-width: 150px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* A branch name is one word you need whole: "feat-rule-builder…" and
-     "feat-rule-builder-v2…" are the same string until they are not. Mono is
-     narrower per character, so this costs less width than it reads. */
-  .pname.mono {
-    max-width: 220px;
-    font-size: 12px;
-  }
-  .mdot2 {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--text-4);
-  }
-  .mdot2.live {
-    background: var(--live);
-  }
-  /* Start is the only filled control on the page, because it is the only thing the
-     page is for. */
-  .go {
-    flex: none;
+  .file {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 30px;
-    padding: 0 16px;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 4px 0 10px;
     border-radius: 8px;
-    background: var(--text);
-    color: var(--on-white);
+    background: var(--a-control);
     font-size: 12.5px;
-    font-weight: 600;
+    color: var(--a-soft);
   }
-  .go:disabled {
-    background: transparent;
-    border: 1px solid var(--border-2);
-    color: var(--text-3);
+  .file.up {
+    padding-right: 10px;
+    color: var(--a-muted);
   }
-  .dirwrap {
-    position: relative;
-    display: inline-flex;
+  .fname {
     min-width: 0;
-  }
-  .scrim2 {
-    position: fixed;
-    inset: 0;
-    z-index: 30;
-  }
-  /* Three bands: an optional filter, the scrolling list, and a pinned action. Only
-     the middle one scrolls, so Browse is always one tap away. */
-  /* Popovers drop DOWN by default, because the controls that own them now sit
-     above the field: opening upward from there would put the list off the top of
-     the page. The one that still opens upward is the account picker, which lives
-     on the field's bottom edge; it carries .up. */
-  .dirpop {
-    position: absolute;
-    z-index: 31;
-    top: calc(100% + 8px);
-    left: 0;
-    display: flex;
-    flex-direction: column;
-    min-width: 280px;
-    max-width: calc(100vw - 32px);
-    max-height: min(60vh, 380px);
-    overflow: hidden;
-    padding: 5px;
-    background: var(--pop-bg);
-    border: 1px solid var(--border-2);
-    border-radius: var(--r);
-    box-shadow: var(--shadow-pop);
-  }
-  .dirpop button {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    padding: 7px 10px;
-    border-radius: var(--r-sm);
-    text-align: left;
-  }
-  .dirpop button:hover,
-  .dirpop button.active {
-    background: var(--panel-3);
-  }
-  .dn {
-    font-size: 13px;
-    color: var(--text);
-  }
-  .dp {
-    font-size: 11px;
-    color: var(--text-4);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    unicode-bidi: plaintext;
   }
-  /* Anchored to the pill's right edge, because this pill sits at the right of the
-     bar and a left-anchored popover hung out past the card. Same width and
-     padding as the folder and account popovers it sits beside: it is a menu, not
-     a dialog. */
-  .up .dirpop {
-    top: auto;
-    bottom: calc(100% + 8px);
+  .fnote {
+    color: var(--a-muted);
   }
-  .wtpop {
-    left: auto;
-    right: 0;
-    top: calc(100% + 6px);
-    min-width: 260px;
-    max-width: min(320px, calc(100% - 20px));
-    padding: 5px;
-    overflow: visible;
+  .fx {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: var(--a-muted);
   }
-  /* An armed pill states the choice rather than merely looking selected: this is
-     the one pill whose value changes where the work lands. */
-  .pick.armed {
-    color: var(--text);
-    border-color: var(--border-2);
+  .fx:hover {
+    background: var(--a-hover);
+    color: var(--a-ink);
   }
 
-  .browse2 {
-    flex: none;
-    margin-top: 4px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-2);
-    color: var(--text-2);
-    font-size: 12.5px;
-    font-weight: 500;
+  /* The toolbar: + and the permission mode on the left, the model, its effort
+     and Send on the right. 34-high controls, 9 across, radius 7. */
+  .tbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 49px;
+    padding: 0 13px 13px;
+    font-size: 13.5px;
+    color: var(--a-soft);
   }
-  .browse2:hover {
-    color: var(--text);
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .sq.attach {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    color: var(--a-soft);
+  }
+  .ctl {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 9px;
+    border-radius: 7px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--a-soft);
+    min-width: 0;
+  }
+  .sq.attach:hover,
+  .ctl:hover,
+  .ctl.on {
+    background: var(--a-hover);
+  }
+  .ctl.yoloink {
+    color: var(--yolo-ink);
+  }
+  .ctl.model {
+    font-size: 14px;
+    color: var(--a-ink);
+  }
+  .mtext {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mtext.mono {
+    font-size: 12.5px;
+  }
+  .bm {
+    flex: none;
+  }
+  .chev {
+    flex: none;
+    display: flex;
+    color: var(--a-muted);
+  }
+  /* Effort as four ascending bars, as many filled as the effort is high. */
+  .ctl.effort {
+    padding: 0 6px;
+    margin-left: -5px;
+  }
+  .bars {
+    position: relative;
+    width: 16px;
+    height: 16px;
+  }
+  .bars i {
+    position: absolute;
+    width: 2.5px;
+    bottom: 1.75px;
+    border-radius: 1.25px;
+    background: var(--a-soft);
+  }
+  .bars i:nth-child(1) {
+    left: 0.75px;
+    top: 9.75px;
+  }
+  .bars i:nth-child(2) {
+    left: 4.75px;
+    top: 6.75px;
+  }
+  .bars i:nth-child(3) {
+    left: 8.75px;
+    top: 3.75px;
+  }
+  .bars i:nth-child(4) {
+    left: 12.75px;
+    top: 0.75px;
+  }
+  .bars i.dim {
+    opacity: 0.3;
+  }
+  .send {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    margin-left: 4px;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    background: var(--a-clay);
+    color: #ffffff;
+  }
+  .send:disabled {
+    cursor: default;
+  }
+  .send:not(:disabled):hover {
+    filter: brightness(1.06);
+  }
+  .sspin {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #ffffff;
+    animation: sspin 0.8s linear infinite;
+  }
+  @keyframes sspin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* The destination line: machine / folder / checkout, and the account. */
+  .dest {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    height: 51px;
+    padding: 0 12px;
+    font-size: 13.5px;
+    line-height: 17px;
+    font-weight: 500;
+    color: var(--a-soft);
+  }
+  .dbtn {
+    position: relative;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 9px;
+    border-radius: 7px;
+    color: var(--a-soft);
+  }
+  .dbtn:hover,
+  .dbtn.on {
+    background: var(--a-hover);
+  }
+  .dbtn.folder {
+    max-width: 322px;
+  }
+  /* The checkout and the slash before it wrap together on a narrow screen. */
+  .dgroup {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .dbtn.wt {
+    max-width: 260px;
+  }
+  .dbtn.wt.armed {
+    color: var(--a-blue);
+  }
+  .dval {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dval.strong {
+    color: var(--a-ink);
+    font-weight: 600;
+  }
+  .ink {
+    display: flex;
+    color: var(--a-ink);
+  }
+  .slash {
+    flex: none;
+    padding: 0 2px;
+    font-size: 15px;
+    font-weight: 400;
+    color: var(--a-muted);
+    opacity: 0.58;
+  }
+  .device {
+    position: relative;
+    flex: none;
+    width: 18px;
+    height: 18px;
+  }
+  .device .rdot.halo {
+    position: absolute;
+    right: -2.5px;
+    bottom: -0.5px;
+  }
+  .adot {
+    position: absolute;
+    right: -2px;
+    bottom: -1px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px solid var(--a-shelf);
+  }
+
+  /* A reach mark: green answering, grey being asked, a hollow ring offline. */
+  .rdot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--a-online);
+  }
+  .rdot.checking {
+    background: var(--a-ring);
+  }
+  .rdot.offline {
+    background: none;
+    box-shadow: inset 0 0 0 1.4px var(--a-ring);
+  }
+  .rdot.halo {
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid var(--a-shelf);
+  }
+  .rdot.halo.offline {
+    background: var(--a-shelf);
+    box-shadow: inset 0 0 0 1.4px var(--a-ring);
+  }
+
+  /* --- pickers: the desktop's popover ---------------------------------------- */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    cursor: default;
+  }
+  .pop {
+    position: absolute;
+    z-index: 31;
+    max-height: min(420px, 60vh);
+    overflow-y: auto;
+    padding: 6px;
+    background: var(--a-surface);
+    border: 1px solid var(--a-edge);
+    border-radius: 15px;
+    box-shadow: var(--a-float);
+    color: var(--a-ink);
+    display: flex;
+    flex-direction: column;
+  }
+  .phead {
+    padding: 5px 9px;
+    font-size: 12px;
+    line-height: 20px;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--a-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plist {
+    display: flex;
+    flex-direction: column;
+  }
+  .prow-wrap {
+    position: relative;
+  }
+  .prow {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 34px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--a-ink);
+    text-align: left;
+  }
+  .prow.two {
+    min-height: 52px;
+  }
+  .prow:hover:not(:disabled),
+  .prow.checked {
+    background: var(--a-hover);
+  }
+  .prow:disabled {
+    color: var(--a-muted);
+    cursor: default;
+  }
+  .prow.grave .pn {
+    color: var(--yolo-ink);
+  }
+  .pl {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .pn {
+    line-height: 19px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pd {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 17px;
+    font-weight: 400;
+    color: var(--a-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pd.mono {
+    display: block;
+    font-size: 11.5px;
+    letter-spacing: -0.2px;
+  }
+  .pd.work {
+    color: var(--a-blue);
+  }
+  .pstat {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-right: 4px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--a-muted);
+  }
+  .pchk {
+    flex: none;
+    width: 16px;
+    display: flex;
+  }
+  .pinfo {
+    position: absolute;
+    right: 34px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: var(--a-muted);
+  }
+  .pinfo:hover {
+    background: var(--a-hover);
+  }
+  .psep {
+    flex: none;
+    height: 1px;
+    margin: 5px 4px;
+    background: var(--a-pop-rule);
+  }
+  .pnote {
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    line-height: 17px;
+    color: var(--a-muted);
+  }
+  .pq {
+    margin: 2px 4px 6px;
+    padding: 7px 10px;
+    border: 1px solid var(--a-line);
+    border-radius: 8px;
+    background: var(--a-surface);
+    color: var(--a-ink);
+    font-size: 13px;
+    outline: none;
+  }
+  .pq:focus {
+    border-color: var(--a-edge);
+  }
+  .soft {
+    display: flex;
+    color: var(--a-soft);
+  }
+  .wtbody {
+    padding: 2px 4px 4px;
+  }
+
+  /* The tinted tiles a folder or machine is led by. */
+  .tile {
+    flex: none;
+    display: grid;
+    place-items: center;
+  }
+  .tile.t30 {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+  .tile.t34 {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .tile.azure {
+    background: var(--a-azure-bg);
+    color: var(--a-azure);
+  }
+  .tile.violet {
+    background: var(--a-violet-bg);
+    color: var(--a-violet);
+  }
+  .tile.sand {
+    background: var(--a-sand-bg);
+    color: var(--a-sand);
+  }
+  .tile.grey {
+    background: var(--a-grey-bg);
+    color: var(--a-grey);
+  }
+  .tile.faded {
+    opacity: 0.64;
+  }
+
+  /* --- the two lists ------------------------------------------------------- */
+  .lists {
+    flex: none;
+    display: flex;
+    gap: 60px;
+    margin: 40px 5px 0;
+    transition: opacity var(--t) var(--ease);
+  }
+  .lists.faded,
+  .ref.faded {
+    opacity: 0.18;
+  }
+  .lcol.folders {
+    flex: none;
+    width: calc((100% - 60px) * 390.75 / 746);
+  }
+  .lcol.machines {
+    flex: 1;
+    min-width: 0;
+  }
+  .lhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 39px;
+    padding-bottom: 10px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--a-line);
+  }
+  .lhead h2 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    letter-spacing: -0.22px;
+    color: var(--a-ink);
+  }
+  .lbrowse {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 7px;
+    margin-right: -6px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--a-soft);
+  }
+  .lbrowse:hover {
+    background: var(--a-hover);
+  }
+  .lnote {
+    margin: 0;
+    padding-top: 10px;
+    font-size: 13px;
+    color: var(--a-muted);
+  }
+  .lrow {
+    width: calc(100% + 16px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 61px;
+    padding: 8px;
+    margin: 0 -8px;
+    border-radius: 7px;
+    font-size: 14.5px;
+    line-height: 19px;
+    font-weight: 500;
+    letter-spacing: -0.1px;
+    color: var(--a-ink);
+    text-align: left;
+  }
+  .lrow:hover:not(:disabled) {
+    background: var(--a-hover);
+  }
+  .lrow.off {
+    color: var(--a-muted);
+    cursor: default;
+  }
+  .ll {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ln {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ld {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    line-height: 17px;
+    font-weight: 400;
+    color: var(--a-muted);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .ld.mono {
+    display: block;
+    font-size: 12.5px;
+    letter-spacing: -0.2px;
+    text-overflow: ellipsis;
+  }
+  .ld.work {
+    color: var(--a-blue);
+  }
+  .lgo {
+    flex: none;
+    display: flex;
+    color: var(--a-muted);
+    visibility: hidden;
+  }
+  .lrow:hover .lgo {
+    visibility: visible;
+  }
+  .lstat {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    line-height: 17px;
+    font-weight: 400;
+    color: var(--a-muted);
   }
 
   /* --- reference: dense, quiet ---------------------------------------------- */
@@ -1621,10 +1858,19 @@
     display: flex;
     flex-direction: column;
     gap: 11px;
+    margin-top: 34px;
+    transition: opacity var(--t) var(--ease);
+  }
+  .compact .ref {
+    margin-top: 4px;
+  }
+  .alarm {
+    margin: 0;
+    font-size: 13px;
+    color: var(--alert);
   }
   /* Capacity as inline chips, each bar showing what is LEFT, so a longer bar is
-     good news and a spent account simply says when it is back. Every account in
-     one glance, instead of a stack of full-width slabs that read like alarms. */
+     good news and a spent account simply says when it is back. */
   .caps {
     display: flex;
     flex-wrap: wrap;
@@ -1636,95 +1882,20 @@
     gap: 7px;
     padding: 3px 6px;
     margin: -3px -6px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    font: inherit;
+    border-radius: 7px;
     font-size: 12.5px;
-    color: var(--text);
-    cursor: pointer;
+    color: var(--a-ink);
     text-align: left;
   }
   .cap:hover:not(:disabled),
   .cap.on {
-    background: var(--panel);
+    background: var(--a-hover);
   }
   .cap:disabled {
     cursor: default;
   }
   .cap.spent {
-    color: var(--text-3);
-  }
-  /* When it frees up, quieter than the number: the number is the state, the time
-     is the consequence. */
-  .cwhen {
-    font-size: 11px;
-    color: var(--text-4);
-  }
-
-  /* Both windows, only for the account you asked about. A table for three
-     accounts at once is the wall the collapsed line exists to avoid. */
-  /* One quiet line per account that could not report, under the pills rather
-     than inside them: the pill is a glance and this is a sentence. */
-  .capwhy {
-    margin: 7px 2px 0;
-    font-size: 11.5px;
-    line-height: 1.5;
-    color: var(--text-4);
-  }
-  .cwho {
-    color: var(--text-3);
-  }
-  .cwho::after {
-    content: ' — ';
-  }
-
-  .capdetail {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin: 8px 0 0;
-    padding: 8px 10px;
-    border-left: 1px solid var(--border);
-    font-size: 11.5px;
-  }
-  .capdetail div {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .capdetail dt {
-    width: 54px;
-    flex: none;
-    color: var(--text-3);
-  }
-  .capdetail dd {
-    margin: 0;
-    color: var(--text-2);
-  }
-  .capdetail .dbar {
-    flex: none;
-    width: 60px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--track);
-    overflow: hidden;
-  }
-  .capdetail .dbar i {
-    display: block;
-    height: 100%;
-    background: var(--text-2);
-  }
-  .capdetail .dnum {
-    width: 62px;
-    flex: none;
-  }
-  .capdetail .dwhen {
-    color: var(--text-4);
-  }
-  .capdetail div.spent .dnum,
-  .capdetail div.spent dt {
-    color: var(--text-4);
+    color: var(--a-muted);
   }
   .cname {
     max-width: 130px;
@@ -1743,60 +1914,135 @@
   .cbar i {
     display: block;
     height: 100%;
-    background: var(--text-2);
+    background: var(--a-soft);
   }
   .cnum {
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--a-soft);
   }
   .cap.spent .cnum {
-    color: var(--text-3);
+    color: var(--a-muted);
+  }
+  .cwhen {
+    font-size: 11px;
+    color: var(--a-muted);
+  }
+  .capwhy {
+    margin: 0 2px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--a-muted);
+  }
+  .cwho {
+    color: var(--a-soft);
+  }
+  .cwho::after {
+    content: ' — ';
+  }
+  .capdetail {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 8px 10px;
+    border-left: 1px solid var(--a-line);
+    font-size: 11.5px;
+  }
+  .capdetail div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .capdetail dt {
+    width: 54px;
+    flex: none;
+    color: var(--a-muted);
+  }
+  .capdetail dd {
+    margin: 0;
+    color: var(--a-soft);
+  }
+  .capdetail .dbar {
+    flex: none;
+    width: 60px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--track);
+    overflow: hidden;
+  }
+  .capdetail .dbar i {
+    display: block;
+    height: 100%;
+    background: var(--a-soft);
+  }
+  .capdetail .dnum {
+    width: 62px;
+    flex: none;
+  }
+  .capdetail .dwhen {
+    color: var(--a-muted);
+  }
+  .capdetail div.spent .dnum,
+  .capdetail div.spent dt {
+    color: var(--a-muted);
   }
   .vline {
     margin: 0;
     font-size: 12px;
-    color: var(--text-3);
+    color: var(--a-muted);
   }
   .vline .warn {
     color: var(--alert);
   }
 
-  .dirlist {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  .dirq {
-    flex: none;
-    width: 100%;
-    margin-bottom: 4px;
-    padding: 7px 10px;
-    border: 1px solid var(--border-2);
-    border-radius: var(--r-sm);
-    background: var(--panel);
-    color: var(--text);
-    font-size: 13px;
-    outline: none;
-  }
-  .dirq:focus {
-    border-color: var(--text-4);
-  }
-  .dirq::placeholder {
-    color: var(--text-4);
-  }
-  .dirempty {
-    margin: 0;
-    padding: 10px;
-    font-size: 12.5px;
-    color: var(--text-3);
-  }
-
-  /* A machine row carries its status dot inline with the name, so "which machine"
-     and "is it reachable" are one glance rather than two. */
-  .dirpop .dn {
-    display: flex;
-    align-items: center;
-    gap: 7px;
+  /* On a phone the composer is the whole width and every control a finger
+     has to hit is at least 40px; the destination line wraps rather than
+     squeezing the folder's name out. */
+  @media (max-width: 860px) {
+    .composer {
+      border-radius: 20px;
+    }
+    .sheet {
+      border-radius: 19px 19px 14px 14px;
+    }
+    .draft {
+      min-height: 84px;
+      padding: 16px 16px 6px;
+      font-size: 16px;
+      line-height: 23px;
+    }
+    .tbar {
+      height: auto;
+      padding: 0 8px 8px;
+      gap: 2px;
+    }
+    .ctl,
+    .sq.attach,
+    .send {
+      height: 40px;
+    }
+    .sq.attach,
+    .send {
+      width: 40px;
+    }
+    .dest {
+      height: auto;
+      min-height: 51px;
+      flex-wrap: wrap;
+      padding: 4px 6px;
+      row-gap: 0;
+    }
+    .dbtn {
+      height: 40px;
+      padding: 0 7px;
+    }
+    .dbtn.folder {
+      max-width: 200px;
+    }
+    /* The line wraps here, and a path's slash at the start of a line reads
+       as a stray mark. */
+    .slash {
+      display: none;
+    }
   }
 </style>
