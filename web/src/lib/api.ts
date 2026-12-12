@@ -365,6 +365,9 @@ export interface TailnetNodeStatus {
   // The HTTPS certificate is in hand. False for about a minute after the first
   // sign-in, while it comes from Let's Encrypt.
   cert_ready?: boolean
+  // The tags the device carries; empty when it acts as the person who signed
+  // it in.
+  tags?: string[]
 }
 
 export function getTailnetNode(base: string): Promise<TailnetNodeStatus> {
@@ -378,6 +381,47 @@ export function setTailnetNode(base: string, enabled: boolean): Promise<TailnetN
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled }),
   }).then((r) => json<TailnetNodeStatus>(r))
+}
+
+// Who may use this machine over the tailnet (internal/server/tailnetaccess.go).
+// The owner's own devices always may; this is the owner for a tagged device,
+// and anybody else allowed in.
+export interface TailnetAccess {
+  owner: string
+  allowed: string[]
+  last_owner?: string
+  // Who the gate treats as the owner right now. any_user: nobody is known, so
+  // every person's device is let in until an owner is set.
+  owners: string[]
+  any_user: boolean
+  // The person this request came from over the tailnet, empty on the machine.
+  you?: string
+  // kunai's own device joins as `tag` when tag_device is on; tag_active says
+  // the running device carries it. snippet is the policy to paste first.
+  tag_device: boolean
+  tag: string
+  tag_active: boolean
+  snippet: string
+}
+
+export function getTailnetAccess(base: string): Promise<TailnetAccess> {
+  return fetch(at(base, '/api/tailnet-access')).then((r) => json<TailnetAccess>(r))
+}
+
+export function setTailnetAccess(base: string, owner: string, allowed: string[]): Promise<TailnetAccess> {
+  return fetch(at(base, '/api/tailnet-access'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, allowed }),
+  }).then((r) => json<TailnetAccess>(r))
+}
+
+export function setTailnetTag(base: string, tagged: boolean): Promise<TailnetAccess> {
+  return fetch(at(base, '/api/tailnet-node/tag'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tagged }),
+  }).then((r) => json<TailnetAccess>(r))
 }
 
 // Restarts kunai: it exits and the service manager brings it straight back.

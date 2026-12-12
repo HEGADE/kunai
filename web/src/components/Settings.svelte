@@ -8,6 +8,7 @@
   import GitHubApp from './GitHubApp.svelte'
   import LanAccess from './LanAccess.svelte'
   import TailnetNode from './TailnetNode.svelte'
+  import TailnetAccess from './TailnetAccess.svelte'
   import Accounts from './Accounts.svelte'
   import Providers from './Providers.svelte'
   import Channels from './Channels.svelte'
@@ -534,7 +535,9 @@
         <Channels machineId={selM.id} />
 
       {:else if section === 'network'}
-        <p class="st-sub first">Own tailnet device</p>
+        <p class="st-sub first">Who can use it</p>
+        <TailnetAccess base={selM.url} />
+        <p class="st-sub">Own tailnet device</p>
         <TailnetNode base={selM.url} />
         <p class="st-sub">Wifi, with a PIN</p>
         <LanAccess base={selM.url} label={selM.label} />
