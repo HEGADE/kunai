@@ -18,6 +18,7 @@ use std::time::Instant;
 use turns::{TurnCache, finish_turn};
 
 mod turns;
+pub mod delegate;
 
 /// What a finished turn reported on its `result` frame. The cost is already
 /// this turn's own (the server takes the difference of the running total).
@@ -898,6 +899,16 @@ impl ChatState {
         crate::ui::chart::Chart::from_input(id, input).map(std::sync::Arc::new)
     }
 
+    /// kunai's delegate call: a card in the reply, in every state, since it is
+    /// the way into the session doing the work.
+    fn delegate(&self, name: &str, input: &Value, id: &str) -> Option<std::sync::Arc<crate::model::DelegateCard>> {
+        if name != delegate::TOOL {
+            return None;
+        }
+        let result = self.tool_results.get(id).map(|r| (r.content.as_str(), r.is_error));
+        Some(std::sync::Arc::new(delegate::card(id, input, result)))
+    }
+
     fn step(&self, name: &str, input: &Value, id: &str) -> Step {
         let d = describe(name, input);
         let result = self.tool_results.get(id);
@@ -1221,6 +1232,7 @@ fn describe(name: &str, input: &Value) -> Described {
         "WebSearch" => d(StepKind::Other, "Searched", "Searching", s(input, "query")),
         "TodoWrite" => d(StepKind::Other, "Planned", "Planning", "todo list".into()),
         crate::ui::chart::spec::TOOL => d(StepKind::Other, "Charted", "Charting", s(input, "title")),
+        delegate::TOOL => d(StepKind::Other, "Delegated to", "Delegating to", s(input, "account")),
         _ => {
             let target = input
                 .as_object()

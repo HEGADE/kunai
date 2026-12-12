@@ -82,6 +82,10 @@ impl ChatState {
                                     turn.blocks.push(Block::Chart(chart));
                                     continue;
                                 }
+                                if let Some(card) = self.delegate(&b.name, &input, &b.id) {
+                                    turn.blocks.push(Block::Delegate(card));
+                                    continue;
+                                }
                                 let step = self.step(&b.name, &input, &b.id);
                                 if matches!(b.name.as_str(), "Edit" | "MultiEdit" | "Write") {
                                     turn_edits.push((b.name.clone(), input));

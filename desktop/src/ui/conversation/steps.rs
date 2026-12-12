@@ -27,6 +27,7 @@ impl ConversationView {
             // here is drawn the same way, as a list of one.
             Block::Diff(_) => self.render_changes(ix, turn, block..block + 1, t, window, cx),
             Block::Chart(c) => self.render_chart(ix, c.clone(), t, cx),
+            Block::Delegate(c) => self.render_delegate(ix, c.clone(), t, cx),
         }
     }
 

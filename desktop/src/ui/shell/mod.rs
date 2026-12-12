@@ -770,6 +770,7 @@ impl Shell {
         let Some(open) = self.open.as_ref() else { return };
         let built = std::time::Instant::now();
         let mut conv = open.chat.conversation(now_ms(), &self.stats.model_versions);
+        self.link_delegates(&mut conv);
         crate::perf::since(crate::perf::Counter::BuildMicros, built);
         // Pictures, checkpoints and uploads go to the session's own server.
         let server = self.session_client(&open.id).map(|c| c.base().to_string());
@@ -884,6 +885,20 @@ impl Shell {
 
     /// The brand of an account as `machine` describes it: two machines can
     /// give one name to different things.
+    /// Point each delegate card at the session it started, found in the live
+    /// list by the tool call id the server tagged the child with.
+    fn link_delegates(&self, conv: &mut crate::model::Conversation) {
+        for turn in &mut conv.turns {
+            for b in &mut turn.blocks {
+                let crate::model::Block::Delegate(card) = b else { continue };
+                let Some(m) = self.live.iter().find(|m| m.delegate.as_ref().is_some_and(|d| d.tool_use_id == card.tool_id)) else { continue };
+                let tag = m.delegate.clone().unwrap_or_default();
+                let since = (m.turn_started_at > 0).then_some(m.turn_started_at);
+                crate::api::chat::delegate::with_child(std::sync::Arc::make_mut(card), &m.id, &tag, since);
+            }
+        }
+    }
+
     pub(super) fn brand_on(&self, machine: &str, cli: &str) -> Brand {
         let stats = self.stats_on(machine);
         brand::brand_of(
@@ -1156,6 +1171,7 @@ impl Shell {
                 self.push_conversation(cx);
             }
             ConversationEvent::LoadOlder => self.load_older(cx),
+            ConversationEvent::OpenSession(id) => self.open_session(&id.to_string(), cx),
             ConversationEvent::OpenAgent(id) => self.set_overlay(Overlay::Agent { tool_use_id: id.to_string(), all: false }, cx),
             ConversationEvent::Error(title, detail) => toast::error(cx, title.clone(), detail.clone()),
             // In kunai's words, with the way to Accounts on the toast itself.
@@ -1621,6 +1637,20 @@ impl Shell {
             })
             .collect();
         let mut sb = crate::api::sidebar::build(&live, &history, &machine, now_ms());
+        // A delegated session sits right after the session that asked for it.
+        let parents: HashMap<&str, &str> = self
+            .live
+            .iter()
+            .map(|m| (m.id.as_str(), m.parent.as_str()))
+            .chain(self.history.iter().map(|h| (h.id.as_str(), h.parent.as_str())))
+            .filter(|(_, p)| !p.is_empty())
+            .collect();
+        if !parents.is_empty() {
+            for g in &mut sb.groups {
+                let rows = std::mem::take(&mut g.rows);
+                g.rows = crate::api::sidebar::nest_delegates(rows, |id| parents.get(id).copied().unwrap_or("").to_string());
+            }
+        }
         if let Some(r) = &self.resuming {
             for row in sb.groups.iter_mut().flat_map(|g| g.rows.iter_mut()).chain(sb.pinned.iter_mut()) {
                 if &*row.id == r.as_str() {
@@ -1762,6 +1792,7 @@ fn debug_dump(conv: &Conversation, status: ConnStatus) {
                 Block::Diff(d) => out.push_str(&format!("    diff: {} +{} -{}\n", d.path, d.added, d.removed)),
                 Block::Thinking(t) => out.push_str(&format!("    thinking: {:?}\n", t.chars().take(80).collect::<String>())),
                 Block::Chart(c) => out.push_str(&format!("    chart: {:?} {:?}\n", c.spec.kind, c.spec.title)),
+                Block::Delegate(c) => out.push_str(&format!("    delegate: {} {} {:?}\n", c.account, c.status, c.child)),
             }
         }
     }

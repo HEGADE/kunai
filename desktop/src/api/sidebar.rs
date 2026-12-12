@@ -18,6 +18,7 @@
 use super::chat::{display_title, project_name};
 use super::wire::{HistoryEntry, Meta};
 use crate::model::{SessionState, SessionSummary};
+use std::collections::HashMap;
 
 /// Past sessions the sidebar holds, across all folders. Each folder shows
 /// only its newest few at first (sessions.rs), so this can be generous.
@@ -473,6 +474,31 @@ pub fn parse_time_ms(s: &str) -> Option<i64> {
     Some(secs * 1000 + frac_ms)
 }
 
+/// Every delegated session right after the session that delegated it, when
+/// that parent is in the same list; anything else keeps its place. `parent`
+/// answers a row's parent id ("" for none). The twin of the web's
+/// nestDelegates (web/src/lib/delegate.ts).
+pub fn nest_delegates(rows: Vec<SessionSummary>, parent: impl Fn(&str) -> String) -> Vec<SessionSummary> {
+    let present: std::collections::HashSet<String> = rows.iter().map(|r| r.id.to_string()).collect();
+    let mut kids: HashMap<String, Vec<SessionSummary>> = HashMap::new();
+    let mut top = Vec::new();
+    for r in rows {
+        let p = parent(&r.id);
+        if !p.is_empty() && p != *r.id && present.contains(&p) {
+            kids.entry(p).or_default().push(r);
+        } else {
+            top.push(r);
+        }
+    }
+    let mut out = Vec::new();
+    for r in top {
+        let id = r.id.to_string();
+        out.push(r);
+        out.extend(kids.remove(&id).unwrap_or_default());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,5 +651,23 @@ mod tests {
         // At 17:30 the evening is under an hour away and is left out.
         let late = jiff::civil::date(2026, 12, 4).at(17, 30, 0, 0).to_zoned(tz).unwrap();
         assert!(!snooze_presets(&late).iter().any(|x| x.0 == "This evening"));
+    }
+
+    #[test]
+    fn a_delegate_sits_right_after_its_parent() {
+        let row = |id: &str| SessionSummary {
+            id: id.into(),
+            machine: "m".into(),
+            title: String::new(),
+            project: None,
+            state: SessionState::Idle,
+            turn_started_ms: None,
+            note: None,
+            account: String::new(),
+        };
+        let parents: HashMap<&str, &str> = [("c1", "p"), ("c2", "p"), ("orphan", "gone")].into_iter().collect();
+        let got = nest_delegates(vec![row("c1"), row("x"), row("p"), row("c2"), row("orphan")], |id| parents.get(id).unwrap_or(&"").to_string());
+        let ids: Vec<&str> = got.iter().map(|r| &*r.id).collect();
+        assert_eq!(ids, ["x", "p", "c1", "c2", "orphan"]);
     }
 }

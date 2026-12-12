@@ -356,6 +356,24 @@ pub struct Meta {
     /// parked; 0 for not.
     pub snoozed_until: i64,
     pub snoozed_at: i64,
+    /// The session that delegated this one ("" for an ordinary session), and
+    /// the delegation it answers (internal/delegate).
+    pub parent: String,
+    pub delegate: Option<DelegateTag>,
+}
+
+/// Which delegate call started a session, on what, and how it is going.
+/// Mirrors internal/session DelegateTag.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DelegateTag {
+    pub tool_use_id: String,
+    pub account: String,
+    pub kind: String,
+    pub model: String,
+    pub mode: String,
+    pub branch: String,
+    pub state: String,
 }
 
 /// GET /api/history: a past session (a transcript on disk).
@@ -381,6 +399,8 @@ pub struct HistoryEntry {
     pub snoozed_at: i64,
     /// The folder it ran in is gone (a test probe, usually): not shown.
     pub cwd_gone: bool,
+    pub parent: String,
+    pub delegate: Option<DelegateTag>,
 }
 
 /// A model-tagged capacity, so a delayed stats update cannot resize a new model.

@@ -196,6 +196,48 @@ pub enum Block {
     /// reply where it was called, never folded into a step group, since a
     /// chart behind a click is a chart nobody sees.
     Chart(Arc<crate::ui::chart::Chart>),
+    /// A task this session handed to another account or provider with
+    /// kunai's delegate tool: drawn in the reply, never folded into a step
+    /// group, because it can run for minutes and opens the session doing it.
+    Delegate(Arc<DelegateCard>),
+}
+
+/// How a delegation is going, as the card says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DelegatePhase {
+    #[default]
+    Starting,
+    Working,
+    Answered,
+    Failed,
+    /// Refused before anything started (signed out, out of quota, a shared
+    /// session): the reason is the whole story.
+    Refused,
+    /// The call returned before the answer (it did not wait, or the wait ran
+    /// out) and nothing says how the child is doing now.
+    Detached,
+}
+
+/// A delegate tool call, read from the call's input and its result; the
+/// shell fills in the child session from the live list.
+#[derive(Clone, Debug, Default, PartialEq, Hash)]
+pub struct DelegateCard {
+    pub tool_id: String,
+    pub account: String,
+    pub model: String,
+    pub task: String,
+    pub edit: bool,
+    pub phase: DelegatePhase,
+    /// "Answered in 13s", "Working", "Not sent".
+    pub status: String,
+    pub cost: Option<String>,
+    pub reply: String,
+    pub reason: String,
+    /// The child session and when its running turn started (unix ms), once
+    /// the shell has found it.
+    pub child: Option<Id>,
+    pub since_ms: Option<i64>,
+    pub branch: String,
 }
 
 #[derive(Clone, Debug, Default)]
